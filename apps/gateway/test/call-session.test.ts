@@ -24,6 +24,8 @@ describe("call session: normal turn", () => {
     const msg = transport.timings()[0];
     if (!msg) throw new Error("no timings");
     expect(msg.interrupted).toBe(false);
+    expect(msg.endReason).toBe("completed");
+    expect(msg.eotTrigger).toBe("speech_final");
     const t = msg.timings;
     for (const field of TURN_TIMING_FIELDS) expect(t[field], field).not.toBeNull();
     const ordered = TURN_TIMING_FIELDS.map((f) => t[f] as number);
@@ -110,6 +112,7 @@ describe("call session: barge-in", () => {
 
     const msg = transport.timings()[0];
     expect(msg?.interrupted).toBe(true);
+    expect(msg?.endReason).toBe("barge_in");
     expect(msg?.bargeInLatencyMs).not.toBeNull();
     expect(msg?.bargeInLatencyMs).toBeGreaterThanOrEqual(0);
 
@@ -152,19 +155,6 @@ describe("call session: barge-in", () => {
       [2, "caller", false],
       [3, "agent", false],
     ]);
-  });
-
-  it("interrupts while thinking without sending playback.stop", async () => {
-    rig = await makeRig({ llm: { firstTokenDelayMs: 500 } });
-    const { session, transport, llm } = rig;
-    callerTurn(session);
-    await waitFor(() => session.state === "thinking");
-    speak(session, 40);
-    expect(session.state).toBe("listening");
-    expect(llm.requests[0]?.signal.aborted).toBe(true);
-    expect(transport.messages("playback.stop")).toHaveLength(0);
-    expect(transport.timings()[0]).toMatchObject({ interrupted: true, bargeInLatencyMs: null });
-    expect(transport.states()).toEqual(["listening", "thinking", "interrupted", "listening"]);
   });
 
   it("stays interruptible while the client is still playing buffered audio", async () => {
@@ -221,8 +211,123 @@ describe("call session: backpressure", () => {
   }, 15_000);
 });
 
+describe("call session: speech while thinking", () => {
+  it("does not abort the answer on SpeechStarted or partials, and the agent still speaks", async () => {
+    rig = await makeRig({ llm: { firstTokenDelayMs: 400 } });
+    const { session, transport, llm } = rig;
+    callerTurn(session);
+    await waitFor(() => session.state === "thinking");
+    const partialsBefore = transport.messages("transcript.partial").length;
+    speak(session, 300); // onset plus a partial, but no end of turn
+    expect(transport.messages("transcript.partial").length).toBeGreaterThan(partialsBefore);
+    expect(session.state).toBe("thinking");
+    expect(llm.requests[0]?.signal.aborted).toBe(false);
+
+    await waitFor(() => transport.timings().length === 1, { label: "answer" });
+    expect(transport.audioFrames()).toBeGreaterThan(0);
+    expect(transport.messages("playback.stop")).toHaveLength(0);
+    expect(transport.timings()[0]).toMatchObject({ endReason: "completed", interrupted: false });
+  });
+
+  it("answers a second end of turn once, with the caller's combined words", async () => {
+    rig = await makeRig({ llm: { firstTokenDelayMs: 400 } });
+    const { session, transport, store, llm } = rig;
+    callerTurn(session); // "Hi, I'd like to book a haircut."
+    await waitFor(() => session.state === "thinking");
+    callerTurn(session); // "Tomorrow afternoon would be great." before any agent audio
+
+    await waitFor(
+      () => transport.timings().filter((t) => t.endReason === "completed").length === 1,
+      {
+        label: "one completed answer",
+      },
+    );
+    await pause(100);
+    expect(llm.requests).toHaveLength(2);
+    expect(llm.requests[0]?.signal.aborted).toBe(true);
+    const messages = llm.requests[1]?.messages ?? [];
+    expect(messages).toEqual([
+      {
+        role: "user",
+        content: "Hi, I'd like to book a haircut. Tomorrow afternoon would be great.",
+      },
+    ]);
+    expect(transport.timings().map((t) => [t.turnIdx, t.endReason, t.interrupted])).toEqual([
+      [1, "superseded", false],
+      [3, "completed", false],
+    ]);
+    expect(transport.messages("playback.stop")).toHaveLength(0);
+    expect(transport.states()).toEqual([
+      "listening",
+      "thinking",
+      "listening",
+      "thinking",
+      "speaking",
+      "listening",
+    ]);
+
+    await session.idle();
+    expect(store.turns.map((t) => [t.idx, t.role, t.text, t.endReason])).toEqual([
+      [0, "caller", "Hi, I'd like to book a haircut.", null],
+      [1, "agent", "", "superseded"],
+      [2, "caller", "Tomorrow afternoon would be great.", null],
+      [3, "agent", expect.stringContaining("Someone from the shop"), "completed"],
+    ]);
+  });
+});
+
+describe("call session: end_reason", () => {
+  it("records completed, barge_in and superseded with interrupted only for barge_in", async () => {
+    rig = await makeRig({ llm: { tokenDelayMs: 40, firstTokenDelayMs: 200 } });
+    const { session, transport, store } = rig;
+    // superseded: second utterance before any agent audio
+    callerTurn(session);
+    await waitFor(() => session.state === "thinking");
+    callerTurn(session);
+    // barge_in: speak over the agent once it is audible
+    await waitFor(() => session.state === "speaking");
+    speak(session, 40);
+    // completed: the barge-in words end with silence and get a full answer
+    silence(session, 600);
+    await waitFor(() => transport.timings().some((t) => t.endReason === "completed"), {
+      timeoutMs: 8000,
+      label: "completed turn",
+    });
+    await session.idle();
+    const agents = store.turns.filter((t) => t.role === "agent");
+    expect(agents.map((t) => t.endReason)).toEqual(["superseded", "barge_in", "completed"]);
+    for (const t of agents) expect(t.interrupted).toBe(t.endReason === "barge_in");
+    expect(agents[1]?.tBargeInStart).not.toBeNull();
+    expect(agents[0]?.tBargeInStart).toBeNull();
+  }, 15_000);
+
+  it("records provider_error when the LLM fails", async () => {
+    rig = await makeRig({
+      llm: {
+        reply: () => {
+          throw new Error("boom");
+        },
+      },
+    });
+    const { session, transport, store } = rig;
+    callerTurn(session);
+    await waitFor(() => transport.timings().length === 1);
+    expect(transport.timings()[0]).toMatchObject({
+      endReason: "provider_error",
+      interrupted: false,
+    });
+    expect(transport.messages("error")[0]?.code).toBe("provider_error");
+    expect(session.state).toBe("listening");
+    await session.idle();
+    expect(store.turns.find((t) => t.role === "agent")).toMatchObject({
+      endReason: "provider_error",
+      interrupted: false,
+    });
+  });
+});
+
 describe("call session: end", () => {
-  it("records an in-flight turn as interrupted and ends the call", async () => {
+  it("records the in-flight turn as call_ended (not interrupted) and ends the call", async () => {
     rig = await makeRig({ llm: { tokenDelayMs: 40 } });
     const { session, transport, store } = rig;
     callerTurn(session);
@@ -230,7 +335,11 @@ describe("call session: end", () => {
     await session.end("completed");
     expect(session.state).toBe("ended");
     expect(transport.states().at(-1)).toBe("ended");
-    expect(store.turns.find((t) => t.role === "agent")?.interrupted).toBe(true);
+    expect(transport.messages("playback.stop")).toHaveLength(0);
+    expect(store.turns.find((t) => t.role === "agent")).toMatchObject({
+      endReason: "call_ended",
+      interrupted: false,
+    });
     expect([...store.calls.values()][0]?.status).toBe("completed");
     rig = undefined;
   });
