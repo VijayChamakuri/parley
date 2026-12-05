@@ -5,6 +5,8 @@ import {
   AUDIO_SAMPLE_RATE,
   BYTES_PER_SAMPLE,
   EMPTY_TURN_TIMINGS,
+  type EndReason,
+  type EotTrigger,
   type ErrorCode,
   encodeAudioFrame,
   pcmDurationMs,
@@ -46,6 +48,9 @@ export interface CallSessionOptions {
 
 interface AgentTurn {
   idx: number;
+  /** Everything the caller said since the last agent reply; what this turn answers. */
+  callerText: string;
+  eotTrigger: EotTrigger;
   text: string;
   timings: TurnTimings;
   abort: AbortController;
@@ -122,7 +127,7 @@ export class CallSession {
       onSpeechStarted: (e) => this.onSpeechStarted(e.audioOffsetMs),
       onPartial: (text) => this.onPartial(text),
       onFinal: (text) => this.callerText.push(text),
-      onEndOfTurn: (e) => this.onEndOfTurn(e.speechEndAudioOffsetMs),
+      onEndOfTurn: (e) => this.onEndOfTurn(e.speechEndAudioOffsetMs, e.trigger),
       onError: (error) => this.providerError("asr", error),
     });
     this.send({
@@ -151,7 +156,7 @@ export class CallSession {
   async end(status: CallStatus = "completed"): Promise<void> {
     if (this.ended) return;
     this.ended = true;
-    if (this.current) this.stopTurn(this.current, { bargeInStart: null, sendStop: false });
+    if (this.current) this.stopTurn(this.current, "call_ended");
     this.outbound.clear();
     if (this.sm.state !== "ended") this.sm.to("ended");
     await Promise.allSettled([this.asr?.close(), this.o.providers.tts.close()]);
@@ -167,53 +172,88 @@ export class CallSession {
 
   // ---- ASR events ---------------------------------------------------------
 
+  /** True once the current agent turn has sent audio: only then can the caller barge in. */
+  private agentAudible(): boolean {
+    return this.current !== null && this.current.timings.t_playback_start !== null;
+  }
+
   private onSpeechStarted(audioOffsetMs: number | undefined): void {
-    if (this.ended) return;
+    if (this.ended || !this.agentAudible()) return;
     const onset =
       audioOffsetMs === undefined ? this.now() : this.audioTimeToClock(audioOffsetMs, "start");
-    if (this.current) this.bargeIn(onset);
+    this.bargeIn(onset);
   }
 
   private onPartial(text: string): void {
     if (this.ended) return;
     this.send({ type: "transcript.partial", text });
-    // Fallback in case the ASR missed speech onset: real words mean the caller is talking.
-    if (this.current && text.trim()) this.bargeIn(this.now());
+    // Fallback in case the ASR missed speech onset: real words over agent audio.
+    // While thinking, partials never cancel the answer; only an end of turn does.
+    if (text.trim() && this.agentAudible()) this.bargeIn(this.now());
   }
 
-  private onEndOfTurn(speechEndAudioOffsetMs: number | undefined): void {
+  private onEndOfTurn(speechEndAudioOffsetMs: number | undefined, trigger: EotTrigger): void {
     if (this.ended) return;
-    const text = this.callerText.join(" ").trim();
-    if (!text) return;
-    if (this.current) this.bargeIn(this.now());
+    const said = this.callerText.join(" ").trim();
+    if (!said) return;
     this.callerText = [];
+
+    let answer = said;
+    const turn = this.current;
+    if (turn) {
+      if (this.agentAudible()) {
+        // Speaking, and the ASR gave no onset or partial first: still a barge-in.
+        this.bargeIn(this.now());
+      } else {
+        // Still thinking: the caller kept talking. Drop the pending answer and
+        // answer once, to everything they said since the last agent reply.
+        answer = `${turn.callerText} ${said}`;
+        this.stopTurn(turn, "superseded");
+        const last = this.history.at(-1);
+        if (last?.role === "user" && last.content === turn.callerText) this.history.pop();
+      }
+    }
 
     const asrFinal = this.now();
     const speechEnd =
       speechEndAudioOffsetMs === undefined
         ? asrFinal
         : Math.min(asrFinal, this.audioTimeToClock(speechEndAudioOffsetMs, "end"));
-    this.startAgentTurn(text, speechEnd, asrFinal);
+    this.startAgentTurn(said, answer, trigger, speechEnd, asrFinal);
   }
 
   // ---- Agent turn ---------------------------------------------------------
 
-  private startAgentTurn(callerText: string, speechEnd: number, asrFinal: number): void {
+  /**
+   * `said` is this utterance (stored as the caller turn); `answer` is what the
+   * agent replies to, which also includes words from a superseded turn.
+   */
+  private startAgentTurn(
+    said: string,
+    answer: string,
+    eotTrigger: EotTrigger,
+    speechEnd: number,
+    asrFinal: number,
+  ): void {
     const callerIdx = this.nextIdx++;
-    this.send({ type: "transcript.final", turnIdx: callerIdx, text: callerText });
+    this.send({ type: "transcript.final", turnIdx: callerIdx, text: said });
     this.saveTurn({
       idx: callerIdx,
       role: "caller",
-      text: callerText,
+      text: said,
       timings: null,
       interrupted: false,
+      endReason: null,
+      eotTrigger,
       tBargeInStart: null,
       tPlaybackStop: null,
     });
-    this.history.push({ role: "user", content: callerText });
+    this.history.push({ role: "user", content: answer });
 
     const turn: AgentTurn = {
       idx: this.nextIdx++,
+      callerText: answer,
+      eotTrigger,
       text: "",
       timings: { ...EMPTY_TURN_TIMINGS, t_speech_end: speechEnd, t_asr_final: asrFinal },
       abort: new AbortController(),
@@ -290,7 +330,7 @@ export class CallSession {
   /** Once LLM, TTS and the outbound queue are all done, wait out playback, then finish. */
   private maybeFinishTurn(): void {
     const turn = this.current;
-    if (!turn || !turn.llmDone || !turn.ttsDone || this.outbound.queued > 0) return;
+    if (!turn?.llmDone || !turn.ttsDone || this.outbound.queued > 0) return;
     if (turn.finishTimer) return;
     const start = turn.timings.t_playback_start;
     if (start === null) {
@@ -308,63 +348,90 @@ export class CallSession {
     if (turn !== this.current) return;
     this.current = null;
     if (turn.text.trim()) this.history.push({ role: "assistant", content: turn.text.trim() });
-    this.recordAgentTurn(turn, { interrupted: false, bargeInStart: null, playbackStop: null });
+    this.recordAgentTurn(turn, "completed", null, null);
     this.sm.to("listening");
   }
 
-  /** Barge-in: caller speech while the agent is thinking or speaking. */
+  /** Barge-in: caller speech while agent audio is playing. */
   private bargeIn(onset: number): void {
     const turn = this.current;
     if (!turn) return;
-    const sendStop = turn.timings.t_playback_start !== null;
-    this.stopTurn(turn, { bargeInStart: sendStop ? onset : null, sendStop });
-    this.sm.to("listening");
+    this.stopTurn(turn, "barge_in", onset);
   }
 
-  /** Abort LLM, cancel TTS, drop queued audio and record the turn as interrupted. */
-  private stopTurn(
-    turn: AgentTurn,
-    { bargeInStart, sendStop }: { bargeInStart: number | null; sendStop: boolean },
-  ): void {
+  /**
+   * End the current agent turn early: abort the LLM, cancel TTS, drop queued
+   * audio, record why, and move to the right state.
+   *   barge_in        playback.stop, speaking -> interrupted -> listening
+   *   superseded      thinking -> listening (a new turn starts right after)
+   *   provider_error  -> listening (playback.stop if audio was playing)
+   *   call_ended      the caller hung up; end() moves to ended
+   */
+  private stopTurn(turn: AgentTurn, reason: EndReason, bargeInStart: number | null = null): void {
     this.current = null;
     if (turn.finishTimer) clearTimeout(turn.finishTimer);
     turn.abort.abort();
     turn.tts?.cancel();
     this.outbound.clear();
+
+    const audible = turn.timings.t_playback_start !== null;
     let playbackStop: number | null = null;
-    if (sendStop) {
+    if (audible && (reason === "barge_in" || reason === "provider_error")) {
       this.send({ type: "playback.stop", turnIdx: turn.idx, reason: "barge_in" });
       playbackStop = this.now();
     }
-    if (!this.sm.is("ended")) this.sm.to("interrupted");
-    if (turn.text.trim()) this.history.push({ role: "assistant", content: turn.text.trim() });
-    this.recordAgentTurn(turn, { interrupted: true, bargeInStart, playbackStop });
+    // The caller heard part of the reply, so it belongs in the history.
+    if (audible && turn.text.trim()) {
+      this.history.push({ role: "assistant", content: turn.text.trim() });
+    }
+    const isBargeIn = reason === "barge_in";
+    this.recordAgentTurn(
+      turn,
+      reason,
+      isBargeIn ? bargeInStart : null,
+      isBargeIn ? playbackStop : null,
+    );
+
+    if (reason === "barge_in") {
+      this.sm.to("interrupted");
+      this.sm.to("listening");
+    } else if (reason === "superseded" || reason === "provider_error") {
+      this.sm.to("listening");
+    }
     this.o.log.info(
       {
         turnIdx: turn.idx,
-        bargeInMs: bargeInStart === null ? null : (playbackStop ?? 0) - bargeInStart,
+        reason,
+        bargeInMs:
+          isBargeIn && bargeInStart !== null && playbackStop !== null
+            ? playbackStop - bargeInStart
+            : null,
       },
-      "agent turn interrupted",
+      "agent turn stopped",
     );
   }
 
   private turnFailed(turn: AgentTurn, stage: "llm" | "tts", error: Error): void {
     if (turn !== this.current) return;
     this.providerError(stage, error);
-    this.stopTurn(turn, { bargeInStart: null, sendStop: turn.timings.t_playback_start !== null });
-    this.sm.to("listening");
+    this.stopTurn(turn, "provider_error");
   }
 
   private recordAgentTurn(
     turn: AgentTurn,
-    r: { interrupted: boolean; bargeInStart: number | null; playbackStop: number | null },
+    endReason: EndReason,
+    bargeInStart: number | null,
+    playbackStop: number | null,
   ): void {
+    const interrupted = endReason === "barge_in";
     const bargeInLatencyMs =
-      r.bargeInStart !== null && r.playbackStop !== null ? r.playbackStop - r.bargeInStart : null;
+      bargeInStart !== null && playbackStop !== null ? playbackStop - bargeInStart : null;
     this.send({
       type: "turn.timings",
       turnIdx: turn.idx,
-      interrupted: r.interrupted,
+      interrupted,
+      endReason,
+      eotTrigger: turn.eotTrigger,
       timings: turn.timings,
       turnLatencyMs: turnLatencyMs(turn.timings),
       stages: waterfallStages(turn.timings),
@@ -375,9 +442,11 @@ export class CallSession {
       role: "agent",
       text: turn.text.trim(),
       timings: turn.timings,
-      interrupted: r.interrupted,
-      tBargeInStart: r.bargeInStart,
-      tPlaybackStop: r.playbackStop,
+      interrupted,
+      endReason,
+      eotTrigger: turn.eotTrigger,
+      tBargeInStart: bargeInStart,
+      tPlaybackStop: playbackStop,
     });
   }
 

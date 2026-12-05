@@ -37,6 +37,8 @@ describe("PgTurnStore", () => {
       text: "hello",
       timings: null,
       interrupted: false,
+      endReason: null,
+      eotTrigger: "silence_timer",
       tBargeInStart: null,
       tPlaybackStop: null,
     });
@@ -54,6 +56,8 @@ describe("PgTurnStore", () => {
         t_playback_start: base + 604,
       },
       interrupted: true,
+      endReason: "barge_in",
+      eotTrigger: "silence_timer",
       tBargeInStart: base + 900,
       tPlaybackStop: base + 950,
     });
@@ -69,11 +73,11 @@ describe("PgTurnStore", () => {
     expect(call?.ended_at).not.toBeNull();
 
     const turns = await sql`
-      select idx, role, interrupted, t_speech_end, t_playback_start, t_barge_in_start, t_playback_stop
+      select idx, role, interrupted, end_reason, eot_trigger, t_speech_end, t_playback_start, t_barge_in_start, t_playback_stop
       from turns where call_id = ${callId} order by idx`;
-    expect(turns.map((r) => [r.idx, r.role, r.interrupted])).toEqual([
-      [0, "caller", false],
-      [1, "agent", true],
+    expect(turns.map((r) => [r.idx, r.role, r.interrupted, r.end_reason, r.eot_trigger])).toEqual([
+      [0, "caller", false, null, "silence_timer"],
+      [1, "agent", true, "barge_in", "silence_timer"],
     ]);
     expect(ms(turns[1]?.t_playback_start) - ms(turns[1]?.t_speech_end)).toBe(604);
     expect(ms(turns[1]?.t_playback_stop) - ms(turns[1]?.t_barge_in_start)).toBe(50);
