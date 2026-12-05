@@ -1,10 +1,14 @@
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
-import type { Sql } from "@parley/db";
+import { createDb, DEMO_TENANT_ID, type Sql } from "@parley/db";
 import Fastify, { type FastifyBaseLogger, type FastifyInstance, LogController } from "fastify";
 import type { Logger } from "pino";
+import { CallSession, type CallSessionOptions } from "./call-session";
 import type { Config } from "./config";
-import { handleSession } from "./session";
+import { createProviders } from "./providers/router";
+import type { Providers } from "./providers/types";
+import { type CallSessionFactory, handleSession } from "./session";
+import { PgTurnStore, type TurnStore } from "./turn-store";
 
 // Health probes are polled constantly (the web status page, orchestrators),
 // so they stay out of the request log.
@@ -19,6 +23,12 @@ export interface AppDeps {
   logger: Logger;
   /** How long /readyz waits for SELECT 1. */
   readyTimeoutMs?: number;
+  /** Overrides for voice sessions; tests inject fakes and a memory store here. */
+  sessions?: {
+    providers?: () => Providers;
+    store?: TurnStore;
+    options?: Partial<Omit<CallSessionOptions, "providers" | "store" | "transport" | "log">>;
+  };
 }
 
 export async function buildApp({
@@ -26,6 +36,7 @@ export async function buildApp({
   sql,
   logger,
   readyTimeoutMs = 2000,
+  sessions = {},
 }: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({
     loggerInstance: logger as FastifyBaseLogger,
@@ -55,8 +66,20 @@ export async function buildApp({
     }
   });
 
+  const store = sessions.store ?? new PgTurnStore(createDb(sql));
+  const makeSession: CallSessionFactory = (transport, log) =>
+    new CallSession({
+      // M1 has no auth: every browser session belongs to the demo tenant.
+      tenantId: DEMO_TENANT_ID,
+      providers: sessions.providers?.() ?? createProviders(config),
+      store,
+      transport,
+      log,
+      ...sessions.options,
+    });
+
   app.get("/v1/session", { websocket: true }, (socket, req) => {
-    handleSession(socket, req.log);
+    handleSession(socket, req.log, makeSession);
   });
 
   return app;
