@@ -3,7 +3,15 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import type { Sql } from "@parley/db";
-import { type TurnTimings, turnLatencyMs, waterfallStages } from "@parley/shared";
+import {
+  END_REASONS,
+  type EndReason,
+  EOT_TRIGGERS,
+  type EotTrigger,
+  type TurnTimings,
+  turnLatencyMs,
+  waterfallStages,
+} from "@parley/shared";
 import { summarize } from "./stats";
 
 // Reads agent turns from browser sessions in Postgres and builds the M1
@@ -24,6 +32,8 @@ interface Row {
   providers: Record<string, unknown> | null;
   idx: number;
   interrupted: boolean;
+  end_reason: EndReason | null;
+  eot_trigger: EotTrigger | null;
   t_speech_end: Date | null;
   t_asr_final: Date | null;
   t_llm_first_token: Date | null;
@@ -38,6 +48,7 @@ const ms = (d: Date | null) => (d === null ? null : d.getTime());
 export async function collectM1Results(sql: Sql, options: M1Options) {
   const rows = await sql<Row[]>`
     select t.call_id, c.started_at as call_started_at, c.providers, t.idx, t.interrupted,
+           t.end_reason, t.eot_trigger,
            t.t_speech_end, t.t_asr_final, t.t_llm_first_token, t.t_tts_first_byte,
            t.t_playback_start, t.t_barge_in_start, t.t_playback_stop
     from turns t
@@ -62,6 +73,8 @@ export async function collectM1Results(sql: Sql, options: M1Options) {
       call_id: r.call_id,
       idx: r.idx,
       interrupted: r.interrupted,
+      end_reason: r.end_reason,
+      eot_trigger: r.eot_trigger,
       providers: r.providers,
       ...timings,
       t_barge_in_start: bargeStart,
@@ -76,6 +89,29 @@ export async function collectM1Results(sql: Sql, options: M1Options) {
   const bargeIns = turns.flatMap((t) =>
     t.barge_in_latency_ms === null ? [] : [t.barge_in_latency_ms],
   );
+  // Rows written before end_reason existed (first M1 build) count as "unknown".
+  const countBy = <K extends string>(
+    keys: readonly K[],
+    pick: (t: (typeof turns)[number]) => K | null,
+  ) => {
+    const counts: Record<string, number> = Object.fromEntries(keys.map((k) => [k, 0]));
+    counts.unknown = 0;
+    for (const t of turns) counts[pick(t) ?? "unknown"] = (counts[pick(t) ?? "unknown"] ?? 0) + 1;
+    return counts;
+  };
+  const latencyByTrigger = Object.fromEntries(
+    [...EOT_TRIGGERS, "unknown"].map((trigger) => [
+      trigger,
+      summarize(
+        turns.flatMap((t) =>
+          (t.eot_trigger ?? "unknown") === trigger && t.turn_latency_ms !== null
+            ? [t.turn_latency_ms]
+            : [],
+        ),
+      ),
+    ]),
+  );
+
   const providerSets = [...new Set(rows.map((r) => JSON.stringify(r.providers)))].map(
     (p) => JSON.parse(p) as unknown,
   );
@@ -103,12 +139,19 @@ export async function collectM1Results(sql: Sql, options: M1Options) {
       barge_in_latency_ms:
         "t_playback_stop - t_barge_in_start (caller speech onset to playback.stop sent).",
       percentile: "Nearest rank over turns that have the value.",
+      end_reason:
+        "Why the agent turn ended: completed, barge_in (caller spoke over agent audio; the only case with interrupted = true), superseded (caller ended another turn before any agent audio), provider_error, call_ended. unknown = stored before end_reason existed.",
+      eot_trigger:
+        "What ended the caller turn this agent turn answered: speech_final (ASR endpointing), silence_timer (gateway timer after a final segment), utterance_end (ASR word-gap fallback).",
     },
     summary: {
       calls: new Set(turns.map((t) => t.call_id)).size,
       agent_turns: turns.length,
       interrupted_turns: turns.filter((t) => t.interrupted).length,
+      by_end_reason: countBy(END_REASONS, (t) => t.end_reason),
+      by_eot_trigger: countBy(EOT_TRIGGERS, (t) => t.eot_trigger),
       turn_latency_ms: summarize(latencies),
+      turn_latency_ms_by_eot_trigger: latencyByTrigger,
       barge_in_latency_ms: summarize(bargeIns),
     },
     turns,
