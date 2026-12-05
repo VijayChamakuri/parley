@@ -6,7 +6,11 @@ import { requireDatabaseUrl } from "./env";
  * Create a throwaway, empty database next to the one in DATABASE_URL, so tests
  * never touch dev data. Returns its client and a cleanup function. Test-only.
  */
-export async function createTempDatabase(): Promise<{ sql: Sql; drop: () => Promise<void> }> {
+export async function createTempDatabase(): Promise<{
+  sql: Sql;
+  url: string;
+  drop: () => Promise<void>;
+}> {
   const baseUrl = new URL(requireDatabaseUrl());
   const name = `parley_test_${randomUUID().replaceAll("-", "")}`;
   const admin = createSql(baseUrl.toString(), { max: 1 });
@@ -18,6 +22,7 @@ export async function createTempDatabase(): Promise<{ sql: Sql; drop: () => Prom
 
   return {
     sql,
+    url: tempUrl.toString(),
     drop: async () => {
       await sql.end();
       await admin.unsafe(`drop database if exists "${name}" with (force)`);

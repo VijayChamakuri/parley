@@ -1,0 +1,140 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import { join } from "node:path";
+import type { Sql } from "@parley/db";
+import { type TurnTimings, turnLatencyMs, waterfallStages } from "@parley/shared";
+import { summarize } from "./stats";
+
+// Reads agent turns from browser sessions in Postgres and builds the M1
+// results document. Every number in it comes from stored timestamps.
+
+export type ModeFilter = "real" | "fake" | "all";
+
+export interface M1Options {
+  mode: ModeFilter;
+  /** Only calls started at or after this time. */
+  since?: Date;
+  command: string;
+}
+
+interface Row {
+  call_id: string;
+  call_started_at: Date;
+  providers: Record<string, unknown> | null;
+  idx: number;
+  interrupted: boolean;
+  t_speech_end: Date | null;
+  t_asr_final: Date | null;
+  t_llm_first_token: Date | null;
+  t_tts_first_byte: Date | null;
+  t_playback_start: Date | null;
+  t_barge_in_start: Date | null;
+  t_playback_stop: Date | null;
+}
+
+const ms = (d: Date | null) => (d === null ? null : d.getTime());
+
+export async function collectM1Results(sql: Sql, options: M1Options) {
+  const rows = await sql<Row[]>`
+    select t.call_id, c.started_at as call_started_at, c.providers, t.idx, t.interrupted,
+           t.t_speech_end, t.t_asr_final, t.t_llm_first_token, t.t_tts_first_byte,
+           t.t_playback_start, t.t_barge_in_start, t.t_playback_stop
+    from turns t
+    join calls c on c.id = t.call_id and c.tenant_id = t.tenant_id
+    where c.channel = 'browser'
+      and t.role = 'agent'
+      ${options.mode === "all" ? sql`` : sql`and c.providers->>'mode' = ${options.mode}`}
+      ${options.since ? sql`and c.started_at >= ${options.since}` : sql``}
+    order by c.started_at, t.idx`;
+
+  const turns = rows.map((r) => {
+    const timings: TurnTimings = {
+      t_speech_end: ms(r.t_speech_end),
+      t_asr_final: ms(r.t_asr_final),
+      t_llm_first_token: ms(r.t_llm_first_token),
+      t_tts_first_byte: ms(r.t_tts_first_byte),
+      t_playback_start: ms(r.t_playback_start),
+    };
+    const bargeStart = ms(r.t_barge_in_start);
+    const stop = ms(r.t_playback_stop);
+    return {
+      call_id: r.call_id,
+      idx: r.idx,
+      interrupted: r.interrupted,
+      providers: r.providers,
+      ...timings,
+      t_barge_in_start: bargeStart,
+      t_playback_stop: stop,
+      turn_latency_ms: turnLatencyMs(timings),
+      stages_ms: waterfallStages(timings),
+      barge_in_latency_ms: bargeStart !== null && stop !== null ? stop - bargeStart : null,
+    };
+  });
+
+  const latencies = turns.flatMap((t) => (t.turn_latency_ms === null ? [] : [t.turn_latency_ms]));
+  const bargeIns = turns.flatMap((t) =>
+    t.barge_in_latency_ms === null ? [] : [t.barge_in_latency_ms],
+  );
+  const providerSets = [...new Set(rows.map((r) => JSON.stringify(r.providers)))].map(
+    (p) => JSON.parse(p) as unknown,
+  );
+
+  return {
+    schema: "parley.results.m1-browser-turns.v1",
+    channel: "browser",
+    note: "Browser sessions over WebSocket on a local machine. Not phone calls.",
+    generated_at: new Date().toISOString(),
+    command: options.command,
+    git_commit: gitCommit(),
+    machine: {
+      platform: os.platform(),
+      arch: os.arch(),
+      cpu: os.cpus()[0]?.model ?? null,
+      node: process.version,
+    },
+    filter: { provider_mode: options.mode, since: options.since?.toISOString() ?? null },
+    providers: providerSets,
+    definitions: {
+      clock: "Gateway Date.now(), epoch milliseconds, stored as timestamptz(3).",
+      turn_latency_ms: "t_playback_start - t_speech_end (first agent audio frame sent).",
+      stages_ms:
+        "asr = t_asr_final - t_speech_end; llm = t_llm_first_token - t_asr_final; tts = t_tts_first_byte - t_llm_first_token; transport = t_playback_start - t_tts_first_byte.",
+      barge_in_latency_ms:
+        "t_playback_stop - t_barge_in_start (caller speech onset to playback.stop sent).",
+      percentile: "Nearest rank over turns that have the value.",
+    },
+    summary: {
+      calls: new Set(turns.map((t) => t.call_id)).size,
+      agent_turns: turns.length,
+      interrupted_turns: turns.filter((t) => t.interrupted).length,
+      turn_latency_ms: summarize(latencies),
+      barge_in_latency_ms: summarize(bargeIns),
+    },
+    turns,
+  };
+}
+
+export type M1Results = Awaited<ReturnType<typeof collectM1Results>>;
+
+/** results/m1-browser-turns-YYYYMMDD-HHMM.json, time in UTC. */
+export function resultsFileName(at: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${at.getUTCFullYear()}${p(at.getUTCMonth() + 1)}${p(at.getUTCDate())}-${p(at.getUTCHours())}${p(at.getUTCMinutes())}`;
+  return `m1-browser-turns-${stamp}.json`;
+}
+
+export function writeM1Results(dir: string, results: M1Results, at = new Date()): string {
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, resultsFileName(at));
+  writeFileSync(path, `${JSON.stringify(results, null, 2)}\n`);
+  return path;
+}
+
+function gitCommit(): string | null {
+  try {
+    return execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  } catch {
+    return null;
+  }
+}
