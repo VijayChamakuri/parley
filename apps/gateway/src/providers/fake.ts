@@ -1,4 +1,5 @@
-import { AUDIO_SAMPLE_RATE, pcmBytesToInt16 } from "@parley/shared";
+import { AUDIO_SAMPLE_RATE, type EotTrigger, pcmBytesToInt16 } from "@parley/shared";
+import { EndOfTurnGate, type Schedule } from "./end-of-turn";
 import type {
   AsrEvents,
   AsrProvider,
@@ -45,20 +46,31 @@ export const DEFAULT_FAKE_TRANSCRIPTS = [
 ];
 
 export interface FakeAsrOptions {
-  /** Lines the fake "hears", one per caller turn, cycling. */
+  /** Lines the fake "hears", one per utterance, cycling. */
   transcripts?: string[];
   /** RMS level (int16 units) above which a frame counts as speech. */
   speechThreshold?: number;
-  /** Silence after speech that ends the turn, in audio milliseconds. */
-  endOfTurnSilenceMs?: number;
   /** Emit a growing partial transcript every this many ms of speech. */
   partialEveryMs?: number;
+  /** Silence after speech before the utterance's final segment, like Deepgram endpointing. */
+  endpointingMs?: number;
+  /**
+   * Whether the final segment carries speech_final (ending the turn at once).
+   * A function gets the 0-based utterance number. Default true.
+   */
+  speechFinal?: boolean | ((utterance: number) => boolean);
+  /** The gateway silence timer after a final segment; 0 disables it. Default 500. */
+  eotSilenceMs?: number;
+  /** Silence after the last speech before UtteranceEnd. Default 1000. */
+  utteranceEndMs?: number;
 }
 
 /**
- * Detects speech by frame loudness and "transcribes" scripted lines. Timing is
- * measured in audio time (samples written), not wall-clock time, so the same
- * audio always produces the same events.
+ * Detects speech by frame loudness and "transcribes" scripted lines. It models
+ * Deepgram's signals: a final segment after `endpointingMs` of silence, with or
+ * without speech_final, UtteranceEnd after `utteranceEndMs`, and the shared
+ * EndOfTurnGate silence timer. All timing is audio time (samples written), so
+ * the same audio always produces the same events.
  */
 export class FakeAsr implements AsrProvider {
   readonly name = "fake";
@@ -79,22 +91,40 @@ export class FakeAsrStream implements AsrStream {
   private speechMs = 0;
   private lastLoudEndMs = 0;
   private lastPartialAtSpeechMs = 0;
-  private line = 0;
+  /** Final segment emitted for the current utterance; waiting for UtteranceEnd. */
+  private finalSent = true;
+  private utteranceEndPending = false;
+  private utterance = 0;
+  private speechEndForTurn = 0;
+  private readonly timers: { at: number; fn: () => void; cancelled: boolean }[] = [];
+  private readonly gate: EndOfTurnGate;
   closed = false;
+  /** Every end-of-turn trigger fired, for tests. */
+  readonly triggers: EotTrigger[] = [];
 
-  private readonly transcripts: string[];
-  private readonly threshold: number;
-  private readonly silenceMs: number;
-  private readonly partialEveryMs: number;
+  private readonly o: Required<Omit<FakeAsrOptions, "speechFinal">> & {
+    speechFinal: (utterance: number) => boolean;
+  };
 
   constructor(
     private readonly events: AsrEvents,
     options: FakeAsrOptions,
   ) {
-    this.transcripts = options.transcripts ?? DEFAULT_FAKE_TRANSCRIPTS;
-    this.threshold = options.speechThreshold ?? 500;
-    this.silenceMs = options.endOfTurnSilenceMs ?? 500;
-    this.partialEveryMs = options.partialEveryMs ?? 200;
+    const sf = options.speechFinal ?? true;
+    this.o = {
+      transcripts: options.transcripts ?? DEFAULT_FAKE_TRANSCRIPTS,
+      speechThreshold: options.speechThreshold ?? 500,
+      partialEveryMs: options.partialEveryMs ?? 200,
+      endpointingMs: options.endpointingMs ?? 300,
+      speechFinal: typeof sf === "function" ? sf : () => sf,
+      eotSilenceMs: options.eotSilenceMs ?? 500,
+      utteranceEndMs: options.utteranceEndMs ?? 1000,
+    };
+    // Same gate as the Deepgram provider, but on the audio clock.
+    this.gate = new EndOfTurnGate(this.o.eotSilenceMs, this.audioSchedule, (trigger) => {
+      this.triggers.push(trigger);
+      this.events.onEndOfTurn({ speechEndAudioOffsetMs: this.speechEndForTurn, trigger });
+    });
   }
 
   write(pcm: Uint8Array): void {
@@ -104,39 +134,78 @@ export class FakeAsrStream implements AsrStream {
     const start = this.offsetMs;
     this.offsetMs += frameMs;
 
-    if (rms(samples) >= this.threshold) {
+    if (rms(samples) >= this.o.speechThreshold) {
       if (!this.inSpeech) {
         this.inSpeech = true;
         this.speechMs = 0;
         this.lastPartialAtSpeechMs = 0;
+        this.finalSent = false;
+        this.utteranceEndPending = false;
         this.events.onSpeechStarted({ audioOffsetMs: start });
       }
       this.lastLoudEndMs = this.offsetMs;
       this.speechMs += frameMs;
-      if (this.speechMs - this.lastPartialAtSpeechMs >= this.partialEveryMs) {
+      if (this.speechMs - this.lastPartialAtSpeechMs >= this.o.partialEveryMs) {
         this.lastPartialAtSpeechMs = this.speechMs;
         const words = this.currentLine().split(" ");
-        const shown = Math.min(words.length, Math.ceil(this.speechMs / this.partialEveryMs));
-        this.events.onPartial(words.slice(0, shown).join(" "));
+        const shown = Math.min(words.length, Math.ceil(this.speechMs / this.o.partialEveryMs));
+        const text = words.slice(0, shown).join(" ");
+        this.gate.partial(text);
+        this.events.onPartial(text);
       }
-      return;
+    } else {
+      const silentFor = this.offsetMs - this.lastLoudEndMs;
+      if (this.inSpeech && silentFor >= this.o.endpointingMs) {
+        this.inSpeech = false;
+      }
+      if (!this.inSpeech && !this.finalSent && silentFor >= this.o.endpointingMs) {
+        this.finalSent = true;
+        this.utteranceEndPending = true;
+        const text = this.currentLine();
+        const speechFinal = this.o.speechFinal(this.utterance);
+        this.utterance += 1;
+        this.speechEndForTurn = this.lastLoudEndMs;
+        this.events.onFinal(text);
+        this.gate.final(text);
+        if (speechFinal) this.gate.speechFinal();
+      }
+      if (this.utteranceEndPending && silentFor >= this.o.utteranceEndMs) {
+        this.utteranceEndPending = false;
+        this.gate.utteranceEnd();
+      }
     }
-
-    if (this.inSpeech && this.offsetMs - this.lastLoudEndMs >= this.silenceMs) {
-      this.inSpeech = false;
-      const text = this.currentLine();
-      this.line += 1;
-      this.events.onFinal(text);
-      this.events.onEndOfTurn({ speechEndAudioOffsetMs: this.lastLoudEndMs });
-    }
+    this.runTimers();
   }
 
   async close(): Promise<void> {
     this.closed = true;
+    this.gate.close();
   }
 
   private currentLine(): string {
-    return this.transcripts[this.line % this.transcripts.length] ?? "";
+    return this.o.transcripts[this.utterance % this.o.transcripts.length] ?? "";
+  }
+
+  private readonly audioSchedule: Schedule = (fn, ms) => {
+    const timer = { at: this.offsetMs + ms, fn, cancelled: false };
+    this.timers.push(timer);
+    return () => {
+      timer.cancelled = true;
+    };
+  };
+
+  private runTimers(): void {
+    for (let i = 0; i < this.timers.length; ) {
+      const t = this.timers[i] as (typeof this.timers)[number];
+      if (t.cancelled) {
+        this.timers.splice(i, 1);
+      } else if (t.at <= this.offsetMs) {
+        this.timers.splice(i, 1);
+        t.fn();
+      } else {
+        i++;
+      }
+    }
   }
 }
 

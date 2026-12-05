@@ -21,6 +21,8 @@ const configSchema = z
     GATEWAY_PORT: z.coerce.number().int().min(1).max(65535).default(8787),
     WEB_PORT: z.coerce.number().int().min(1).max(65535).default(3100),
     PARLEY_PROVIDERS: providerModeSchema.default("fake"),
+    /** End the caller's turn after this much silence following a final ASR segment; 0 disables. */
+    END_OF_TURN_SILENCE_MS: z.coerce.number().int().min(0).max(5000).default(500),
     LOG_LEVEL: z
       .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
       .default("info"),
