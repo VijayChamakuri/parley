@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDb, DEMO_TENANT_ID, runMigrations, type Sql, seed } from "../src";
-import { createTempDatabase } from "./helpers";
+import { createTempDatabase } from "../src/testing";
 
 describe("database", () => {
   let sql: Sql;
@@ -36,6 +36,8 @@ describe("database", () => {
       { column_name: "t_llm_first_token", datetime_precision: 3 },
       { column_name: "t_tts_first_byte", datetime_precision: 3 },
       { column_name: "t_playback_start", datetime_precision: 3 },
+      { column_name: "t_barge_in_start", datetime_precision: 3 },
+      { column_name: "t_playback_stop", datetime_precision: 3 },
     ]);
   });
 
@@ -49,5 +51,24 @@ describe("database", () => {
     await seed(db);
     const rows = await sql<{ id: string }[]>`select id from tenants`;
     expect(rows).toEqual([{ id: DEMO_TENANT_ID }]);
+  });
+
+  it("rejects a turn whose tenant differs from its call's tenant", async () => {
+    const [other] = await sql<{ id: string }[]>`
+      insert into tenants (name) values ('Other Tenant') returning id`;
+    const [call] = await sql<{ id: string }[]>`
+      insert into calls (tenant_id, channel) values (${DEMO_TENANT_ID}, 'browser') returning id`;
+
+    await expect(
+      sql`insert into turns (call_id, tenant_id, idx, role, text)
+          values (${call?.id ?? ""}, ${other?.id ?? ""}, 0, 'caller', 'hi')`,
+    ).rejects.toMatchObject({ code: "23503", constraint_name: "turns_call_id_tenant_id_calls_fk" });
+
+    // The matching tenant is accepted.
+    await sql`insert into turns (call_id, tenant_id, idx, role, text)
+              values (${call?.id ?? ""}, ${DEMO_TENANT_ID}, 0, 'caller', 'hi')`;
+    const [{ count } = { count: 0 }] = await sql<{ count: number }[]>`
+      select count(*)::int as count from turns where call_id = ${call?.id ?? ""}`;
+    expect(count).toBe(1);
   });
 });

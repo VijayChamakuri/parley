@@ -8,6 +8,13 @@
       "when": 1796502904911,
       "tag": "0000_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796508672166,
+      "tag": "0001_turn_tenant_fk_and_barge_in",
+      "breakpoints": true
     }
   ]
 }
