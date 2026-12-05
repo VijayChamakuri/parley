@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   boolean,
+  check,
   foreignKey,
   index,
   integer,
@@ -29,6 +30,16 @@ export interface CallProviders {
 export const callChannel = pgEnum("call_channel", ["browser", "phone", "sim"]);
 export const callStatus = pgEnum("call_status", ["in_progress", "completed", "failed"]);
 export const turnRole = pgEnum("turn_role", ["caller", "agent"]);
+/** Why an agent turn ended. Only barge_in sets interrupted. */
+export const turnEndReason = pgEnum("turn_end_reason", [
+  "completed",
+  "barge_in",
+  "superseded",
+  "provider_error",
+  "call_ended",
+]);
+/** What ended the caller's turn (also copied onto the agent turn that answered it). */
+export const eotTrigger = pgEnum("eot_trigger", ["speech_final", "silence_timer", "utterance_end"]);
 
 export const tenants = pgTable("tenants", {
   id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -78,6 +89,9 @@ export const turns = pgTable(
     tBargeInStart: timestamptz("t_barge_in_start"),
     tPlaybackStop: timestamptz("t_playback_stop"),
     interrupted: boolean("interrupted").notNull().default(false),
+    /** Agent turns only. */
+    endReason: turnEndReason("end_reason"),
+    eotTrigger: eotTrigger("eot_trigger"),
     createdAt: timestamptz("created_at").notNull().defaultNow(),
   },
   (t) => [
@@ -90,5 +104,10 @@ export const turns = pgTable(
       columns: [t.callId, t.tenantId],
       foreignColumns: [calls.id, calls.tenantId],
     }).onDelete("cascade"),
+    // interrupted means exactly "ended by barge-in".
+    check(
+      "turns_interrupted_matches_end_reason",
+      sql`${t.endReason} is null or ${t.interrupted} = (${t.endReason} = 'barge_in')`,
+    ),
   ],
 );
