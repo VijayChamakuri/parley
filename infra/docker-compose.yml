@@ -1,0 +1,24 @@
+# Local Postgres for Parley. Host port 5433 so it can run beside other stacks
+# that use 5432. Defaults match .env.example; override them in your shell.
+name: parley
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-parley}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-parley_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-parley}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:
