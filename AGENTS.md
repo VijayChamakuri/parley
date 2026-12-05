@@ -86,7 +86,7 @@ The TypeScript type for these fields is `TurnTimings` in `packages/shared`. The 
 
 ## 5. Current state
 
-Every PR updates this section. Last updated by M1.
+Every PR updates this section. Last updated by M1, fix round 1 (end-of-turn timer, no lost answers while thinking, `end_reason`).
 
 M0 (foundation) and M1 (browser voice loop) are done. The voice loop runs in the browser at `/talk`: mic to the gateway, streaming ASR, LLM, streaming TTS back, end-of-turn detection, barge-in that cancels work, a per-turn latency overlay, and the five timestamps stored per agent turn. With `PARLEY_PROVIDERS=fake` (the default) it runs fully offline at $0; `real` uses Deepgram, Anthropic and Cartesia.
 
@@ -94,43 +94,49 @@ What exists:
 
 - **Monorepo:** pnpm workspaces (pnpm 10 pinned via `packageManager`, Node 22 or newer), TypeScript strict, Biome for lint and format, Vitest for tests. Python 3.12 with uv, ruff and pytest for `sim/`. MIT license.
 - **`packages/shared`:** the only definition of the wire protocol, imported by gateway and browser.
-  - `messages.ts`: a Zod discriminated union. Client to server: `ping`, `session.start` (declares `pcm_s16le`, 16000 Hz, mono; nothing else is accepted), `session.end`, `playback.started`. Server to client: `pong`, `session.ready` (callId), `state`, `transcript.partial`, `transcript.final`, `agent.text` (deltas), `playback.stop` (barge-in), `turn.timings` (the five timestamps, turn latency, waterfall stages, barge-in latency), `error`.
+  - `messages.ts`: a Zod discriminated union. Client to server: `ping`, `session.start` (declares `pcm_s16le`, 16000 Hz, mono; nothing else is accepted), `session.end`, `playback.started`. Server to client: `pong`, `session.ready` (callId), `state`, `transcript.partial`, `transcript.final`, `agent.text` (deltas), `playback.stop` (barge-in), `turn.timings` (the five timestamps, turn latency, waterfall stages, barge-in latency, `endReason`, `eotTrigger`), `error`.
+  - `EOT_TRIGGERS` (`speech_final`, `silence_timer`, `utterance_end`) and `END_REASONS` (`completed`, `barge_in`, `superseded`, `provider_error`, `call_ended`).
   - `audio.ts`: binary frames. Byte 0 is the kind (`0x01` = audio), the rest is PCM s16le; payload at most 250 ms (8000 bytes) and a whole number of samples. `encodeAudioFrame`, `decodeAudioFrame` (never throws), `pcmBytesToInt16`.
   - `timings.ts`: `TurnTimings`, `turnLatencyMs`, `waterfallStages`. Also provider name enums.
 - **`packages/db`:** Drizzle schema for `tenants`, `calls`, `turns`, with two committed migrations.
   - `0001` adds a unique `(id, tenant_id)` on `calls` and a composite foreign key from `turns (call_id, tenant_id)`, so a turn cannot belong to another tenant's call (tested). It also adds `turns.t_barge_in_start` and `turns.t_playback_stop` (`timestamptz(3)`) and `calls.providers` (jsonb: mode, ASR, LLM, model, TTS).
+  - `0002` adds `turns.end_reason` (enum, agent turns) and `turns.eot_trigger` (enum, on the caller turn and copied onto the agent turn that answers it), plus a CHECK that `interrupted` is true exactly when `end_reason = 'barge_in'`. Rows written before `0002` have both columns NULL.
   - Idempotent seed for the demo tenant (`00000000-0000-4000-8000-000000000001`, "Demo Barbershop").
   - `@parley/db/testing` creates throwaway databases for tests.
   - No `bookings` or `audit_log` tables yet. No row-level security.
 - **`apps/gateway`** (Fastify, `@fastify/websocket`, run from source with `tsx`):
   - HTTP: `GET /healthz`, `GET /readyz` (as in M0, bodies name `"service":"parley-gateway"`).
   - WebSocket `/v1/session` (`session.ts`): JSON validated with the shared schema; binary frames accepted only after `session.start`, only with kind `0x01`, only within the size limit; anything else gets an `error` and the socket stays open.
-  - `call-session.ts`: one per call. It creates the `calls` row (channel `browser`, demo tenant, providers), runs ASR, detects end of turn, and streams the LLM with an `AbortController`. TTS starts on the first complete sentence (`sentences.ts`), and agent audio is sent in 40 ms frames. On barge-in it sends `playback.stop`, aborts the LLM, calls TTS `cancel()`, drops queued audio, stores the turn as interrupted and returns to `listening`. It stays in `speaking` until the estimated end of client playback, so late barge-in still works. It stores a `turns` row per caller and agent turn and sends `turn.timings` after each agent turn.
+  - `call-session.ts`: one per call. It creates the `calls` row (channel `browser`, demo tenant, providers), runs ASR, detects end of turn, and streams the LLM with an `AbortController`. TTS starts on the first complete sentence (`sentences.ts`), and agent audio is sent in 40 ms frames. Barge-in happens only once agent audio has been sent (`speaking`): caller speech onset or a non-empty partial makes it send `playback.stop`, abort the LLM, call TTS `cancel()`, drop queued audio, store the turn with `end_reason = barge_in` (the only case with `interrupted = true`) and return to `listening`. It stays in `speaking` until the estimated end of client playback, so late barge-in still works. While still `thinking` (no audio sent), speech onset and partials are ignored. Only a new end of turn with words cancels the pending answer (`superseded`), and the gateway then answers once to the caller's combined words since the last agent reply. Other end reasons: `completed`, `provider_error` (LLM or TTS failed), `call_ended` (the call ended mid-turn). It stores a `turns` row per caller and agent turn and sends `turn.timings` after each agent turn.
   - `state-machine.ts`: pure; `listening`, `thinking`, `speaking`, `interrupted`, `ended` with an explicit transition table; illegal transitions throw.
   - `outbound.ts`: bounded queue (750 frames) that only writes while the socket's `bufferedAmount` is under 64 KB; overflow frames are dropped and counted.
-  - `providers/`: interfaces (`types.ts`); deterministic fakes (`fake.ts`: energy-VAD ASR on audio time with scripted transcripts, scripted word-by-word LLM, tone TTS, all with controllable timing); real Deepgram live ASR (`deepgram.ts`, raw WebSocket), Anthropic streaming via the official SDK (`anthropic.ts`), Cartesia WebSocket TTS (`cartesia.ts`); `router.ts` picks them from config.
+  - `providers/end-of-turn.ts`: `EndOfTurnGate`, used by both ASRs. A final segment with text arms a silence timer (`END_OF_TURN_SILENCE_MS`); new words cancel it, and another final restarts it. `speech_final` ends the turn at once; `UtteranceEnd` is the last fallback. First trigger wins, once per utterance, and it is reported with the end-of-turn event.
+  - `providers/`: interfaces (`types.ts`); deterministic fakes (`fake.ts`: energy-VAD ASR on audio time with scripted transcripts and all three end-of-turn triggers (endpointing, optional speech_final, silence timer, UtteranceEnd), stageable from tests, scripted word-by-word LLM, tone TTS, all with controllable timing); real Deepgram live ASR (`deepgram.ts`, raw WebSocket), Anthropic streaming via the official SDK (`anthropic.ts`), Cartesia WebSocket TTS (`cartesia.ts`); `router.ts` picks them from config.
   - `prompt.ts`: short system prompt for the Demo Barbershop receptionist (short spoken sentences, no markdown, cannot book yet).
-  - Config (Zod): `PARLEY_PROVIDERS=real` requires `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `DEEPGRAM_API_KEY`, `CARTESIA_API_KEY`, `CARTESIA_VOICE_ID` and fails fast naming each missing one, never values. Optional: `ANTHROPIC_EFFORT`, `DEEPGRAM_MODEL` (default `nova-3`), `CARTESIA_MODEL` (default `sonic-3`). Fake mode needs none.
+  - Config (Zod): `PARLEY_PROVIDERS=real` requires `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `DEEPGRAM_API_KEY`, `CARTESIA_API_KEY`, `CARTESIA_VOICE_ID` and fails fast naming each missing one, never values. Optional: `ANTHROPIC_EFFORT`, `DEEPGRAM_MODEL` (default `nova-3`), `CARTESIA_MODEL` (default `sonic-3`). `END_OF_TURN_SILENCE_MS` (default 500, 0 disables, max 5000) applies in both modes. Fake mode needs no keys.
   - Logging: Pino with the M0 redaction. Audio and transcript text are never logged at info level.
-  - `pnpm measure:m1` (`src/cli/measure-m1.ts`): reads agent turns of browser calls from Postgres (real mode by default; `--mode fake|all`, `--since ISO_TIME`, `--out-dir DIR`). It writes `results/m1-browser-turns-YYYYMMDD-HHMM.json` (UTC) with raw per-turn timings, nearest-rank p50/p95 turn latency, barge-in latencies, providers and model, git commit, machine and the command. It writes nothing if there are no matching turns.
+  - `pnpm measure:m1` (`src/cli/measure-m1.ts`): reads agent turns of browser calls from Postgres (real mode by default; `--mode fake|all`, `--since ISO_TIME`, `--out-dir DIR`). It writes `results/m1-browser-turns-YYYYMMDD-HHMM.json` (UTC) with raw per-turn timings plus `end_reason` and `eot_trigger`, nearest-rank p50/p95 turn latency overall and split by `eot_trigger`, counts by `end_reason` and by `eot_trigger` (`unknown` for rows from before `0002`), barge-in latencies, providers and model, git commit, machine and the command. It writes nothing if there are no matching turns.
 - **`apps/web`:** Next.js App Router, React, Tailwind, port 3100.
   - `/`: gateway status and a link to `/talk`.
-  - `/talk`: start and stop buttons, mic capture through an AudioWorklet (`public/worklets/pcm-capture.js`, any device rate down to 16 kHz s16le, 20 ms frames), agent playback through Web Audio with an 80 ms jitter buffer that `playback.stop` flushes at once, live state, transcript and a per-turn latency overlay (turn latency, the four waterfall stages, barge-in latency).
+  - `/talk`: start and stop buttons, mic capture through an AudioWorklet (`public/worklets/pcm-capture.js`, any device rate down to 16 kHz s16le, 20 ms frames), agent playback through Web Audio with an 80 ms jitter buffer that `playback.stop` flushes at once, live state, transcript and a per-turn latency overlay (turn latency, the four waterfall stages, barge-in latency, the turn's end reason and end-of-turn trigger). Only barge-in marks a transcript line as interrupted.
 - **`sim/`:** unchanged from M0 (`parley-sim --version`, `parley-sim health`).
 - **`infra/docker-compose.yml`:** compose project `parley`; `postgres:17` on 127.0.0.1:5433.
 - **CI:** Node job (frozen install, Biome, typecheck, migrate, seed, Vitest against a `postgres:17` service) and Python job (uv sync, ruff, pytest). Every action is pinned to a release commit SHA. `PARLEY_PROVIDERS=fake`, no secrets. The gateway's Vitest config also forces fake mode and strips provider keys, so tests can never call a paid API.
-- **Tests (142):** all use fake providers.
-  - shared, 43: every message type round-trips, invalid messages rejected, audio frame round trip and rejections, waterfall math.
-  - db, 5: migrations on an empty database, seed idempotent, tenant-mismatch insert fails.
-  - gateway, 83:
+- **Tests (158):** all use fake providers.
+  - shared, 44: every message type round-trips, invalid messages rejected, audio frame round trip and rejections, waterfall math.
+  - db, 6: migrations on an empty database, seed idempotent, tenant-mismatch insert fails, `interrupted` must match `end_reason`.
+  - gateway, 97:
     - state machine: every allowed transition, every illegal one rejected;
     - a normal turn with ordered timestamps and latency equal to `t_playback_start - t_speech_end`;
-    - barge-in: `playback.stop` sent, LLM signal aborted, TTS cancelled, no audio after the stop, turn stored as interrupted, back to `listening`; also barge-in while thinking, after an audio gap, and during the playback tail;
+    - barge-in: `playback.stop` sent, LLM signal aborted, TTS cancelled, no audio after the stop, turn stored as `barge_in`, back to `listening`; also after an audio gap and during the playback tail;
+    - end of turn: each trigger (`speech_final`, silence timer, `UtteranceEnd`) ends the turn exactly once, and new speech cancels the timer (gate and fake ASR);
+    - speech while thinking: onset and partials do not abort the answer and audio still plays; a second end of turn gives exactly one answer from the combined caller text;
+    - `end_reason` for `completed`, `barge_in`, `superseded`, `provider_error` and `call_ended`, with `interrupted` only for `barge_in`;
     - backpressure: stalled socket keeps the queue at its cap; slow TTS keeps it near empty;
     - WebSocket binary rules and a full turn over a real socket;
     - real-mode config errors;
     - Postgres turn store;
-    - measurement stats and query;
+    - measurement stats and query, including counts by `end_reason` and `eot_trigger` and latency split by trigger;
     - plus the M0 tests.
   - web, 4: worklet resampling at 48, 44.1 and 16 kHz.
   - sim, 7.
@@ -147,9 +153,10 @@ Known limits:
 - **What `t_playback_start` covers:** it is when the gateway sends the first agent frame (section 3 definition). It excludes network transit and the browser's 80 ms jitter buffer. The client's `playback.started` report is accepted but not stored.
 - **Barge-in latency** starts at the onset the ASR reports. With Deepgram that excludes Deepgram's own detection delay.
 - **Echo:** echo cancellation is requested from the browser. Without headphones the agent's own voice can trigger barge-in, more so in fake mode, where any loud sound counts as speech.
-- **False barge-ins:** any detected speech (a cough, background talk) interrupts the agent. There is no minimum-duration or keyword check yet.
+- **False barge-ins:** while agent audio is playing, any detected speech (a cough, background talk) interrupts the agent. There is no minimum-duration or keyword check yet. While thinking, stray speech no longer cancels the answer.
+- **Short timer cuts:** `END_OF_TURN_SILENCE_MS=500` can end a turn while a slow speaker pauses mid-sentence. If that happens the caller's next words supersede the pending answer (before audio starts) or barge in (after), so nothing is lost, but the agent may start an answer it then drops.
 - **Reconnects:** a dropped Deepgram or Cartesia socket is reported as a provider error. There is no reconnect yet (M6).
-- **LLM or TTS failure:** the turn is stored with `interrupted = true` and no barge-in times. There is no separate failed flag yet.
+- **LLM or TTS failure:** stored as `end_reason = provider_error` with an `error` message to the client. There is no retry.
 - **No auth:** every browser session is the demo tenant (M5).
 - **Port 8787 conflict:** another local Docker stack on the owner's Mac also publishes 8787. Workaround: set `GATEWAY_PORT`, `NEXT_PUBLIC_GATEWAY_URL` and `PARLEY_GATEWAY_URL` in `.env` to a free port. Moving the default is Vijay's call.
 - `calls.status` values (`in_progress`, `completed`, `failed`) may change in M2.

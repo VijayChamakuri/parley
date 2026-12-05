@@ -41,6 +41,27 @@ The real providers were written against the vendors' published protocol docs. Th
 - **Playback window:** the gateway can send audio faster than real time, so it estimates when the client finishes playing: first frame sent, plus audio duration sent, plus a 250 ms tail. It stays in `speaking`, still interruptible, until then.
 - **States:** `listening`, `thinking`, `speaking`, `interrupted`, `ended`. The allowed transitions are a table in `apps/gateway/src/state-machine.ts`; any other transition throws.
 
+## Revision 1: end-of-turn timer and end_reason
+
+The first real-mode browser call showed three problems:
+
+1. **Slow end of turn, sometimes.** On some turns Deepgram's `speech_final` never came, so the turn waited for `UtteranceEnd` (`utterance_end_ms=1000`), and the ASR stage took far longer on those turns.
+2. **Lost answers.** A stray `SpeechStarted` or partial while the agent was still thinking cancelled the answer, and the caller heard silence.
+3. **Every agent turn was stored as `interrupted`.** Real barge-ins could not be told apart from cancelled or hung-up turns.
+
+Changes:
+
+- **End-of-turn timer.** `EndOfTurnGate` (`apps/gateway/src/providers/end-of-turn.ts`) owns end of turn for the Deepgram provider and the fake ASR. A final segment with text arms a timer of `END_OF_TURN_SILENCE_MS` (default 500 ms; 0 disables it). New words (a non-empty partial) cancel it, and another final restarts it. Three triggers: `speech_final` ends the turn at once, the timer ends it when it expires, and `UtteranceEnd` remains the last fallback. The first one wins, exactly once per utterance. The trigger travels with the end-of-turn event and is stored as `eot_trigger`. Deepgram's gate runs on wall-clock timers; the fake's runs on audio time, so tests stay deterministic.
+- **Speech while thinking.** Before any agent audio has been sent, `SpeechStarted` and partials do not cancel the answer. Only a new end of turn with words does. The gateway then drops the pending answer (`superseded`) and answers once to the caller's combined words since the last agent reply. The superseded turn's user message in the LLM history is replaced by the combined one, so the model sees one user turn. Barge-in while speaking is unchanged, as is its latency measurement.
+- **`end_reason`** on every agent turn:
+  - `completed`;
+  - `barge_in`, the caller spoke over agent audio;
+  - `superseded`;
+  - `provider_error`, the LLM or TTS failed;
+  - `call_ended`, the call ended mid-turn.
+
+  `interrupted` stays, and is true only for `barge_in`. A CHECK constraint enforces that (rows from before the column, with `end_reason` NULL, are exempt). `turn.timings` carries `endReason` and `eotTrigger`, and `pnpm measure:m1` reports counts by both and turn latency split by `eot_trigger`.
+
 ## Backpressure
 
 Agent audio goes through a bounded queue (750 frames, about 30 s). A frame is written to the socket only while `bufferedAmount` is under 64 KB; otherwise the queue waits and retries every 10 ms. When the queue is full, new frames are dropped and counted rather than letting memory grow. Tests cover a stalled client (the queue stays at its cap) and slow TTS (the queue stays near empty).
