@@ -28,6 +28,22 @@ export const SESSION_STATES = [
 export const sessionStateSchema = z.enum(SESSION_STATES);
 export type SessionState = (typeof SESSION_STATES)[number];
 
+/** What ended the caller's turn. */
+export const EOT_TRIGGERS = ["speech_final", "silence_timer", "utterance_end"] as const;
+export const eotTriggerSchema = z.enum(EOT_TRIGGERS);
+export type EotTrigger = (typeof EOT_TRIGGERS)[number];
+
+/** Why an agent turn ended. Only barge_in counts as interrupted. */
+export const END_REASONS = [
+  "completed",
+  "barge_in",
+  "superseded",
+  "provider_error",
+  "call_ended",
+] as const;
+export const endReasonSchema = z.enum(END_REASONS);
+export type EndReason = (typeof END_REASONS)[number];
+
 // ---- Both directions ------------------------------------------------------
 
 export const pingMessageSchema = z.object({
@@ -124,7 +140,11 @@ const msOrNull = z.number().nullable();
 export const turnTimingsMessageSchema = z.object({
   type: z.literal("turn.timings"),
   turnIdx: z.number().int().nonnegative(),
+  /** True only when endReason is barge_in. */
   interrupted: z.boolean(),
+  endReason: endReasonSchema,
+  /** How the caller turn this agent turn answered was ended. */
+  eotTrigger: eotTriggerSchema.nullable(),
   timings: turnTimingsSchema,
   /** t_playback_start - t_speech_end. */
   turnLatencyMs: msOrNull,

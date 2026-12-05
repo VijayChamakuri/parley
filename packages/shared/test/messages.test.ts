@@ -33,6 +33,8 @@ describe("ws message schema", () => {
       type: "turn.timings",
       turnIdx: 1,
       interrupted: false,
+      endReason: "completed",
+      eotTrigger: "silence_timer",
       timings: {
         t_speech_end: 1,
         t_asr_final: 2,
@@ -73,6 +75,26 @@ describe("ws message schema", () => {
     ["session.start without audio", { type: "session.start" }],
     ["state with unknown value", { type: "state", state: "dozing" }],
     ["playback.stop with other reason", { type: "playback.stop", turnIdx: 1, reason: "bored" }],
+    [
+      "turn.timings with unknown endReason",
+      {
+        type: "turn.timings",
+        turnIdx: 1,
+        interrupted: false,
+        endReason: "gave_up",
+        eotTrigger: null,
+        timings: {
+          t_speech_end: null,
+          t_asr_final: null,
+          t_llm_first_token: null,
+          t_tts_first_byte: null,
+          t_playback_start: null,
+        },
+        turnLatencyMs: null,
+        stages: { asrMs: null, llmMs: null, ttsMs: null, transportMs: null },
+        bargeInLatencyMs: null,
+      },
+    ],
   ])("rejects %s", (_label, value) => {
     expect(parseWsMessage(JSON.stringify(value))).toMatchObject({
       ok: false,
