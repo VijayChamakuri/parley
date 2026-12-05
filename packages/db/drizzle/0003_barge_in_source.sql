@@ -1,0 +1,3 @@
+CREATE TYPE "public"."barge_in_source" AS ENUM('partial', 'final', 'end_of_turn');--> statement-breakpoint
+ALTER TABLE "turns" ADD COLUMN "barge_in_source" "barge_in_source";--> statement-breakpoint
+ALTER TABLE "turns" ADD CONSTRAINT "turns_barge_in_source_matches_end_reason" CHECK ("turns"."end_reason" is null or ("turns"."end_reason" = 'barge_in') = ("turns"."barge_in_source" is not null)) NOT VALID;

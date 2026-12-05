@@ -4,6 +4,6 @@ import { createDb, type Sql } from "./client";
 
 export const MIGRATIONS_FOLDER = fileURLToPath(new URL("../drizzle", import.meta.url));
 
-export async function runMigrations(sql: Sql): Promise<void> {
-  await migrate(createDb(sql), { migrationsFolder: MIGRATIONS_FOLDER });
+export async function runMigrations(sql: Sql, migrationsFolder = MIGRATIONS_FOLDER): Promise<void> {
+  await migrate(createDb(sql), { migrationsFolder });
 }
