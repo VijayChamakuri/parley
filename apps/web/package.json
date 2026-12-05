@@ -7,9 +7,11 @@
     "dev": "next dev -p ${WEB_PORT:-3100}",
     "build": "next build",
     "start": "next start -p ${WEB_PORT:-3100}",
-    "typecheck": "next typegen && tsc --noEmit"
+    "typecheck": "next typegen && tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
+    "@parley/shared": "workspace:*",
     "next": "^16.5.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

@@ -10,6 +10,8 @@ if (existsSync(rootEnv)) process.loadEnvFile(rootEnv);
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  // Workspace package that ships TypeScript source.
+  transpilePackages: ["@parley/shared"],
   // The repo-root AGENTS.md is the only agent guide; stop next dev writing one here.
   agentRules: false,
   experimental: { agentUpgrade: false },
