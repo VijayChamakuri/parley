@@ -86,30 +86,75 @@ The TypeScript type for these fields is `TurnTimings` in `packages/shared`. The 
 
 ## 5. Current state
 
-Every PR updates this section. Last updated by M0.
+Every PR updates this section. Last updated by M1.
+
+M0 (foundation) and M1 (browser voice loop) are done. The voice loop runs in the browser at `/talk`: mic to the gateway, streaming ASR, LLM, streaming TTS back, end-of-turn detection, barge-in that cancels work, a per-turn latency overlay, and the five timestamps stored per agent turn. With `PARLEY_PROVIDERS=fake` (the default) it runs fully offline at $0; `real` uses Deepgram, Anthropic and Cartesia.
 
 What exists:
 
 - **Monorepo:** pnpm workspaces (pnpm 10 pinned via `packageManager`, Node 22 or newer), TypeScript strict, Biome for lint and format, Vitest for tests. Python 3.12 with uv, ruff and pytest for `sim/`. MIT license.
-- **`packages/shared`:** Zod schemas for WebSocket messages (a discriminated union on `type`: `ping`, `pong`, `error`), the `TurnTimings` type and zod schema matching section 3, and provider name enums (`ASR_PROVIDERS`, `LLM_PROVIDERS`, `TTS_PROVIDERS`, `SMS_PROVIDERS`, `CALENDAR_PROVIDERS`, `PROVIDER_MODES`). No provider interfaces or implementations yet.
-- **`packages/db`:** Drizzle schema for `tenants`, `calls`, `turns`, with one generated SQL migration in `packages/db/drizzle/`. A migrate script, and an idempotent seed that creates one demo tenant (fixed id `00000000-0000-4000-8000-000000000001`, name "Demo Barbershop"). No `bookings` or `audit_log` tables yet. No row-level security.
-- **`apps/gateway`:** Fastify with `@fastify/websocket`, run from source with `tsx` (no bundle step yet). `GET /healthz` (200 while the process is up), `GET /readyz` (runs `SELECT 1` with a 2 s timeout; 200, or 503 when the database is unreachable). Both bodies include `"service":"parley-gateway"` so a client can tell Parley apart from another server on the same port. WebSocket `/v1/session` validates every message with the shared schema: `ping` gets `pong` with `serverTime`; invalid JSON, unknown or client-forbidden types and binary frames get an `error` message and the socket stays open; max payload 64 KB. Config parsed from env with Zod (`DATABASE_URL` required; `GATEWAY_HOST` default 127.0.0.1, `GATEWAY_PORT` default 8787, `LOG_LEVEL`); it fails fast naming the bad variable and never prints values. Pino logging that censors key-, token-, secret- and password-like fields and masks credentials in URLs, bearer tokens and long key-like strings; health probes are not request-logged. CORS allows `http://localhost:WEB_PORT`. Clear exit message when the port is taken. Graceful close on SIGINT and SIGTERM. No audio, no pipeline, no state machine yet.
-- **`apps/web`:** Next.js App Router, React, Tailwind, on port 3100. The home page shows "Parley" and polls the gateway's `/healthz` and `/readyz` every 5 s from the browser using `NEXT_PUBLIC_GATEWAY_URL` (read from the repo-root `.env`). A check counts as ok only when the body says `"service":"parley-gateway"`. Next.js agent-file generation is turned off in `next.config.ts` so this AGENTS.md stays the only guide.
-- **`sim/`:** uv project `parley-sim` with a CLI: `parley-sim --version` and `parley-sim health` (calls the gateway `/healthz`; URL from `PARLEY_GATEWAY_URL`, default `http://localhost:8787`; exits 1 unless the body is Parley's with status ok). Uses only the standard library at runtime. No scenarios or synthetic callers yet.
-- **`infra/docker-compose.yml`:** compose project `parley`; `postgres:17` on host port 5433 bound to 127.0.0.1, named volume, healthcheck.
-- **CI** (`.github/workflows/ci.yml`): a Node job (install with frozen lockfile, Biome, typecheck, `db:migrate`, `db:seed`, Vitest, with a `postgres:17` service on 5433 so migration and DB tests run) and a Python job (`uv sync --locked`, ruff check, ruff format check, pytest). No secrets used.
-- **Tests (44):** shared, 17 (message round trips, rejections, timing schema); db, 4 (migrations apply to a fresh temporary database, re-run is a no-op, seed twice leaves one tenant); gateway, 16 (healthz, readyz 200 with the DB and 503 without, CORS, ws ping/pong, invalid JSON, unknown type, client-sent pong, binary frame, config missing or invalid, log redaction); sim, 7 (version, health ok, default URL, unreachable, bad status, wrong service, no command). DB tests create and drop their own database, so dev data is never touched.
-- **Docs:** `docs/adr/0001-stack.md` (stack and port plan), `results/README.md` (the results rule).
+- **`packages/shared`:** the only definition of the wire protocol, imported by gateway and browser.
+  - `messages.ts`: a Zod discriminated union. Client to server: `ping`, `session.start` (declares `pcm_s16le`, 16000 Hz, mono; nothing else is accepted), `session.end`, `playback.started`. Server to client: `pong`, `session.ready` (callId), `state`, `transcript.partial`, `transcript.final`, `agent.text` (deltas), `playback.stop` (barge-in), `turn.timings` (the five timestamps, turn latency, waterfall stages, barge-in latency), `error`.
+  - `audio.ts`: binary frames. Byte 0 is the kind (`0x01` = audio), the rest is PCM s16le; payload at most 250 ms (8000 bytes) and a whole number of samples. `encodeAudioFrame`, `decodeAudioFrame` (never throws), `pcmBytesToInt16`.
+  - `timings.ts`: `TurnTimings`, `turnLatencyMs`, `waterfallStages`. Also provider name enums.
+- **`packages/db`:** Drizzle schema for `tenants`, `calls`, `turns`, with two committed migrations.
+  - `0001` adds a unique `(id, tenant_id)` on `calls` and a composite foreign key from `turns (call_id, tenant_id)`, so a turn cannot belong to another tenant's call (tested). It also adds `turns.t_barge_in_start` and `turns.t_playback_stop` (`timestamptz(3)`) and `calls.providers` (jsonb: mode, ASR, LLM, model, TTS).
+  - Idempotent seed for the demo tenant (`00000000-0000-4000-8000-000000000001`, "Demo Barbershop").
+  - `@parley/db/testing` creates throwaway databases for tests.
+  - No `bookings` or `audit_log` tables yet. No row-level security.
+- **`apps/gateway`** (Fastify, `@fastify/websocket`, run from source with `tsx`):
+  - HTTP: `GET /healthz`, `GET /readyz` (as in M0, bodies name `"service":"parley-gateway"`).
+  - WebSocket `/v1/session` (`session.ts`): JSON validated with the shared schema; binary frames accepted only after `session.start`, only with kind `0x01`, only within the size limit; anything else gets an `error` and the socket stays open.
+  - `call-session.ts`: one per call. It creates the `calls` row (channel `browser`, demo tenant, providers), runs ASR, detects end of turn, and streams the LLM with an `AbortController`. TTS starts on the first complete sentence (`sentences.ts`), and agent audio is sent in 40 ms frames. On barge-in it sends `playback.stop`, aborts the LLM, calls TTS `cancel()`, drops queued audio, stores the turn as interrupted and returns to `listening`. It stays in `speaking` until the estimated end of client playback, so late barge-in still works. It stores a `turns` row per caller and agent turn and sends `turn.timings` after each agent turn.
+  - `state-machine.ts`: pure; `listening`, `thinking`, `speaking`, `interrupted`, `ended` with an explicit transition table; illegal transitions throw.
+  - `outbound.ts`: bounded queue (750 frames) that only writes while the socket's `bufferedAmount` is under 64 KB; overflow frames are dropped and counted.
+  - `providers/`: interfaces (`types.ts`); deterministic fakes (`fake.ts`: energy-VAD ASR on audio time with scripted transcripts, scripted word-by-word LLM, tone TTS, all with controllable timing); real Deepgram live ASR (`deepgram.ts`, raw WebSocket), Anthropic streaming via the official SDK (`anthropic.ts`), Cartesia WebSocket TTS (`cartesia.ts`); `router.ts` picks them from config.
+  - `prompt.ts`: short system prompt for the Demo Barbershop receptionist (short spoken sentences, no markdown, cannot book yet).
+  - Config (Zod): `PARLEY_PROVIDERS=real` requires `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `DEEPGRAM_API_KEY`, `CARTESIA_API_KEY`, `CARTESIA_VOICE_ID` and fails fast naming each missing one, never values. Optional: `ANTHROPIC_EFFORT`, `DEEPGRAM_MODEL` (default `nova-3`), `CARTESIA_MODEL` (default `sonic-3`). Fake mode needs none.
+  - Logging: Pino with the M0 redaction. Audio and transcript text are never logged at info level.
+  - `pnpm measure:m1` (`src/cli/measure-m1.ts`): reads agent turns of browser calls from Postgres (real mode by default; `--mode fake|all`, `--since ISO_TIME`, `--out-dir DIR`). It writes `results/m1-browser-turns-YYYYMMDD-HHMM.json` (UTC) with raw per-turn timings, nearest-rank p50/p95 turn latency, barge-in latencies, providers and model, git commit, machine and the command. It writes nothing if there are no matching turns.
+- **`apps/web`:** Next.js App Router, React, Tailwind, port 3100.
+  - `/`: gateway status and a link to `/talk`.
+  - `/talk`: start and stop buttons, mic capture through an AudioWorklet (`public/worklets/pcm-capture.js`, any device rate down to 16 kHz s16le, 20 ms frames), agent playback through Web Audio with an 80 ms jitter buffer that `playback.stop` flushes at once, live state, transcript and a per-turn latency overlay (turn latency, the four waterfall stages, barge-in latency).
+- **`sim/`:** unchanged from M0 (`parley-sim --version`, `parley-sim health`).
+- **`infra/docker-compose.yml`:** compose project `parley`; `postgres:17` on 127.0.0.1:5433.
+- **CI:** Node job (frozen install, Biome, typecheck, migrate, seed, Vitest against a `postgres:17` service) and Python job (uv sync, ruff, pytest). Every action is pinned to a release commit SHA. `PARLEY_PROVIDERS=fake`, no secrets. The gateway's Vitest config also forces fake mode and strips provider keys, so tests can never call a paid API.
+- **Tests (142):** all use fake providers.
+  - shared, 43: every message type round-trips, invalid messages rejected, audio frame round trip and rejections, waterfall math.
+  - db, 5: migrations on an empty database, seed idempotent, tenant-mismatch insert fails.
+  - gateway, 83:
+    - state machine: every allowed transition, every illegal one rejected;
+    - a normal turn with ordered timestamps and latency equal to `t_playback_start - t_speech_end`;
+    - barge-in: `playback.stop` sent, LLM signal aborted, TTS cancelled, no audio after the stop, turn stored as interrupted, back to `listening`; also barge-in while thinking, after an audio gap, and during the playback tail;
+    - backpressure: stalled socket keeps the queue at its cap; slow TTS keeps it near empty;
+    - WebSocket binary rules and a full turn over a real socket;
+    - real-mode config errors;
+    - Postgres turn store;
+    - measurement stats and query;
+    - plus the M0 tests.
+  - web, 4: worklet resampling at 48, 44.1 and 16 kHz.
+  - sim, 7.
+- **Docs:** `docs/adr/0001-stack.md`, `docs/adr/0002-voice-loop.md` (audio format and framing, providers, end of turn and barge-in, how `t_playback_start` is measured), `results/README.md`.
 
-What does not exist yet: any voice feature, provider interfaces and fakes, tools, recordings, metrics, auth, deployment, benchmarks. No results have been measured.
+How to talk to it:
 
-Known issues and open decisions:
+- Fake mode (default, $0): `pnpm dev`, open `http://localhost:3100/talk`, press Start, allow the mic, speak, then pause. The fake ASR "hears" scripted lines whenever you speak, and the agent answers with a quiet tone and scripted text. Speak over it to see barge-in.
+- Real mode (paid): set `PARLEY_PROVIDERS=real` and the five variables in `.env`, restart `pnpm dev`, and talk at `/talk`. Use headphones. Then `pnpm measure:m1` writes a results file from the stored turns.
 
-- Port 8787 is also published by another local Docker stack on the owner's Mac. While that stack runs, Parley's gateway cannot bind 8787 and exits with a clear message, and `curl localhost:8787/healthz` answers from the other service (its body lacks `"service":"parley-gateway"`). Workaround: set `GATEWAY_PORT`, `NEXT_PUBLIC_GATEWAY_URL` and `PARLEY_GATEWAY_URL` in `.env` to a free port. Whether to move the default is Vijay's call.
-- `calls.status` is a Postgres enum (`in_progress`, `completed`, `failed`); the brief did not fix the values, so M1 or M2 may change them.
-- The gateway has no production bundle; deployment packaging is part of M3.
-- pnpm 12 ships as a native binary that corepack 0.35 cannot launch, so the repo pins pnpm 10.
-- TypeScript is pinned to 5.9 because Next.js and drizzle-kit rely on the JavaScript compiler API that TypeScript 7 removed.
+Known limits:
+
+- **No real-provider runs in this PR.** The real providers have not been run by an agent: no paid calls without a brief saying so. They follow the vendors' current docs and are type-checked, but their first live run is Vijay's real-mode verify step. No latency numbers exist yet; section 7 stays placeholders until `pnpm measure:m1` output from real sessions is committed.
+- **What `t_playback_start` covers:** it is when the gateway sends the first agent frame (section 3 definition). It excludes network transit and the browser's 80 ms jitter buffer. The client's `playback.started` report is accepted but not stored.
+- **Barge-in latency** starts at the onset the ASR reports. With Deepgram that excludes Deepgram's own detection delay.
+- **Echo:** echo cancellation is requested from the browser. Without headphones the agent's own voice can trigger barge-in, more so in fake mode, where any loud sound counts as speech.
+- **False barge-ins:** any detected speech (a cough, background talk) interrupts the agent. There is no minimum-duration or keyword check yet.
+- **Reconnects:** a dropped Deepgram or Cartesia socket is reported as a provider error. There is no reconnect yet (M6).
+- **LLM or TTS failure:** the turn is stored with `interrupted = true` and no barge-in times. There is no separate failed flag yet.
+- **No auth:** every browser session is the demo tenant (M5).
+- **Port 8787 conflict:** another local Docker stack on the owner's Mac also publishes 8787. Workaround: set `GATEWAY_PORT`, `NEXT_PUBLIC_GATEWAY_URL` and `PARLEY_GATEWAY_URL` in `.env` to a free port. Moving the default is Vijay's call.
+- `calls.status` values (`in_progress`, `completed`, `failed`) may change in M2.
+- The gateway has no production bundle (M3).
+- pnpm is pinned to 10 (pnpm 12 does not run under corepack 0.35). TypeScript is pinned to 5.9 (Next.js and drizzle-kit need the compiler API TypeScript 7 removed).
 
 ## 6. Milestones
 
@@ -180,4 +225,6 @@ pnpm dev
 - `pnpm check` runs Biome, the TypeScript typecheck and every Vitest suite. DB tests need Postgres from `pnpm db:up` and `DATABASE_URL` set; scripts load `.env` from the repo root.
 - Python: `cd sim`, then `uv run ruff check .` and `uv run pytest`.
 - Schema change: edit `packages/db/src/schema.ts`, then `pnpm --filter @parley/db db:generate` and commit the generated SQL in `packages/db/drizzle/`. Never hand-edit applied migrations.
-- WebSocket messages: add the variant to the union in `packages/shared/src/messages.ts` first; the gateway rejects anything the schema does not accept.
+- WebSocket messages: add the variant to the union in `packages/shared/src/messages.ts` first; the gateway rejects anything the schema does not accept. Binary frames use the format in `packages/shared/src/audio.ts`.
+- Providers: add a new one behind the interfaces in `apps/gateway/src/providers/types.ts`, with a deterministic fake for tests, and select it in `router.ts`. Tests and CI never call paid APIs.
+- Voice loop: open `http://localhost:3100/talk` with `pnpm dev` running. `pnpm measure:m1` turns stored real-mode browser turns into a results file.
