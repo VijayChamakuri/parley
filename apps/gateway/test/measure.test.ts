@@ -71,6 +71,7 @@ describe("collectM1Results", () => {
         interrupted: bargeIn !== null,
         endReason,
         eotTrigger,
+        bargeInSource: endReason === "barge_in" ? "final" : null,
         tBargeInStart: bargeIn === null ? null : base + 2000,
         tPlaybackStop: bargeIn === null ? null : base + 2000 + bargeIn,
       });
@@ -91,6 +92,7 @@ describe("collectM1Results", () => {
       interrupted: false,
       endReason: "completed",
       eotTrigger: "speech_final",
+      bargeInSource: null,
       tBargeInStart: null,
       tPlaybackStop: null,
     });
@@ -128,6 +130,13 @@ describe("collectM1Results", () => {
       utterance_end: { n: 1, p50: 2000 },
       unknown: { n: 1, p50: 1500 },
     });
+    expect(r.summary.by_barge_in_source).toEqual({
+      partial: 0,
+      final: 1,
+      end_of_turn: 0,
+      unknown: 0,
+    });
+    expect(r.turns.map((t) => t.barge_in_source)).toEqual([null, "final", null, null]);
     expect(r.turns.map((t) => [t.end_reason, t.eot_trigger])).toEqual([
       ["completed", "speech_final"],
       ["barge_in", "silence_timer"],
