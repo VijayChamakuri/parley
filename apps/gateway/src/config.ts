@@ -1,18 +1,53 @@
 import { providerModeSchema } from "@parley/shared";
 import { z } from "zod";
 
-const configSchema = z.object({
-  PARLEY_ENV: z.enum(["development", "test", "production"]).default("development"),
-  DATABASE_URL: z
-    .string({ error: "is required" })
-    .min(1, { error: "is required" })
-    .refine((v) => /^postgres(ql)?:\/\//.test(v), { error: "must be a postgres:// URL" }),
-  GATEWAY_HOST: z.string().min(1).default("127.0.0.1"),
-  GATEWAY_PORT: z.coerce.number().int().min(1).max(65535).default(8787),
-  WEB_PORT: z.coerce.number().int().min(1).max(65535).default(3100),
-  PARLEY_PROVIDERS: providerModeSchema.default("fake"),
-  LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
-});
+/** Variables that must be set when PARLEY_PROVIDERS=real. Fake mode needs none. */
+export const REAL_PROVIDER_VARS = [
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_MODEL",
+  "DEEPGRAM_API_KEY",
+  "CARTESIA_API_KEY",
+  "CARTESIA_VOICE_ID",
+] as const;
+
+const configSchema = z
+  .object({
+    PARLEY_ENV: z.enum(["development", "test", "production"]).default("development"),
+    DATABASE_URL: z
+      .string({ error: "is required" })
+      .min(1, { error: "is required" })
+      .refine((v) => /^postgres(ql)?:\/\//.test(v), { error: "must be a postgres:// URL" }),
+    GATEWAY_HOST: z.string().min(1).default("127.0.0.1"),
+    GATEWAY_PORT: z.coerce.number().int().min(1).max(65535).default(8787),
+    WEB_PORT: z.coerce.number().int().min(1).max(65535).default(3100),
+    PARLEY_PROVIDERS: providerModeSchema.default("fake"),
+    LOG_LEVEL: z
+      .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
+      .default("info"),
+
+    // Real providers (M1). Only read when PARLEY_PROVIDERS=real.
+    ANTHROPIC_API_KEY: z.string().optional(),
+    ANTHROPIC_MODEL: z.string().optional(),
+    /** Optional output_config.effort; "low" keeps voice replies fast on models that support it. */
+    ANTHROPIC_EFFORT: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
+    DEEPGRAM_API_KEY: z.string().optional(),
+    DEEPGRAM_MODEL: z.string().min(1).default("nova-3"),
+    CARTESIA_API_KEY: z.string().optional(),
+    CARTESIA_VOICE_ID: z.string().optional(),
+    CARTESIA_MODEL: z.string().min(1).default("sonic-3"),
+  })
+  .superRefine((cfg, ctx) => {
+    if (cfg.PARLEY_PROVIDERS !== "real") return;
+    for (const name of REAL_PROVIDER_VARS) {
+      if (!cfg[name]) {
+        ctx.addIssue({
+          code: "custom",
+          path: [name],
+          message: "is required when PARLEY_PROVIDERS=real",
+        });
+      }
+    }
+  });
 
 export type Config = z.infer<typeof configSchema>;
 
@@ -32,10 +67,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   const problems = result.error.issues.map((issue) => {
     const name = issue.path.join(".");
-    const missing = issue.code === "invalid_type" && cleaned[name] === undefined;
-    return missing
-      ? `Missing required environment variable ${name}`
-      : `Invalid environment variable ${name}: ${issue.message}`;
+    if (cleaned[name] === undefined) {
+      const why = issue.code === "custom" ? ` (${issue.message})` : "";
+      return `Missing required environment variable ${name}${why}`;
+    }
+    return `Invalid environment variable ${name}: ${issue.message}`;
   });
   throw new ConfigError(`Gateway config error:\n  ${problems.join("\n  ")}`);
 }
