@@ -1,5 +1,8 @@
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createDb, DEMO_TENANT_ID, runMigrations, type Sql, seed } from "../src";
+import { createDb, DEMO_TENANT_ID, MIGRATIONS_FOLDER, runMigrations, type Sql, seed } from "../src";
 import { createTempDatabase } from "../src/testing";
 
 describe("database", () => {
@@ -75,9 +78,11 @@ describe("database", () => {
   it("only allows interrupted = true when end_reason is barge_in", async () => {
     const [call] = await sql<{ id: string }[]>`
       insert into calls (tenant_id, channel) values (${DEMO_TENANT_ID}, 'browser') returning id`;
+    // barge_in rows carry a source so only the interrupted rule is under test.
     const insert = (idx: number, endReason: string, interrupted: boolean) =>
-      sql`insert into turns (call_id, tenant_id, idx, role, text, end_reason, interrupted)
-          values (${call?.id ?? ""}, ${DEMO_TENANT_ID}, ${idx}, 'agent', 'x', ${endReason}, ${interrupted})`;
+      sql`insert into turns (call_id, tenant_id, idx, role, text, end_reason, interrupted, barge_in_source)
+          values (${call?.id ?? ""}, ${DEMO_TENANT_ID}, ${idx}, 'agent', 'x', ${endReason}, ${interrupted},
+                  ${endReason === "barge_in" ? "partial" : null})`;
 
     await insert(0, "barge_in", true);
     await insert(1, "superseded", false);
@@ -88,5 +93,55 @@ describe("database", () => {
     await expect(insert(4, "barge_in", false)).rejects.toMatchObject({
       constraint_name: "turns_interrupted_matches_end_reason",
     });
+  });
+
+  it("requires barge_in_source exactly for barge_in turns", async () => {
+    const [call] = await sql<{ id: string }[]>`
+      insert into calls (tenant_id, channel) values (${DEMO_TENANT_ID}, 'browser') returning id`;
+    const insert = (idx: number, endReason: string, source: string | null) =>
+      sql`insert into turns (call_id, tenant_id, idx, role, text, end_reason, interrupted, barge_in_source)
+          values (${call?.id ?? ""}, ${DEMO_TENANT_ID}, ${idx}, 'agent', 'x', ${endReason},
+                  ${endReason === "barge_in"}, ${source})`;
+    await insert(0, "barge_in", "partial");
+    await insert(1, "completed", null);
+    await expect(insert(2, "barge_in", null)).rejects.toMatchObject({
+      constraint_name: "turns_barge_in_source_matches_end_reason",
+    });
+    await expect(insert(3, "completed", "final")).rejects.toMatchObject({
+      constraint_name: "turns_barge_in_source_matches_end_reason",
+    });
+  });
+});
+
+describe("migration 0003 on a database with 0002 data", () => {
+  it("applies over existing barge_in rows that have no source, and checks new rows", async () => {
+    const { sql: db, drop } = await createTempDatabase();
+    try {
+      // A copy of the migrations folder that stops at 0002.
+      const dir = mkdtempSync(join(os.tmpdir(), "parley-migrations-"));
+      cpSync(MIGRATIONS_FOLDER, dir, { recursive: true });
+      const journalPath = join(dir, "meta", "_journal.json");
+      const journal = JSON.parse(readFileSync(journalPath, "utf8"));
+      journal.entries = journal.entries.filter((e: { idx: number }) => e.idx <= 2);
+      writeFileSync(journalPath, JSON.stringify(journal));
+      await runMigrations(db, dir);
+      await seed(createDb(db));
+
+      const [call] = await db<{ id: string }[]>`
+        insert into calls (tenant_id, channel) values (${DEMO_TENANT_ID}, 'browser') returning id`;
+      await db`insert into turns (call_id, tenant_id, idx, role, text, end_reason, interrupted)
+               values (${call?.id ?? ""}, ${DEMO_TENANT_ID}, 1, 'agent', 'old', 'barge_in', true)`;
+
+      await runMigrations(db); // all migrations, including 0003
+
+      const [old] = await db`select barge_in_source from turns where idx = 1`;
+      expect(old?.barge_in_source).toBeNull();
+      await expect(
+        db`insert into turns (call_id, tenant_id, idx, role, text, end_reason, interrupted)
+           values (${call?.id ?? ""}, ${DEMO_TENANT_ID}, 3, 'agent', 'new', 'barge_in', true)`,
+      ).rejects.toMatchObject({ constraint_name: "turns_barge_in_source_matches_end_reason" });
+    } finally {
+      await drop();
+    }
   });
 });

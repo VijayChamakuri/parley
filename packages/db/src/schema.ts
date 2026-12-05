@@ -40,6 +40,8 @@ export const turnEndReason = pgEnum("turn_end_reason", [
 ]);
 /** What ended the caller's turn (also copied onto the agent turn that answered it). */
 export const eotTrigger = pgEnum("eot_trigger", ["speech_final", "silence_timer", "utterance_end"]);
+/** What confirmed a barge-in. Set exactly when end_reason = barge_in. */
+export const bargeInSource = pgEnum("barge_in_source", ["partial", "final", "end_of_turn"]);
 
 export const tenants = pgTable("tenants", {
   id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -92,6 +94,7 @@ export const turns = pgTable(
     /** Agent turns only. */
     endReason: turnEndReason("end_reason"),
     eotTrigger: eotTrigger("eot_trigger"),
+    bargeInSource: bargeInSource("barge_in_source"),
     createdAt: timestamptz("created_at").notNull().defaultNow(),
   },
   (t) => [
@@ -108,6 +111,13 @@ export const turns = pgTable(
     check(
       "turns_interrupted_matches_end_reason",
       sql`${t.endReason} is null or ${t.interrupted} = (${t.endReason} = 'barge_in')`,
+    ),
+    // A barge-in always records what confirmed it, and nothing else does.
+    // Added NOT VALID in migration 0003: barge_in rows from before the column
+    // exist with a NULL source and stay as they are.
+    check(
+      "turns_barge_in_source_matches_end_reason",
+      sql`${t.endReason} is null or (${t.endReason} = 'barge_in') = (${t.bargeInSource} is not null)`,
     ),
   ],
 );
