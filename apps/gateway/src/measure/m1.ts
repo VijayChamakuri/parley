@@ -4,6 +4,8 @@ import os from "node:os";
 import { join } from "node:path";
 import type { Sql } from "@parley/db";
 import {
+  BARGE_IN_SOURCES,
+  type BargeInSource,
   END_REASONS,
   type EndReason,
   EOT_TRIGGERS,
@@ -34,6 +36,7 @@ interface Row {
   interrupted: boolean;
   end_reason: EndReason | null;
   eot_trigger: EotTrigger | null;
+  barge_in_source: BargeInSource | null;
   t_speech_end: Date | null;
   t_asr_final: Date | null;
   t_llm_first_token: Date | null;
@@ -48,7 +51,7 @@ const ms = (d: Date | null) => (d === null ? null : d.getTime());
 export async function collectM1Results(sql: Sql, options: M1Options) {
   const rows = await sql<Row[]>`
     select t.call_id, c.started_at as call_started_at, c.providers, t.idx, t.interrupted,
-           t.end_reason, t.eot_trigger,
+           t.end_reason, t.eot_trigger, t.barge_in_source,
            t.t_speech_end, t.t_asr_final, t.t_llm_first_token, t.t_tts_first_byte,
            t.t_playback_start, t.t_barge_in_start, t.t_playback_stop
     from turns t
@@ -75,6 +78,7 @@ export async function collectM1Results(sql: Sql, options: M1Options) {
       interrupted: r.interrupted,
       end_reason: r.end_reason,
       eot_trigger: r.eot_trigger,
+      barge_in_source: r.barge_in_source,
       providers: r.providers,
       ...timings,
       t_barge_in_start: bargeStart,
@@ -90,13 +94,18 @@ export async function collectM1Results(sql: Sql, options: M1Options) {
     t.barge_in_latency_ms === null ? [] : [t.barge_in_latency_ms],
   );
   // Rows written before end_reason existed (first M1 build) count as "unknown".
+  type Turn = (typeof turns)[number];
   const countBy = <K extends string>(
     keys: readonly K[],
-    pick: (t: (typeof turns)[number]) => K | null,
+    pick: (t: Turn) => K | null,
+    include: (t: Turn) => boolean = () => true,
   ) => {
     const counts: Record<string, number> = Object.fromEntries(keys.map((k) => [k, 0]));
     counts.unknown = 0;
-    for (const t of turns) counts[pick(t) ?? "unknown"] = (counts[pick(t) ?? "unknown"] ?? 0) + 1;
+    for (const t of turns.filter(include)) {
+      const key = pick(t) ?? "unknown";
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
     return counts;
   };
   const latencyByTrigger = Object.fromEntries(
@@ -141,6 +150,8 @@ export async function collectM1Results(sql: Sql, options: M1Options) {
       percentile: "Nearest rank over turns that have the value.",
       end_reason:
         "Why the agent turn ended: completed, barge_in (caller spoke over agent audio; the only case with interrupted = true), superseded (caller ended another turn before any agent audio), provider_error, call_ended. unknown = stored before end_reason existed.",
+      barge_in_source:
+        "What confirmed a barge_in: partial, final or end_of_turn (caller words, at least BARGE_IN_MIN_WORDS, starting after agent playback began). by_barge_in_source counts barge_in turns only; unknown = barge_in rows stored before the column existed.",
       eot_trigger:
         "What ended the caller turn this agent turn answered: speech_final (ASR endpointing), silence_timer (gateway timer after a final segment), utterance_end (ASR word-gap fallback).",
     },
@@ -150,6 +161,11 @@ export async function collectM1Results(sql: Sql, options: M1Options) {
       interrupted_turns: turns.filter((t) => t.interrupted).length,
       by_end_reason: countBy(END_REASONS, (t) => t.end_reason),
       by_eot_trigger: countBy(EOT_TRIGGERS, (t) => t.eot_trigger),
+      by_barge_in_source: countBy(
+        BARGE_IN_SOURCES,
+        (t) => t.barge_in_source,
+        (t) => t.end_reason === "barge_in",
+      ),
       turn_latency_ms: summarize(latencies),
       turn_latency_ms_by_eot_trigger: latencyByTrigger,
       barge_in_latency_ms: summarize(bargeIns),
