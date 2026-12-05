@@ -43,10 +43,12 @@ describe("collectM1Results", () => {
     await seed(createDb(temp.sql));
     const store = new PgTurnStore(createDb(temp.sql));
     const base = Date.UTC(2026, 11, 5, 12, 0, 0, 0);
-    for (const [mode, latency, bargeIn] of [
-      ["real", 700, null],
-      ["real", 900, 120],
-      ["fake", 100, null],
+    for (const [mode, latency, bargeIn, endReason, eotTrigger] of [
+      ["real", 700, null, "completed", "speech_final"],
+      ["real", 900, 120, "barge_in", "silence_timer"],
+      ["real", 2000, null, "superseded", "utterance_end"],
+      ["real", 1500, null, null, null], // a row from before end_reason existed
+      ["fake", 100, null, "completed", "speech_final"],
     ] as const) {
       const callId = await store.createCall({
         tenantId: DEMO_TENANT_ID,
@@ -67,6 +69,8 @@ describe("collectM1Results", () => {
           t_playback_start: base + latency,
         },
         interrupted: bargeIn !== null,
+        endReason,
+        eotTrigger,
         tBargeInStart: bargeIn === null ? null : base + 2000,
         tPlaybackStop: bargeIn === null ? null : base + 2000 + bargeIn,
       });
@@ -85,6 +89,8 @@ describe("collectM1Results", () => {
       text: "x",
       timings: null,
       interrupted: false,
+      endReason: "completed",
+      eotTrigger: "speech_final",
       tBargeInStart: null,
       tPlaybackStop: null,
     });
@@ -100,8 +106,34 @@ describe("collectM1Results", () => {
   it("reports real-mode browser turns with exact latencies", async () => {
     const r = await collectM1Results(sql, { mode: "real", command: "pnpm measure:m1" });
     expect(r.channel).toBe("browser");
-    expect(r.summary).toMatchObject({ calls: 2, agent_turns: 2, interrupted_turns: 1 });
-    expect(r.summary.turn_latency_ms).toEqual({ n: 2, p50: 700, p95: 900, min: 700, max: 900 });
+    expect(r.summary).toMatchObject({ calls: 4, agent_turns: 4, interrupted_turns: 1 });
+    expect(r.summary.turn_latency_ms).toEqual({ n: 4, p50: 900, p95: 2000, min: 700, max: 2000 });
+    expect(r.summary.by_end_reason).toEqual({
+      completed: 1,
+      barge_in: 1,
+      superseded: 1,
+      provider_error: 0,
+      call_ended: 0,
+      unknown: 1,
+    });
+    expect(r.summary.by_eot_trigger).toEqual({
+      speech_final: 1,
+      silence_timer: 1,
+      utterance_end: 1,
+      unknown: 1,
+    });
+    expect(r.summary.turn_latency_ms_by_eot_trigger).toMatchObject({
+      speech_final: { n: 1, p50: 700 },
+      silence_timer: { n: 1, p50: 900 },
+      utterance_end: { n: 1, p50: 2000 },
+      unknown: { n: 1, p50: 1500 },
+    });
+    expect(r.turns.map((t) => [t.end_reason, t.eot_trigger])).toEqual([
+      ["completed", "speech_final"],
+      ["barge_in", "silence_timer"],
+      ["superseded", "utterance_end"],
+      [null, null],
+    ]);
     expect(r.summary.barge_in_latency_ms).toMatchObject({ n: 1, p50: 120, p95: 120 });
     expect(r.turns[0]?.stages_ms).toEqual({ asrMs: 100, llmMs: 200, ttsMs: 350, transportMs: 50 });
     expect(r.providers).toEqual([{ mode: "real", asr: "a", llm: "l", llmModel: "m", tts: "t" }]);
@@ -113,7 +145,7 @@ describe("collectM1Results", () => {
       1,
     );
     expect((await collectM1Results(sql, { mode: "all", command: "x" })).summary.agent_turns).toBe(
-      3,
+      5,
     );
   });
 
@@ -122,6 +154,6 @@ describe("collectM1Results", () => {
     const dir = mkdtempSync(join(os.tmpdir(), "parley-results-"));
     const path = writeM1Results(dir, r, new Date(Date.UTC(2026, 11, 5, 9, 7)));
     expect(path).toBe(join(dir, "m1-browser-turns-20261205-0907.json"));
-    expect(JSON.parse(readFileSync(path, "utf8")).summary.agent_turns).toBe(2);
+    expect(JSON.parse(readFileSync(path, "utf8")).summary.agent_turns).toBe(4);
   });
 });
