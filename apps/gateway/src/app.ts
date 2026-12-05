@@ -75,6 +75,7 @@ export async function buildApp({
       store,
       transport,
       log,
+      bargeInMinWords: config.BARGE_IN_MIN_WORDS,
       ...sessions.options,
     });
 

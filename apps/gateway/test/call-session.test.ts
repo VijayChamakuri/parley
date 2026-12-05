@@ -85,7 +85,7 @@ describe("call session: barge-in", () => {
     await waitFor(() => session.state === "speaking", { label: "speaking" });
     await waitFor(() => transport.audioFrames() > 2, { label: "agent audio" });
 
-    speak(session, 40); // caller talks over the agent
+    speak(session, 400); // caller talks over the agent: a two-word partial
     const stopAt = transport.log.findIndex(
       (e) => e.kind === "json" && e.message.type === "playback.stop",
     );
@@ -135,7 +135,7 @@ describe("call session: barge-in", () => {
     await waitFor(() => session.state === "speaking");
     // The client sent no audio for 5 s, then the caller talks over the agent.
     skew += 5000;
-    speak(session, 40);
+    speak(session, 400);
     const latency = transport.timings()[0]?.bargeInLatencyMs;
     expect(latency).not.toBeNull();
     expect(latency).toBeLessThan(100);
@@ -165,7 +165,7 @@ describe("call session: barge-in", () => {
     // Everything is generated and sent quickly, but playback takes longer.
     await pause(400);
     expect(session.state).toBe("speaking");
-    speak(session, 40);
+    speak(session, 400);
     expect(transport.messages("playback.stop")).toHaveLength(1);
     expect(session.state).toBe("listening");
   });
@@ -286,7 +286,7 @@ describe("call session: end_reason", () => {
     callerTurn(session);
     // barge_in: speak over the agent once it is audible
     await waitFor(() => session.state === "speaking");
-    speak(session, 40);
+    speak(session, 400);
     // completed: the barge-in words end with silence and get a full answer
     silence(session, 600);
     await waitFor(() => transport.timings().some((t) => t.endReason === "completed"), {
