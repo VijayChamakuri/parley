@@ -4,15 +4,19 @@ Parley is a real-time AI voice receptionist for small service businesses: barber
 
 ## Status
 
-**Milestone M0: foundation.** No voice features yet. What exists today:
+**Milestone M1: browser voice loop.** You can talk to the receptionist in the browser at `/talk`:
 
-- a TypeScript gateway with `/healthz`, `/readyz` and a WebSocket ping/pong session,
-- a Postgres schema for tenants, calls and turns, with migrations and a demo-tenant seed,
-- a Next.js status page that shows whether the gateway and its database are up,
-- a Python simulator CLI skeleton,
-- CI for all of the above.
+- Mic audio streams to the gateway.
+- Streaming speech recognition detects when you finish a turn.
+- The LLM streams a reply, and text-to-speech starts on its first sentence.
+- Talking over the agent interrupts it.
+- An on-screen overlay shows each turn's latency waterfall.
 
-No latency or quality numbers have been measured yet. See [AGENTS.md](AGENTS.md) section 5 for the detailed current state and section 6 for the milestone plan.
+Every turn is stored in Postgres with its timestamps.
+
+The default mode uses deterministic fake providers, so it runs offline and costs nothing. Real mode uses Deepgram, Anthropic and Cartesia.
+
+No latency numbers have been published yet. They will come only from `pnpm measure:m1` output committed to `results/`. See [AGENTS.md](AGENTS.md) section 5 for the detailed current state and section 6 for the milestone plan.
 
 ## Prerequisites
 
@@ -48,7 +52,32 @@ open http://localhost:3100
 
 Both curls should print JSON containing `"service":"parley-gateway"`. Stop `pnpm dev` with Ctrl+C, then stop Postgres with `pnpm db:down`.
 
-Simulator:
+If port 8787 is already taken by another program, the gateway exits with a message saying so. Set `GATEWAY_PORT`, `NEXT_PUBLIC_GATEWAY_URL` and `PARLEY_GATEWAY_URL` in `.env` to a free port and restart.
+
+## Talk to it
+
+Fake mode (the default, no keys, $0):
+
+```
+pnpm dev
+open http://localhost:3100/talk
+```
+
+Press Start, allow the microphone, say something, then pause. The fake speech recognizer "hears" a scripted line whenever you speak. The fake agent answers with scripted text and a quiet tone. Speak while it is answering to interrupt it.
+
+Real mode (calls paid APIs):
+
+1. In `.env`, set `PARLEY_PROVIDERS=real` and fill in `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `DEEPGRAM_API_KEY`, `CARTESIA_API_KEY` and `CARTESIA_VOICE_ID`. The gateway refuses to start in real mode if any of them is missing, and names the missing ones.
+2. Restart `pnpm dev` and open `http://localhost:3100/talk`. Use headphones so the agent does not hear itself.
+3. Talk, interrupt it a few times, then run:
+
+```
+pnpm measure:m1
+```
+
+That writes `results/m1-browser-turns-YYYYMMDD-HHMM.json` with the raw per-turn timings, p50 and p95 turn latency and barge-in latencies from your real-mode browser sessions.
+
+## Simulator
 
 ```
 cd sim
@@ -56,8 +85,6 @@ uv run pytest
 uv run parley-sim --version
 uv run parley-sim health
 ```
-
-If port 8787 is already taken by another program, the gateway exits with a message saying so. Set `GATEWAY_PORT`, `NEXT_PUBLIC_GATEWAY_URL` and `PARLEY_GATEWAY_URL` in `.env` to a free port and restart.
 
 ## Scripts
 
@@ -71,6 +98,7 @@ If port 8787 is already taken by another program, the gateway exits with a messa
 | `pnpm db:up` / `pnpm db:down` | Start or stop Postgres in Docker |
 | `pnpm db:migrate` | Apply SQL migrations |
 | `pnpm db:seed` | Create the demo tenant (safe to repeat) |
+| `pnpm measure:m1` | Write a results JSON from stored real-mode browser turns |
 
 ## Ports
 
@@ -91,9 +119,9 @@ Parley avoids common default ports so it can run beside other local stacks. It n
 
 | Path | What |
 | --- | --- |
-| `apps/gateway` | Fastify media gateway (TypeScript) |
-| `apps/web` | Next.js dashboard, currently a status page |
-| `packages/shared` | Zod WebSocket message schemas, latency types, provider names |
+| `apps/gateway` | Fastify media gateway: voice sessions, providers, measurement |
+| `apps/web` | Next.js app: status page and the `/talk` voice demo |
+| `packages/shared` | Wire protocol: Zod message schemas, binary audio frames, latency types |
 | `packages/db` | Drizzle schema, SQL migrations, seed |
 | `sim` | Python call simulator (`parley-sim`) |
 | `infra` | Docker Compose for local Postgres |
