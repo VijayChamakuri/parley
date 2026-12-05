@@ -44,6 +44,11 @@ export const END_REASONS = [
 export const endReasonSchema = z.enum(END_REASONS);
 export type EndReason = (typeof END_REASONS)[number];
 
+/** What confirmed a barge-in: caller words in a partial, a final, or an end of turn. */
+export const BARGE_IN_SOURCES = ["partial", "final", "end_of_turn"] as const;
+export const bargeInSourceSchema = z.enum(BARGE_IN_SOURCES);
+export type BargeInSource = (typeof BARGE_IN_SOURCES)[number];
+
 // ---- Both directions ------------------------------------------------------
 
 export const pingMessageSchema = z.object({
@@ -157,6 +162,8 @@ export const turnTimingsMessageSchema = z.object({
   }),
   /** Caller speech onset during playback to playback.stop sent. */
   bargeInLatencyMs: msOrNull,
+  /** Set exactly when endReason is barge_in. */
+  bargeInSource: bargeInSourceSchema.nullable(),
 });
 
 // ---- Unions ---------------------------------------------------------------

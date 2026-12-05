@@ -45,6 +45,25 @@ describe("ws message schema", () => {
       turnLatencyMs: 4,
       stages: { asrMs: 1, llmMs: 1, ttsMs: 1, transportMs: 1 },
       bargeInLatencyMs: null,
+      bargeInSource: null,
+    },
+    {
+      type: "turn.timings",
+      turnIdx: 3,
+      interrupted: true,
+      endReason: "barge_in",
+      eotTrigger: "speech_final",
+      timings: {
+        t_speech_end: 1,
+        t_asr_final: 2,
+        t_llm_first_token: 3,
+        t_tts_first_byte: 4,
+        t_playback_start: 5,
+      },
+      turnLatencyMs: 4,
+      stages: { asrMs: 1, llmMs: 1, ttsMs: 1, transportMs: 1 },
+      bargeInLatencyMs: 400,
+      bargeInSource: "partial",
     },
   ];
 
@@ -93,6 +112,7 @@ describe("ws message schema", () => {
         turnLatencyMs: null,
         stages: { asrMs: null, llmMs: null, ttsMs: null, transportMs: null },
         bargeInLatencyMs: null,
+        bargeInSource: null,
       },
     ],
   ])("rejects %s", (_label, value) => {
