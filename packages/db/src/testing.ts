@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { createSql, requireDatabaseUrl, type Sql } from "../src";
+import { createSql, type Sql } from "./client";
+import { requireDatabaseUrl } from "./env";
 
 /**
  * Create a throwaway, empty database next to the one in DATABASE_URL, so tests
- * never touch dev data. Returns its client and a cleanup function.
+ * never touch dev data. Returns its client and a cleanup function. Test-only.
  */
 export async function createTempDatabase(): Promise<{ sql: Sql; drop: () => Promise<void> }> {
   const baseUrl = new URL(requireDatabaseUrl());
