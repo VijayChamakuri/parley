@@ -1,6 +1,8 @@
 // Provider interfaces for the voice pipeline. Each has a deterministic fake
 // (the default, $0) and a real implementation behind PARLEY_PROVIDERS=real.
 
+import type { EotTrigger } from "@parley/shared";
+
 // ---- ASR ------------------------------------------------------------------
 
 export interface AsrEvents {
@@ -10,8 +12,11 @@ export interface AsrEvents {
   onPartial(text: string): void;
   /** A finalized transcript segment. A turn may have several. */
   onFinal(text: string): void;
-  /** The caller finished their turn. speechEndAudioOffsetMs is when speech stopped. */
-  onEndOfTurn(event: { speechEndAudioOffsetMs?: number }): void;
+  /**
+   * The caller finished their turn. speechEndAudioOffsetMs is when speech
+   * stopped; trigger says which end-of-turn signal fired (see end-of-turn.ts).
+   */
+  onEndOfTurn(event: { speechEndAudioOffsetMs?: number; trigger: EotTrigger }): void;
   onError(error: Error): void;
 }
 

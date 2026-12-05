@@ -28,6 +28,7 @@ export function createProviders(config: Config): Providers {
       asr: new DeepgramAsr({
         apiKey: required(config.DEEPGRAM_API_KEY, "DEEPGRAM_API_KEY"),
         model: config.DEEPGRAM_MODEL,
+        endOfTurnSilenceMs: config.END_OF_TURN_SILENCE_MS,
       }),
       llm: createLlm(config),
       tts: new CartesiaTts({
@@ -37,7 +38,12 @@ export function createProviders(config: Config): Providers {
       }),
     };
   }
-  return { mode: "fake", asr: new FakeAsr(), llm: new FakeLlm(), tts: new FakeTts() };
+  return {
+    mode: "fake",
+    asr: new FakeAsr({ eotSilenceMs: config.END_OF_TURN_SILENCE_MS }),
+    llm: new FakeLlm(),
+    tts: new FakeTts(),
+  };
 }
 
 // loadConfig already guarantees these in real mode; this keeps the types honest.

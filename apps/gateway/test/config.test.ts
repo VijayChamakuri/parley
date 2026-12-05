@@ -79,4 +79,14 @@ describe("config", () => {
     expect(cfg.PARLEY_PROVIDERS).toBe("real");
     expect(cfg.DEEPGRAM_MODEL).toBe("nova-3");
   });
+
+  it("parses END_OF_TURN_SILENCE_MS with a 500 ms default", () => {
+    expect(loadConfig({ DATABASE_URL: DB }).END_OF_TURN_SILENCE_MS).toBe(500);
+    expect(
+      loadConfig({ DATABASE_URL: DB, END_OF_TURN_SILENCE_MS: "0" }).END_OF_TURN_SILENCE_MS,
+    ).toBe(0);
+    expect(() => loadConfig({ DATABASE_URL: DB, END_OF_TURN_SILENCE_MS: "-5" })).toThrow(
+      /END_OF_TURN_SILENCE_MS/,
+    );
+  });
 });

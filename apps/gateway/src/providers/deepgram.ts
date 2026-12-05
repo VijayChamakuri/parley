@@ -1,10 +1,14 @@
 import { AUDIO_CHANNELS, AUDIO_SAMPLE_RATE } from "@parley/shared";
 import WebSocket from "ws";
+import { EndOfTurnGate, wallClock } from "./end-of-turn";
 import type { AsrEvents, AsrProvider, AsrStream } from "./types";
 
 // Deepgram live streaming (v1/listen) over a raw WebSocket.
-// End of turn: a final result with speech_final=true (endpointing), or an
-// UtteranceEnd event as the fallback. Barge-in: SpeechStarted (vad_events).
+// End of turn (EndOfTurnGate, first wins, once per utterance):
+//   speech_final   a final result with speech_final=true (Deepgram endpointing)
+//   silence_timer  no new words for endOfTurnSilenceMs after a final with text
+//   utterance_end  Deepgram's UtteranceEnd, the slow fallback
+// Barge-in: SpeechStarted (vad_events).
 
 const URL_BASE = "wss://api.deepgram.com/v1/listen";
 const KEEPALIVE_MS = 5000;
@@ -18,6 +22,8 @@ export interface DeepgramOptions {
   endpointingMs?: number;
   /** Gap (ms) after the last word before UtteranceEnd fires. Deepgram's minimum is 1000. */
   utteranceEndMs?: number;
+  /** Gateway-side silence timer after a final segment; 0 disables it. */
+  endOfTurnSilenceMs: number;
 }
 
 export class DeepgramAsr implements AsrProvider {
@@ -49,8 +55,7 @@ class DeepgramStream implements AsrStream {
   private pending: Uint8Array[] = [];
   private pendingBytes = 0;
   private readonly keepAlive: NodeJS.Timeout;
-  /** True after a final segment that has not been closed by an end of turn yet. */
-  private turnOpen = false;
+  private readonly gate: EndOfTurnGate;
   private lastWordEndS: number | undefined;
   private closed = false;
 
@@ -58,6 +63,13 @@ class DeepgramStream implements AsrStream {
     private readonly events: AsrEvents,
     options: DeepgramOptions,
   ) {
+    this.gate = new EndOfTurnGate(options.endOfTurnSilenceMs, wallClock, (trigger) =>
+      this.events.onEndOfTurn({
+        speechEndAudioOffsetMs:
+          this.lastWordEndS === undefined ? undefined : this.lastWordEndS * 1000,
+        trigger,
+      }),
+    );
     const params = new URLSearchParams({
       model: options.model,
       encoding: "linear16",
@@ -105,6 +117,7 @@ class DeepgramStream implements AsrStream {
     if (this.closed) return;
     this.closed = true;
     clearInterval(this.keepAlive);
+    this.gate.close();
     if (this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: "CloseStream" }));
       this.ws.close();
@@ -130,35 +143,29 @@ class DeepgramStream implements AsrStream {
         const alt = msg.channel?.alternatives?.[0];
         const text = alt?.transcript?.trim() ?? "";
         if (!msg.is_final) {
-          if (text) this.events.onPartial(text);
+          if (text) {
+            this.gate.partial(text);
+            this.events.onPartial(text);
+          }
           return;
         }
         if (text) {
-          this.turnOpen = true;
           this.lastWordEndS = alt?.words?.at(-1)?.end ?? this.lastWordEndS;
           this.events.onFinal(text);
+          this.gate.final(text);
         }
-        if (msg.speech_final) this.endTurn();
+        if (msg.speech_final) this.gate.speechFinal();
         return;
       }
       case "UtteranceEnd":
         if (msg.last_word_end !== undefined && msg.last_word_end >= 0) {
           this.lastWordEndS = msg.last_word_end;
         }
-        this.endTurn();
+        this.gate.utteranceEnd();
         return;
       case "Error":
         this.events.onError(new Error(`Deepgram: ${msg.description ?? "error"}`));
         return;
     }
-  }
-
-  private endTurn(): void {
-    if (!this.turnOpen) return;
-    this.turnOpen = false;
-    this.events.onEndOfTurn({
-      speechEndAudioOffsetMs:
-        this.lastWordEndS === undefined ? undefined : this.lastWordEndS * 1000,
-    });
   }
 }
