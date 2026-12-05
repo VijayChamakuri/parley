@@ -1,0 +1,43 @@
+import { Writable } from "node:stream";
+import { describe, expect, it } from "vitest";
+import { createLogger, redactString } from "../src/logger";
+
+function capture() {
+  const lines: string[] = [];
+  const stream = new Writable({
+    write(chunk, _enc, cb) {
+      lines.push(chunk.toString());
+      cb();
+    },
+  });
+  return { logger: createLogger("info", stream), lines };
+}
+
+describe("logger redaction", () => {
+  it("censors sensitive keys at any depth", () => {
+    const { logger, lines } = capture();
+    logger.info({ apiKey: "abc", nested: { auth_token: "def", ok: "visible" } }, "hello");
+    const out = lines.join("");
+    expect(out).not.toContain('"abc"');
+    expect(out).not.toContain('"def"');
+    expect(out).toContain("visible");
+  });
+
+  it("masks token-like values in strings and messages", () => {
+    const { logger, lines } = capture();
+    logger.info(
+      { url: "postgres://parley:pw123@localhost:5433/parley" },
+      "key sk-ant-abcdefghijklmnop",
+    );
+    const out = lines.join("");
+    expect(out).not.toContain("pw123");
+    expect(out).not.toContain("sk-ant-abcdefghijklmnop");
+    expect(out).toContain("localhost:5433");
+  });
+
+  it("masks bearer tokens", () => {
+    expect(redactString("Authorization: Bearer abc.def.ghi")).toBe(
+      "Authorization: Bearer [REDACTED]",
+    );
+  });
+});
