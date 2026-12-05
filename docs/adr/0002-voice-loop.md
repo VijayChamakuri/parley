@@ -62,6 +62,32 @@ Changes:
 
   `interrupted` stays, and is true only for `barge_in`. A CHECK constraint enforces that (rows from before the column, with `end_reason` NULL, are exempt). `turn.timings` carries `endReason` and `eotTrigger`, and `pnpm measure:m1` reports counts by both and turn latency split by `eot_trigger`.
 
+## Revision 2: barge-in needs confirmed words
+
+This round is an approved deviation from the one-fix-round rule.
+
+**Problem.** In a real browser call with headphones, nearly every agent turn ended as `barge_in` while the caller was silent: the agent stopped mid-sentence on its own. Some measured barge-in latencies were only a millisecond, which points to stale or non-speech ASR events, not real interruptions. While the agent was audible, any of these stopped it:
+
+- Deepgram's `SpeechStarted`, which also fires on breaths, clicks and noise;
+- any non-empty partial;
+- any end of turn.
+
+Transcript events for the caller's previous utterance could also arrive after agent playback had started.
+
+**Decision.**
+
+- **Onset only:** `SpeechStarted` never stops playback. While the agent is audible it records a candidate onset, the earliest one until the next agent turn starts or a barge-in happens. A real barge-in uses it as `t_barge_in_start`; otherwise it is dropped.
+- **Confirmed words:** a partial, final or end of turn interrupts only if both hold:
+  - it has at least `BARGE_IN_MIN_WORDS` words (default 2, range 1 to 10);
+  - its first word starts at or after the turn's `t_playback_start`.
+
+  ASR partials and finals carry the first word's audio offset (Deepgram `words[0].start`), mapped to the gateway clock through the per-frame receive times. Without an offset, the event must arrive at least 300 ms after playback start.
+- **Held words:** an end of turn whose words do not qualify does not stop the agent. The words are stored as a caller turn and answered once the current agent turn ends, combined with any other held words. Their timestamps are the caller's real ones, so that answer's turn latency includes the wait.
+- **Recorded source:** each barge-in records what confirmed it, as `turns.barge_in_source` (`partial`, `final`, `end_of_turn`). A CHECK constraint, added `NOT VALID` so older source-less `barge_in` rows survive the migration, keeps it set exactly for `barge_in` turns. `turn.timings`, `/talk` and `pnpm measure:m1` (`summary.by_barge_in_source`) report it.
+- **Logging:** ignored candidates (`too_few_words`, `before_playback`, `speech_started_only`) at debug level; real barge-ins at info with source and word count. No transcript text at info.
+
+**Trade-off.** A real interruption now waits for the second word, so it takes roughly 0.3 to 0.5 s longer before playback stops. In exchange the agent no longer interrupts itself on noise or stale events. `t_barge_in_start` still marks the first speech onset, so the measured barge-in latency includes that confirmation time and stays honest. `BARGE_IN_MIN_WORDS=1` trades back toward speed.
+
 ## Backpressure
 
 Agent audio goes through a bounded queue (750 frames, about 30 s). A frame is written to the socket only while `bufferedAmount` is under 64 KB; otherwise the queue waits and retries every 10 ms. When the queue is full, new frames are dropped and counted rather than letting memory grow. Tests cover a stalled client (the queue stays at its cap) and slow TTS (the queue stays near empty).
