@@ -4,6 +4,7 @@ import {
   AUDIO_CHANNELS,
   AUDIO_ENCODING,
   AUDIO_SAMPLE_RATE,
+  type BargeInSource,
   decodeAudioFrame,
   type EndReason,
   type EotTrigger,
@@ -33,6 +34,12 @@ const END_REASON_LABEL: Record<EndReason, string> = {
   superseded: "replaced by a newer answer",
   provider_error: "provider error",
   call_ended: "call ended",
+};
+
+const BARGE_IN_SOURCE_LABEL: Record<BargeInSource, string> = {
+  partial: "partial",
+  final: "final",
+  end_of_turn: "end of turn",
 };
 
 const EOT_LABEL: Record<EotTrigger, string> = {
@@ -316,6 +323,7 @@ function LatencyOverlay({ turns }: { turns: TurnTimingsMessage[] }) {
                   }`}
                 >
                   {END_REASON_LABEL[t.endReason]}
+                  {t.bargeInSource && ` (by ${BARGE_IN_SOURCE_LABEL[t.bargeInSource]})`}
                 </span>
                 {t.eotTrigger && (
                   <span className="ml-2 text-xs">end of turn: {EOT_LABEL[t.eotTrigger]}</span>
