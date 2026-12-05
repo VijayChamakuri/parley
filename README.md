@@ -77,7 +77,7 @@ pnpm measure:m1
 
 That writes `results/m1-browser-turns-YYYYMMDD-HHMM.json` with the raw per-turn timings, p50 and p95 turn latency and barge-in latencies from your real-mode browser sessions.
 
-Tuning: `END_OF_TURN_SILENCE_MS` (default 500) sets how long the gateway waits for more words after a final transcript segment before it answers. Lower answers sooner but may cut slow speakers off. `0` turns the timer off and leaves end of turn to Deepgram alone.
+Tuning: `END_OF_TURN_SILENCE_MS` (default 500) sets how long the gateway waits for more words after a final transcript segment before it answers. Lower answers sooner but may cut slow speakers off. `0` turns the timer off and leaves end of turn to Deepgram alone. `BARGE_IN_MIN_WORDS` (default 2) is how many of your words it takes to interrupt the agent while it speaks. A breath or click never interrupts it, and higher values mean fewer false interruptions but slower real ones.
 
 ## Simulator
 
