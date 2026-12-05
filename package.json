@@ -18,7 +18,8 @@
     "db:up": "docker compose -f infra/docker-compose.yml up -d --wait",
     "db:down": "docker compose -f infra/docker-compose.yml down",
     "db:migrate": "pnpm --filter @parley/db migrate",
-    "db:seed": "pnpm --filter @parley/db seed"
+    "db:seed": "pnpm --filter @parley/db seed",
+    "measure:m1": "pnpm --filter @parley/gateway measure:m1"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
