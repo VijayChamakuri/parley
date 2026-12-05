@@ -89,4 +89,14 @@ describe("config", () => {
       /END_OF_TURN_SILENCE_MS/,
     );
   });
+
+  it("parses BARGE_IN_MIN_WORDS (default 2, 1 to 10)", () => {
+    expect(loadConfig({ DATABASE_URL: DB }).BARGE_IN_MIN_WORDS).toBe(2);
+    expect(loadConfig({ DATABASE_URL: DB, BARGE_IN_MIN_WORDS: "1" }).BARGE_IN_MIN_WORDS).toBe(1);
+    for (const bad of ["0", "11", "two"]) {
+      expect(() => loadConfig({ DATABASE_URL: DB, BARGE_IN_MIN_WORDS: bad })).toThrow(
+        /Invalid environment variable BARGE_IN_MIN_WORDS/,
+      );
+    }
+  });
 });

@@ -3,6 +3,7 @@ import {
   AUDIO_CHANNELS,
   AUDIO_ENCODING,
   AUDIO_SAMPLE_RATE,
+  type BargeInSource,
   BYTES_PER_SAMPLE,
   EMPTY_TURN_TIMINGS,
   type EndReason,
@@ -19,7 +20,13 @@ import {
 import type { FastifyBaseLogger } from "fastify";
 import { DEFAULT_OUTBOUND, OutboundAudio, type OutboundOptions, type Transport } from "./outbound";
 import { DEMO_SYSTEM_PROMPT } from "./prompt";
-import type { AsrStream, LlmMessage, Providers, TtsStream } from "./providers/types";
+import type {
+  AsrStream,
+  LlmMessage,
+  Providers,
+  TranscriptEvent,
+  TtsStream,
+} from "./providers/types";
 import { SentenceSplitter } from "./sentences";
 import { StateMachine } from "./state-machine";
 import type { CallStatus, TurnStore } from "./turn-store";
@@ -43,8 +50,25 @@ export interface CallSessionOptions {
    * the audio it sent; barge-in stays possible until then.
    */
   playbackTailMs?: number;
+  /** Caller words needed to interrupt the agent (BARGE_IN_MIN_WORDS). Default 2. */
+  bargeInMinWords?: number;
   now?: () => number;
 }
+
+/** Without a first-word offset, caller words must arrive this long after playback start. */
+const NO_OFFSET_GRACE_MS = 300;
+
+/** Caller words held while the agent was speaking, answered once it finishes. */
+interface HeldUtterance {
+  text: string;
+  eotTrigger: EotTrigger;
+  speechEnd: number;
+  asrFinal: number;
+}
+
+type Qualification =
+  | { ok: true; words: number }
+  | { ok: false; reason: "too_few_words" | "before_playback"; words: number };
 
 interface AgentTurn {
   idx: number;
@@ -78,6 +102,11 @@ export class CallSession {
   private asr: AsrStream | null = null;
   private current: AgentTurn | null = null;
   private callerText: string[] = [];
+  /** First-word offset of the caller words collected in callerText. */
+  private callerStartOffsetMs: number | undefined;
+  /** Earliest SpeechStarted onset seen while the agent was audible, not yet confirmed. */
+  private bargeInCandidate: number | null = null;
+  private held: HeldUtterance[] = [];
   private nextIdx = 0;
   private audioMs = 0;
   private readonly receipts: FrameReceipt[] = [];
@@ -125,8 +154,8 @@ export class CallSession {
     if (this.ended) return;
     this.asr = providers.asr.start({
       onSpeechStarted: (e) => this.onSpeechStarted(e.audioOffsetMs),
-      onPartial: (text) => this.onPartial(text),
-      onFinal: (text) => this.callerText.push(text),
+      onPartial: (e) => this.onPartial(e),
+      onFinal: (e) => this.onFinal(e),
       onEndOfTurn: (e) => this.onEndOfTurn(e.speechEndAudioOffsetMs, e.trigger),
       onError: (error) => this.providerError("asr", error),
     });
@@ -171,6 +200,15 @@ export class CallSession {
   }
 
   // ---- ASR events ---------------------------------------------------------
+  //
+  // Barge-in needs confirmed caller words. SpeechStarted fires on breaths,
+  // clicks and noise, and events for the caller's previous utterance can
+  // arrive after agent playback has started, so:
+  //   - SpeechStarted never stops playback; it only records a candidate onset.
+  //   - A partial, final or end of turn interrupts only with at least
+  //     bargeInMinWords words whose first word starts after playback started.
+  //   - Words that do not qualify at an end of turn are held and answered
+  //     once the current agent turn ends.
 
   /** True once the current agent turn has sent audio: only then can the caller barge in. */
   private agentAudible(): boolean {
@@ -181,60 +219,107 @@ export class CallSession {
     if (this.ended || !this.agentAudible()) return;
     const onset =
       audioOffsetMs === undefined ? this.now() : this.audioTimeToClock(audioOffsetMs, "start");
-    this.bargeIn(onset);
+    const playbackStart = this.current?.timings.t_playback_start ?? 0;
+    if (onset < playbackStart) {
+      this.o.log.debug({ reason: "before_playback" }, "barge-in candidate ignored");
+      return;
+    }
+    if (this.bargeInCandidate === null) this.bargeInCandidate = onset;
+    this.o.log.debug({ reason: "speech_started_only" }, "barge-in candidate recorded");
   }
 
-  private onPartial(text: string): void {
+  private onPartial({ text, audioStartOffsetMs }: TranscriptEvent): void {
     if (this.ended) return;
     this.send({ type: "transcript.partial", text });
-    // Fallback in case the ASR missed speech onset: real words over agent audio.
-    // While thinking, partials never cancel the answer; only an end of turn does.
-    if (text.trim() && this.agentAudible()) this.bargeIn(this.now());
+    if (!text.trim() || !this.agentAudible()) return;
+    this.tryBargeIn("partial", text, audioStartOffsetMs);
+  }
+
+  private onFinal({ text, audioStartOffsetMs }: TranscriptEvent): void {
+    if (this.ended || !text.trim()) return;
+    if (this.callerText.length === 0) this.callerStartOffsetMs = audioStartOffsetMs;
+    this.callerText.push(text);
+    if (this.agentAudible()) this.tryBargeIn("final", text, audioStartOffsetMs);
   }
 
   private onEndOfTurn(speechEndAudioOffsetMs: number | undefined, trigger: EotTrigger): void {
     if (this.ended) return;
     const said = this.callerText.join(" ").trim();
-    if (!said) return;
+    const startOffset = this.callerStartOffsetMs;
     this.callerText = [];
-
-    let answer = said;
-    const turn = this.current;
-    if (turn) {
-      if (this.agentAudible()) {
-        // Speaking, and the ASR gave no onset or partial first: still a barge-in.
-        this.bargeIn(this.now());
-      } else {
-        // Still thinking: the caller kept talking. Drop the pending answer and
-        // answer once, to everything they said since the last agent reply.
-        answer = `${turn.callerText} ${said}`;
-        this.stopTurn(turn, "superseded");
-        const last = this.history.at(-1);
-        if (last?.role === "user" && last.content === turn.callerText) this.history.pop();
-      }
-    }
+    this.callerStartOffsetMs = undefined;
+    if (!said) return;
 
     const asrFinal = this.now();
     const speechEnd =
       speechEndAudioOffsetMs === undefined
         ? asrFinal
         : Math.min(asrFinal, this.audioTimeToClock(speechEndAudioOffsetMs, "end"));
-    this.startAgentTurn(said, answer, trigger, speechEnd, asrFinal);
+
+    const turn = this.current;
+    if (turn && this.agentAudible()) {
+      if (!this.tryBargeIn("end_of_turn", said, startOffset)) {
+        // Not a confirmed interruption: let the agent finish, then answer.
+        this.recordCallerTurn(said, trigger);
+        this.held.push({ text: said, eotTrigger: trigger, speechEnd, asrFinal });
+        return;
+      }
+    } else if (turn) {
+      // Still thinking: the caller kept talking. Drop the pending answer and
+      // answer once, to everything they said since the last agent reply.
+      const earlier = turn.callerText;
+      this.stopTurn(turn, "superseded");
+      const last = this.history.at(-1);
+      if (last?.role === "user" && last.content === earlier) this.history.pop();
+      this.held.unshift({ text: earlier, eotTrigger: turn.eotTrigger, speechEnd, asrFinal });
+    }
+
+    this.recordCallerTurn(said, trigger);
+    const answer = [...this.held.map((h) => h.text), said].join(" ");
+    this.held = [];
+    this.startAgentTurn(answer, trigger, speechEnd, asrFinal);
+  }
+
+  /** Check caller words against the barge-in rules; interrupt if they qualify. */
+  private tryBargeIn(
+    source: BargeInSource,
+    text: string,
+    audioStartOffsetMs: number | undefined,
+  ): boolean {
+    const q = this.qualify(text, audioStartOffsetMs);
+    if (!q.ok) {
+      this.o.log.debug({ source, reason: q.reason, words: q.words }, "barge-in candidate ignored");
+      return false;
+    }
+    const firstWordAt =
+      audioStartOffsetMs === undefined
+        ? this.now()
+        : this.audioTimeToClock(audioStartOffsetMs, "start");
+    const turn = this.current;
+    if (!turn) return false;
+    const onset = this.bargeInCandidate ?? firstWordAt;
+    this.o.log.info({ turnIdx: turn.idx, source, words: q.words }, "barge-in");
+    this.stopTurn(turn, "barge_in", onset, source);
+    return true;
+  }
+
+  private qualify(text: string, audioStartOffsetMs: number | undefined): Qualification {
+    const words = text.trim().split(/\s+/).filter(Boolean).length;
+    if (words < (this.o.bargeInMinWords ?? 2)) return { ok: false, reason: "too_few_words", words };
+    const playbackStart = this.current?.timings.t_playback_start;
+    if (playbackStart == null) return { ok: false, reason: "before_playback", words };
+    const startedAfterPlayback =
+      audioStartOffsetMs === undefined
+        ? this.now() - playbackStart >= NO_OFFSET_GRACE_MS
+        : this.audioTimeToClock(audioStartOffsetMs, "start") >= playbackStart;
+    return startedAfterPlayback
+      ? { ok: true, words }
+      : { ok: false, reason: "before_playback", words };
   }
 
   // ---- Agent turn ---------------------------------------------------------
 
-  /**
-   * `said` is this utterance (stored as the caller turn); `answer` is what the
-   * agent replies to, which also includes words from a superseded turn.
-   */
-  private startAgentTurn(
-    said: string,
-    answer: string,
-    eotTrigger: EotTrigger,
-    speechEnd: number,
-    asrFinal: number,
-  ): void {
+  private recordCallerTurn(said: string, eotTrigger: EotTrigger): void {
     const callerIdx = this.nextIdx++;
     this.send({ type: "transcript.final", turnIdx: callerIdx, text: said });
     this.saveTurn({
@@ -245,10 +330,32 @@ export class CallSession {
       interrupted: false,
       endReason: null,
       eotTrigger,
+      bargeInSource: null,
       tBargeInStart: null,
       tPlaybackStop: null,
     });
+  }
+
+  /** Answer caller words that were held while the agent was speaking. */
+  private answerHeld(): void {
+    const last = this.held.at(-1);
+    if (this.ended || this.current || !last) return;
+    const answer = this.held.map((h) => h.text).join(" ");
+    this.held = [];
+    // Timestamps are the caller's real ones, so this turn's latency includes
+    // the time spent waiting for the previous agent turn to finish.
+    this.startAgentTurn(answer, last.eotTrigger, last.speechEnd, last.asrFinal);
+  }
+
+  /** `answer` is everything the agent replies to (caller rows are stored separately). */
+  private startAgentTurn(
+    answer: string,
+    eotTrigger: EotTrigger,
+    speechEnd: number,
+    asrFinal: number,
+  ): void {
     this.history.push({ role: "user", content: answer });
+    this.bargeInCandidate = null;
 
     const turn: AgentTurn = {
       idx: this.nextIdx++,
@@ -348,15 +455,9 @@ export class CallSession {
     if (turn !== this.current) return;
     this.current = null;
     if (turn.text.trim()) this.history.push({ role: "assistant", content: turn.text.trim() });
-    this.recordAgentTurn(turn, "completed", null, null);
+    this.recordAgentTurn(turn, "completed", null, null, null);
     this.sm.to("listening");
-  }
-
-  /** Barge-in: caller speech while agent audio is playing. */
-  private bargeIn(onset: number): void {
-    const turn = this.current;
-    if (!turn) return;
-    this.stopTurn(turn, "barge_in", onset);
+    this.answerHeld();
   }
 
   /**
@@ -367,8 +468,14 @@ export class CallSession {
    *   provider_error  -> listening (playback.stop if audio was playing)
    *   call_ended      the caller hung up; end() moves to ended
    */
-  private stopTurn(turn: AgentTurn, reason: EndReason, bargeInStart: number | null = null): void {
+  private stopTurn(
+    turn: AgentTurn,
+    reason: EndReason,
+    bargeInStart: number | null = null,
+    bargeInSource: BargeInSource | null = null,
+  ): void {
     this.current = null;
+    this.bargeInCandidate = null;
     if (turn.finishTimer) clearTimeout(turn.finishTimer);
     turn.abort.abort();
     turn.tts?.cancel();
@@ -390,6 +497,7 @@ export class CallSession {
       reason,
       isBargeIn ? bargeInStart : null,
       isBargeIn ? playbackStop : null,
+      isBargeIn ? bargeInSource : null,
     );
 
     if (reason === "barge_in") {
@@ -415,6 +523,7 @@ export class CallSession {
     if (turn !== this.current) return;
     this.providerError(stage, error);
     this.stopTurn(turn, "provider_error");
+    this.answerHeld();
   }
 
   private recordAgentTurn(
@@ -422,6 +531,7 @@ export class CallSession {
     endReason: EndReason,
     bargeInStart: number | null,
     playbackStop: number | null,
+    bargeInSource: BargeInSource | null,
   ): void {
     const interrupted = endReason === "barge_in";
     const bargeInLatencyMs =
@@ -436,6 +546,7 @@ export class CallSession {
       turnLatencyMs: turnLatencyMs(turn.timings),
       stages: waterfallStages(turn.timings),
       bargeInLatencyMs,
+      bargeInSource,
     });
     this.saveTurn({
       idx: turn.idx,
@@ -445,6 +556,7 @@ export class CallSession {
       interrupted,
       endReason,
       eotTrigger: turn.eotTrigger,
+      bargeInSource,
       tBargeInStart: bargeInStart,
       tPlaybackStop: playbackStop,
     });

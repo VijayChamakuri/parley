@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type Db, eq, schema } from "@parley/db";
-import type { EndReason, EotTrigger, TurnTimings } from "@parley/shared";
+import type { BargeInSource, EndReason, EotTrigger, TurnTimings } from "@parley/shared";
 
 // Persistence for calls and turns. The Postgres store is used for real
 // sessions; the memory store backs tests.
@@ -27,6 +27,8 @@ export interface TurnRecord {
   endReason: EndReason | null;
   /** How the caller turn ended (on an agent turn: the caller turn it answered). */
   eotTrigger: EotTrigger | null;
+  /** What confirmed the barge-in. Set exactly when endReason is barge_in. */
+  bargeInSource: BargeInSource | null;
   tBargeInStart: number | null;
   tPlaybackStop: number | null;
 }
@@ -61,6 +63,7 @@ export class PgTurnStore implements TurnStore {
       interrupted: turn.interrupted,
       endReason: turn.endReason,
       eotTrigger: turn.eotTrigger,
+      bargeInSource: turn.bargeInSource,
       tSpeechEnd: toDate(turn.timings?.t_speech_end),
       tAsrFinal: toDate(turn.timings?.t_asr_final),
       tLlmFirstToken: toDate(turn.timings?.t_llm_first_token),

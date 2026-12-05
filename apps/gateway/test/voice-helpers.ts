@@ -99,7 +99,7 @@ export async function makeRig(
   return { session, transport, store, asr, llm, tts };
 }
 
-function frame(amplitude: number): Uint8Array {
+export function frame(amplitude: number): Uint8Array {
   const samples = new Int16Array(CLIENT_FRAME_SAMPLES);
   for (let i = 0; i < samples.length; i++) samples[i] = i % 2 === 0 ? amplitude : -amplitude;
   return new Uint8Array(samples.buffer);

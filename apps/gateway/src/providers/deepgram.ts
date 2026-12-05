@@ -37,6 +37,7 @@ export class DeepgramAsr implements AsrProvider {
 }
 
 interface DeepgramWord {
+  start?: number;
   end?: number;
 }
 
@@ -142,16 +143,18 @@ class DeepgramStream implements AsrStream {
       case "Results": {
         const alt = msg.channel?.alternatives?.[0];
         const text = alt?.transcript?.trim() ?? "";
+        const firstWordS = alt?.words?.[0]?.start;
+        const audioStartOffsetMs = firstWordS === undefined ? undefined : firstWordS * 1000;
         if (!msg.is_final) {
           if (text) {
             this.gate.partial(text);
-            this.events.onPartial(text);
+            this.events.onPartial({ text, audioStartOffsetMs });
           }
           return;
         }
         if (text) {
           this.lastWordEndS = alt?.words?.at(-1)?.end ?? this.lastWordEndS;
-          this.events.onFinal(text);
+          this.events.onFinal({ text, audioStartOffsetMs });
           this.gate.final(text);
         }
         if (msg.speech_final) this.gate.speechFinal();

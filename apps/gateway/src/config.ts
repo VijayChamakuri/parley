@@ -23,6 +23,8 @@ const configSchema = z
     PARLEY_PROVIDERS: providerModeSchema.default("fake"),
     /** End the caller's turn after this much silence following a final ASR segment; 0 disables. */
     END_OF_TURN_SILENCE_MS: z.coerce.number().int().min(0).max(5000).default(500),
+    /** Caller words needed (in one partial, final or end of turn) to interrupt the agent. */
+    BARGE_IN_MIN_WORDS: z.coerce.number().int().min(1).max(10).default(2),
     LOG_LEVEL: z
       .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
       .default("info"),

@@ -50,7 +50,11 @@ export interface FakeAsrOptions {
   transcripts?: string[];
   /** RMS level (int16 units) above which a frame counts as speech. */
   speechThreshold?: number;
-  /** Emit a growing partial transcript every this many ms of speech. */
+  /**
+   * Emit a growing partial transcript every this many ms of speech, one more
+   * word each time. Speech shorter than this (a breath, a click) only fires
+   * SpeechStarted: no partial, no final, no end of turn.
+   */
   partialEveryMs?: number;
   /** Silence after speech before the utterance's final segment, like Deepgram endpointing. */
   endpointingMs?: number;
@@ -89,6 +93,10 @@ export class FakeAsrStream implements AsrStream {
   private offsetMs = 0;
   private inSpeech = false;
   private speechMs = 0;
+  /** Speech in the current utterance, across short pauses. */
+  private utteranceSpeechMs = 0;
+  /** Audio offset where the current utterance's first word starts. */
+  private utteranceStartMs = 0;
   private lastLoudEndMs = 0;
   private lastPartialAtSpeechMs = 0;
   /** Final segment emitted for the current utterance; waiting for UtteranceEnd. */
@@ -139,24 +147,39 @@ export class FakeAsrStream implements AsrStream {
         this.inSpeech = true;
         this.speechMs = 0;
         this.lastPartialAtSpeechMs = 0;
+        if (this.finalSent) {
+          // A new utterance (not a short pause inside one).
+          this.utteranceSpeechMs = 0;
+          this.utteranceStartMs = start;
+        }
         this.finalSent = false;
         this.utteranceEndPending = false;
         this.events.onSpeechStarted({ audioOffsetMs: start });
       }
       this.lastLoudEndMs = this.offsetMs;
       this.speechMs += frameMs;
+      this.utteranceSpeechMs += frameMs;
       if (this.speechMs - this.lastPartialAtSpeechMs >= this.o.partialEveryMs) {
         this.lastPartialAtSpeechMs = this.speechMs;
         const words = this.currentLine().split(" ");
         const shown = Math.min(words.length, Math.ceil(this.speechMs / this.o.partialEveryMs));
         const text = words.slice(0, shown).join(" ");
         this.gate.partial(text);
-        this.events.onPartial(text);
+        this.events.onPartial({ text, audioStartOffsetMs: this.utteranceStartMs });
       }
     } else {
       const silentFor = this.offsetMs - this.lastLoudEndMs;
       if (this.inSpeech && silentFor >= this.o.endpointingMs) {
         this.inSpeech = false;
+      }
+      if (
+        !this.inSpeech &&
+        !this.finalSent &&
+        silentFor >= this.o.endpointingMs &&
+        this.utteranceSpeechMs < this.o.partialEveryMs
+      ) {
+        // Too short to be words: a breath or a click. Nothing to transcribe.
+        this.finalSent = true;
       }
       if (!this.inSpeech && !this.finalSent && silentFor >= this.o.endpointingMs) {
         this.finalSent = true;
@@ -165,7 +188,7 @@ export class FakeAsrStream implements AsrStream {
         const speechFinal = this.o.speechFinal(this.utterance);
         this.utterance += 1;
         this.speechEndForTurn = this.lastLoudEndMs;
-        this.events.onFinal(text);
+        this.events.onFinal({ text, audioStartOffsetMs: this.utteranceStartMs });
         this.gate.final(text);
         if (speechFinal) this.gate.speechFinal();
       }

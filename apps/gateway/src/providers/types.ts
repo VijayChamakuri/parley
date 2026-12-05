@@ -5,13 +5,22 @@ import type { EotTrigger } from "@parley/shared";
 
 // ---- ASR ------------------------------------------------------------------
 
+export interface TranscriptEvent {
+  text: string;
+  /** Start of the first word, in ms from the first audio written. */
+  audioStartOffsetMs?: number;
+}
+
 export interface AsrEvents {
   /** Caller speech began. audioOffsetMs is measured from the first audio written. */
   onSpeechStarted(event: { audioOffsetMs?: number }): void;
-  /** Interim transcript of the current utterance. */
-  onPartial(text: string): void;
+  /**
+   * Interim transcript of the current utterance. audioStartOffsetMs is where
+   * its first word starts in the audio stream, when the ASR reports it.
+   */
+  onPartial(event: TranscriptEvent): void;
   /** A finalized transcript segment. A turn may have several. */
-  onFinal(text: string): void;
+  onFinal(event: TranscriptEvent): void;
   /**
    * The caller finished their turn. speechEndAudioOffsetMs is when speech
    * stopped; trigger says which end-of-turn signal fired (see end-of-turn.ts).
