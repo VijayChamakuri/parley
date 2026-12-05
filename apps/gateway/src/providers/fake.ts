@@ -1,0 +1,304 @@
+import { AUDIO_SAMPLE_RATE, pcmBytesToInt16 } from "@parley/shared";
+import type {
+  AsrEvents,
+  AsrProvider,
+  AsrStream,
+  LlmProvider,
+  LlmRequest,
+  TtsEvents,
+  TtsProvider,
+  TtsStream,
+} from "./types";
+
+// Deterministic fakes. They cost nothing and need no network, so they are the
+// default (PARLEY_PROVIDERS=fake) and the only providers CI uses. Every delay
+// is an option so tests can stage slow TTS, slow LLMs and barge-in.
+
+export function abortError(): Error {
+  const error = new Error("The operation was aborted.");
+  error.name = "AbortError";
+  return error;
+}
+
+/** setTimeout as a promise that rejects with AbortError as soon as the signal aborts. */
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(abortError());
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+// ---- ASR: energy-based voice activity on audio time ----------------------
+
+export const DEFAULT_FAKE_TRANSCRIPTS = [
+  "Hi, I'd like to book a haircut.",
+  "Tomorrow afternoon would be great.",
+  "Thanks, that's all I needed.",
+];
+
+export interface FakeAsrOptions {
+  /** Lines the fake "hears", one per caller turn, cycling. */
+  transcripts?: string[];
+  /** RMS level (int16 units) above which a frame counts as speech. */
+  speechThreshold?: number;
+  /** Silence after speech that ends the turn, in audio milliseconds. */
+  endOfTurnSilenceMs?: number;
+  /** Emit a growing partial transcript every this many ms of speech. */
+  partialEveryMs?: number;
+}
+
+/**
+ * Detects speech by frame loudness and "transcribes" scripted lines. Timing is
+ * measured in audio time (samples written), not wall-clock time, so the same
+ * audio always produces the same events.
+ */
+export class FakeAsr implements AsrProvider {
+  readonly name = "fake";
+  readonly streams: FakeAsrStream[] = [];
+
+  constructor(private readonly options: FakeAsrOptions = {}) {}
+
+  start(events: AsrEvents): FakeAsrStream {
+    const stream = new FakeAsrStream(events, this.options);
+    this.streams.push(stream);
+    return stream;
+  }
+}
+
+export class FakeAsrStream implements AsrStream {
+  private offsetMs = 0;
+  private inSpeech = false;
+  private speechMs = 0;
+  private lastLoudEndMs = 0;
+  private lastPartialAtSpeechMs = 0;
+  private line = 0;
+  closed = false;
+
+  private readonly transcripts: string[];
+  private readonly threshold: number;
+  private readonly silenceMs: number;
+  private readonly partialEveryMs: number;
+
+  constructor(
+    private readonly events: AsrEvents,
+    options: FakeAsrOptions,
+  ) {
+    this.transcripts = options.transcripts ?? DEFAULT_FAKE_TRANSCRIPTS;
+    this.threshold = options.speechThreshold ?? 500;
+    this.silenceMs = options.endOfTurnSilenceMs ?? 500;
+    this.partialEveryMs = options.partialEveryMs ?? 200;
+  }
+
+  write(pcm: Uint8Array): void {
+    if (this.closed) return;
+    const samples = pcmBytesToInt16(pcm);
+    const frameMs = (samples.length / AUDIO_SAMPLE_RATE) * 1000;
+    const start = this.offsetMs;
+    this.offsetMs += frameMs;
+
+    if (rms(samples) >= this.threshold) {
+      if (!this.inSpeech) {
+        this.inSpeech = true;
+        this.speechMs = 0;
+        this.lastPartialAtSpeechMs = 0;
+        this.events.onSpeechStarted({ audioOffsetMs: start });
+      }
+      this.lastLoudEndMs = this.offsetMs;
+      this.speechMs += frameMs;
+      if (this.speechMs - this.lastPartialAtSpeechMs >= this.partialEveryMs) {
+        this.lastPartialAtSpeechMs = this.speechMs;
+        const words = this.currentLine().split(" ");
+        const shown = Math.min(words.length, Math.ceil(this.speechMs / this.partialEveryMs));
+        this.events.onPartial(words.slice(0, shown).join(" "));
+      }
+      return;
+    }
+
+    if (this.inSpeech && this.offsetMs - this.lastLoudEndMs >= this.silenceMs) {
+      this.inSpeech = false;
+      const text = this.currentLine();
+      this.line += 1;
+      this.events.onFinal(text);
+      this.events.onEndOfTurn({ speechEndAudioOffsetMs: this.lastLoudEndMs });
+    }
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+  }
+
+  private currentLine(): string {
+    return this.transcripts[this.line % this.transcripts.length] ?? "";
+  }
+}
+
+function rms(samples: Int16Array): number {
+  if (samples.length === 0) return 0;
+  let sum = 0;
+  for (const s of samples) sum += s * s;
+  return Math.sqrt(sum / samples.length);
+}
+
+// ---- LLM: scripted replies, word by word ----------------------------------
+
+export const DEFAULT_FAKE_REPLIES = [
+  "Thanks for calling Demo Barbershop. This is the test voice. How can I help you today?",
+  "Sure, I can note that down. Someone from the shop will confirm the time with you.",
+  "You're welcome. Have a great day!",
+];
+
+export interface FakeLlmOptions {
+  /** Reply for the nth call (0-based). Defaults to cycling DEFAULT_FAKE_REPLIES. */
+  reply?: (callIndex: number, request: LlmRequest) => string;
+  firstTokenDelayMs?: number;
+  tokenDelayMs?: number;
+}
+
+export class FakeLlm implements LlmProvider {
+  readonly name = "fake";
+  readonly model = "fake-llm";
+  /** Every request seen, so tests can check signals and history. */
+  readonly requests: LlmRequest[] = [];
+
+  constructor(private readonly options: FakeLlmOptions = {}) {}
+
+  async *stream(request: LlmRequest): AsyncIterable<string> {
+    const index = this.requests.length;
+    this.requests.push(request);
+    const text =
+      this.options.reply?.(index, request) ??
+      DEFAULT_FAKE_REPLIES[index % DEFAULT_FAKE_REPLIES.length] ??
+      "";
+    await sleep(this.options.firstTokenDelayMs ?? 30, request.signal);
+    // Split into word tokens that keep their trailing whitespace.
+    for (const token of text.match(/\S+\s*/g) ?? []) {
+      if (request.signal.aborted) throw abortError();
+      yield token;
+      await sleep(this.options.tokenDelayMs ?? 10, request.signal);
+    }
+  }
+}
+
+// ---- TTS: a quiet tone whose length follows the text ----------------------
+
+export interface FakeTtsOptions {
+  /** Audio length per character of text. */
+  msPerChar?: number;
+  /** Size of each emitted chunk. */
+  chunkMs?: number;
+  /** Wall-clock delay before the first chunk of each sentence. */
+  firstChunkDelayMs?: number;
+  /** Wall-clock delay between chunks. Larger than chunkMs means slower than real time. */
+  chunkIntervalMs?: number;
+  /** Tone amplitude in int16 units. */
+  amplitude?: number;
+}
+
+export class FakeTts implements TtsProvider {
+  readonly name = "fake";
+  readonly streams: FakeTtsStream[] = [];
+
+  constructor(private readonly options: FakeTtsOptions = {}) {}
+
+  start(events: TtsEvents): FakeTtsStream {
+    const stream = new FakeTtsStream(events, this.options);
+    this.streams.push(stream);
+    return stream;
+  }
+
+  async close(): Promise<void> {
+    for (const s of this.streams) s.cancel();
+  }
+}
+
+export class FakeTtsStream implements TtsStream {
+  readonly pushed: string[] = [];
+  cancelCalls = 0;
+  cancelled = false;
+  chunksEmitted = 0;
+
+  private readonly queue: string[] = [];
+  private finished = false;
+  private running = false;
+  private readonly abort = new AbortController();
+  private sampleIndex = 0;
+
+  constructor(
+    private readonly events: TtsEvents,
+    private readonly options: FakeTtsOptions,
+  ) {}
+
+  push(text: string): void {
+    if (this.cancelled || this.finished) return;
+    this.pushed.push(text);
+    this.queue.push(text);
+    void this.run();
+  }
+
+  finish(): void {
+    if (this.cancelled || this.finished) return;
+    this.finished = true;
+    void this.run();
+  }
+
+  cancel(): void {
+    this.cancelCalls += 1;
+    if (this.cancelled) return;
+    this.cancelled = true;
+    this.queue.length = 0;
+    this.abort.abort();
+  }
+
+  private async run(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    try {
+      while (!this.cancelled) {
+        const text = this.queue.shift();
+        if (text === undefined) {
+          if (this.finished) this.events.onDone();
+          return;
+        }
+        await this.synthesize(text);
+      }
+    } catch (error) {
+      if (!this.cancelled) this.events.onError(error as Error);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  private async synthesize(text: string): Promise<void> {
+    const msPerChar = this.options.msPerChar ?? 55;
+    const chunkMs = this.options.chunkMs ?? 100;
+    const totalSamples = Math.round((text.length * msPerChar * AUDIO_SAMPLE_RATE) / 1000);
+    const chunkSamples = Math.round((chunkMs * AUDIO_SAMPLE_RATE) / 1000);
+    const amplitude = this.options.amplitude ?? 1200;
+
+    await sleep(this.options.firstChunkDelayMs ?? 40, this.abort.signal);
+    for (let done = 0; done < totalSamples; done += chunkSamples) {
+      if (this.cancelled) return;
+      const n = Math.min(chunkSamples, totalSamples - done);
+      const chunk = new Int16Array(n);
+      for (let i = 0; i < n; i++) {
+        // 220 Hz sine, continuous across chunks.
+        chunk[i] = Math.round(
+          amplitude * Math.sin((2 * Math.PI * 220 * this.sampleIndex++) / AUDIO_SAMPLE_RATE),
+        );
+      }
+      this.chunksEmitted += 1;
+      this.events.onAudio(new Uint8Array(chunk.buffer));
+      if (done + n < totalSamples) {
+        await sleep(this.options.chunkIntervalMs ?? chunkMs / 4, this.abort.signal);
+      }
+    }
+  }
+}

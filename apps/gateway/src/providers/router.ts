@@ -1,0 +1,47 @@
+import type { Config } from "../config";
+import { AnthropicLlm } from "./anthropic";
+import { CartesiaTts } from "./cartesia";
+import { DeepgramAsr } from "./deepgram";
+import { FakeAsr, FakeLlm, FakeTts } from "./fake";
+import type { LlmProvider, Providers } from "./types";
+
+// Parley's provider router: picks implementations from config.
+// PARLEY_PROVIDERS=fake (default) never touches the network.
+
+/** Select the LLM. Anthropic is the only real LLM in M1. */
+export function createLlm(config: Config): LlmProvider {
+  if (config.PARLEY_PROVIDERS === "real") {
+    return new AnthropicLlm({
+      apiKey: required(config.ANTHROPIC_API_KEY, "ANTHROPIC_API_KEY"),
+      model: required(config.ANTHROPIC_MODEL, "ANTHROPIC_MODEL"),
+      effort: config.ANTHROPIC_EFFORT,
+    });
+  }
+  return new FakeLlm();
+}
+
+/** A fresh provider bundle for one call. */
+export function createProviders(config: Config): Providers {
+  if (config.PARLEY_PROVIDERS === "real") {
+    return {
+      mode: "real",
+      asr: new DeepgramAsr({
+        apiKey: required(config.DEEPGRAM_API_KEY, "DEEPGRAM_API_KEY"),
+        model: config.DEEPGRAM_MODEL,
+      }),
+      llm: createLlm(config),
+      tts: new CartesiaTts({
+        apiKey: required(config.CARTESIA_API_KEY, "CARTESIA_API_KEY"),
+        voiceId: required(config.CARTESIA_VOICE_ID, "CARTESIA_VOICE_ID"),
+        model: config.CARTESIA_MODEL,
+      }),
+    };
+  }
+  return { mode: "fake", asr: new FakeAsr(), llm: new FakeLlm(), tts: new FakeTts() };
+}
+
+// loadConfig already guarantees these in real mode; this keeps the types honest.
+function required(value: string | undefined, name: string): string {
+  if (!value) throw new Error(`Missing required environment variable ${name}`);
+  return value;
+}

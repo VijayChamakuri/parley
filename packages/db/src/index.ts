@@ -1,3 +1,4 @@
+export { and, eq } from "drizzle-orm";
 export * from "./client";
 export * from "./env";
 export * from "./migrate";

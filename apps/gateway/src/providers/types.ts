@@ -1,0 +1,83 @@
+// Provider interfaces for the voice pipeline. Each has a deterministic fake
+// (the default, $0) and a real implementation behind PARLEY_PROVIDERS=real.
+
+// ---- ASR ------------------------------------------------------------------
+
+export interface AsrEvents {
+  /** Caller speech began. audioOffsetMs is measured from the first audio written. */
+  onSpeechStarted(event: { audioOffsetMs?: number }): void;
+  /** Interim transcript of the current utterance. */
+  onPartial(text: string): void;
+  /** A finalized transcript segment. A turn may have several. */
+  onFinal(text: string): void;
+  /** The caller finished their turn. speechEndAudioOffsetMs is when speech stopped. */
+  onEndOfTurn(event: { speechEndAudioOffsetMs?: number }): void;
+  onError(error: Error): void;
+}
+
+export interface AsrStream {
+  /** PCM s16le, 16 kHz mono. */
+  write(pcm: Uint8Array): void;
+  close(): Promise<void>;
+}
+
+export interface AsrProvider {
+  readonly name: string;
+  start(events: AsrEvents): AsrStream;
+}
+
+// ---- LLM ------------------------------------------------------------------
+
+export interface LlmMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface LlmRequest {
+  system: string;
+  messages: LlmMessage[];
+  /** Aborting must stop the stream promptly and release the request. */
+  signal: AbortSignal;
+}
+
+export interface LlmProvider {
+  readonly name: string;
+  readonly model: string | null;
+  /** Yields text deltas. Throws (or returns) once the signal is aborted. */
+  stream(request: LlmRequest): AsyncIterable<string>;
+}
+
+// ---- TTS ------------------------------------------------------------------
+
+export interface TtsEvents {
+  /** PCM s16le, 16 kHz mono. */
+  onAudio(pcm: Uint8Array): void;
+  /** All pushed text has been synthesized after finish(). */
+  onDone(): void;
+  onError(error: Error): void;
+}
+
+export interface TtsStream {
+  /** Queue one complete sentence (or the final remainder) for synthesis. */
+  push(text: string): void;
+  /** No more text will be pushed. */
+  finish(): void;
+  /** Stop synthesis now. No events fire afterwards. */
+  cancel(): void;
+}
+
+export interface TtsProvider {
+  readonly name: string;
+  /** One stream per agent turn. */
+  start(events: TtsEvents): TtsStream;
+  close(): Promise<void>;
+}
+
+// ---- Bundle ---------------------------------------------------------------
+
+export interface Providers {
+  mode: "fake" | "real";
+  asr: AsrProvider;
+  llm: LlmProvider;
+  tts: TtsProvider;
+}
