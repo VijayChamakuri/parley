@@ -30,3 +30,35 @@ export function turnLatencyMs(t: TurnTimings): number | null {
   if (t.t_playback_start === null || t.t_speech_end === null) return null;
   return t.t_playback_start - t.t_speech_end;
 }
+
+export interface WaterfallStages {
+  /** t_asr_final - t_speech_end */
+  asrMs: number | null;
+  /** t_llm_first_token - t_asr_final */
+  llmMs: number | null;
+  /** t_tts_first_byte - t_llm_first_token (includes waiting for the first full sentence) */
+  ttsMs: number | null;
+  /** t_playback_start - t_tts_first_byte */
+  transportMs: number | null;
+}
+
+const diff = (later: number | null, earlier: number | null) =>
+  later === null || earlier === null ? null : later - earlier;
+
+/** Split a turn into the four waterfall stages from AGENTS.md section 3. */
+export function waterfallStages(t: TurnTimings): WaterfallStages {
+  return {
+    asrMs: diff(t.t_asr_final, t.t_speech_end),
+    llmMs: diff(t.t_llm_first_token, t.t_asr_final),
+    ttsMs: diff(t.t_tts_first_byte, t.t_llm_first_token),
+    transportMs: diff(t.t_playback_start, t.t_tts_first_byte),
+  };
+}
+
+export const EMPTY_TURN_TIMINGS: TurnTimings = {
+  t_speech_end: null,
+  t_asr_final: null,
+  t_llm_first_token: null,
+  t_tts_first_byte: null,
+  t_playback_start: null,
+};
