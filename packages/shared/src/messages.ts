@@ -1,7 +1,34 @@
 import { z } from "zod";
+import { turnTimingsSchema } from "./timings";
 
-// Every WebSocket message on /v1/session is one variant of this union,
+// Every JSON WebSocket message on /v1/session is one variant of this union,
 // discriminated by `type`. Add new variants here before using them anywhere.
+// Audio travels separately as binary frames; see audio.ts.
+
+// ---- Shared pieces --------------------------------------------------------
+
+export const AUDIO_ENCODING = "pcm_s16le" as const;
+export const AUDIO_SAMPLE_RATE = 16000 as const;
+export const AUDIO_CHANNELS = 1 as const;
+
+export const audioFormatSchema = z.object({
+  encoding: z.literal(AUDIO_ENCODING),
+  sampleRate: z.literal(AUDIO_SAMPLE_RATE),
+  channels: z.literal(AUDIO_CHANNELS),
+});
+export type AudioFormat = z.infer<typeof audioFormatSchema>;
+
+export const SESSION_STATES = [
+  "listening",
+  "thinking",
+  "speaking",
+  "interrupted",
+  "ended",
+] as const;
+export const sessionStateSchema = z.enum(SESSION_STATES);
+export type SessionState = (typeof SESSION_STATES)[number];
+
+// ---- Both directions ------------------------------------------------------
 
 export const pingMessageSchema = z.object({
   type: z.literal("ping"),
@@ -21,6 +48,12 @@ export const ERROR_CODES = [
   "invalid_message",
   "unsupported_type",
   "binary_not_supported",
+  "session_not_started",
+  "session_already_started",
+  "unknown_frame_kind",
+  "frame_too_large",
+  "invalid_audio",
+  "provider_error",
   "internal_error",
 ] as const;
 
@@ -30,17 +63,120 @@ export const errorMessageSchema = z.object({
   message: z.string(),
 });
 
+// ---- Client to server -----------------------------------------------------
+
+export const sessionStartMessageSchema = z.object({
+  type: z.literal("session.start"),
+  audio: audioFormatSchema,
+});
+
+export const sessionEndMessageSchema = z.object({
+  type: z.literal("session.end"),
+});
+
+/** The client reports when the first agent audio of a turn actually started playing. */
+export const playbackStartedMessageSchema = z.object({
+  type: z.literal("playback.started"),
+  turnIdx: z.number().int().nonnegative(),
+  clientTime: z.number(),
+});
+
+// ---- Server to client -----------------------------------------------------
+
+export const sessionReadyMessageSchema = z.object({
+  type: z.literal("session.ready"),
+  callId: z.string().uuid(),
+  /** Format of the agent audio frames the server will send. */
+  audio: audioFormatSchema,
+});
+
+export const stateMessageSchema = z.object({
+  type: z.literal("state"),
+  state: sessionStateSchema,
+});
+
+export const transcriptPartialMessageSchema = z.object({
+  type: z.literal("transcript.partial"),
+  text: z.string(),
+});
+
+export const transcriptFinalMessageSchema = z.object({
+  type: z.literal("transcript.final"),
+  turnIdx: z.number().int().nonnegative(),
+  text: z.string(),
+});
+
+export const agentTextMessageSchema = z.object({
+  type: z.literal("agent.text"),
+  turnIdx: z.number().int().nonnegative(),
+  delta: z.string(),
+});
+
+/** Barge-in: the client must flush its queued agent audio right now. */
+export const playbackStopMessageSchema = z.object({
+  type: z.literal("playback.stop"),
+  turnIdx: z.number().int().nonnegative(),
+  reason: z.literal("barge_in"),
+});
+
+const msOrNull = z.number().nullable();
+
+export const turnTimingsMessageSchema = z.object({
+  type: z.literal("turn.timings"),
+  turnIdx: z.number().int().nonnegative(),
+  interrupted: z.boolean(),
+  timings: turnTimingsSchema,
+  /** t_playback_start - t_speech_end. */
+  turnLatencyMs: msOrNull,
+  /** Waterfall stages, AGENTS.md section 3. */
+  stages: z.object({
+    asrMs: msOrNull,
+    llmMs: msOrNull,
+    ttsMs: msOrNull,
+    transportMs: msOrNull,
+  }),
+  /** Caller speech onset during playback to playback.stop sent. */
+  bargeInLatencyMs: msOrNull,
+});
+
+// ---- Unions ---------------------------------------------------------------
+
 export const wsMessageSchema = z.discriminatedUnion("type", [
   pingMessageSchema,
   pongMessageSchema,
   errorMessageSchema,
+  sessionStartMessageSchema,
+  sessionEndMessageSchema,
+  playbackStartedMessageSchema,
+  sessionReadyMessageSchema,
+  stateMessageSchema,
+  transcriptPartialMessageSchema,
+  transcriptFinalMessageSchema,
+  agentTextMessageSchema,
+  playbackStopMessageSchema,
+  turnTimingsMessageSchema,
 ]);
+
+export const CLIENT_MESSAGE_TYPES = [
+  "ping",
+  "session.start",
+  "session.end",
+  "playback.started",
+] as const;
 
 export type PingMessage = z.infer<typeof pingMessageSchema>;
 export type PongMessage = z.infer<typeof pongMessageSchema>;
 export type ErrorMessage = z.infer<typeof errorMessageSchema>;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export type WsMessage = z.infer<typeof wsMessageSchema>;
+export type ClientMessageType = (typeof CLIENT_MESSAGE_TYPES)[number];
+export type ClientMessage = Extract<WsMessage, { type: ClientMessageType }>;
+export type ServerMessage = Exclude<WsMessage, { type: ClientMessageType }>;
+export type TurnTimingsMessage = z.infer<typeof turnTimingsMessageSchema>;
+
+export function isClientMessage(message: WsMessage): message is ClientMessage {
+  return (CLIENT_MESSAGE_TYPES as readonly string[]).includes(message.type);
+}
 
 /** Parse raw text from the wire. Never throws. */
 export function parseWsMessage(
