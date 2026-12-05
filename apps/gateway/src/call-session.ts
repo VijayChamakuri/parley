@@ -169,7 +169,8 @@ export class CallSession {
 
   private onSpeechStarted(audioOffsetMs: number | undefined): void {
     if (this.ended) return;
-    const onset = audioOffsetMs === undefined ? this.now() : this.audioTimeToClock(audioOffsetMs);
+    const onset =
+      audioOffsetMs === undefined ? this.now() : this.audioTimeToClock(audioOffsetMs, "start");
     if (this.current) this.bargeIn(onset);
   }
 
@@ -191,7 +192,7 @@ export class CallSession {
     const speechEnd =
       speechEndAudioOffsetMs === undefined
         ? asrFinal
-        : Math.min(asrFinal, this.audioTimeToClock(speechEndAudioOffsetMs));
+        : Math.min(asrFinal, this.audioTimeToClock(speechEndAudioOffsetMs, "end"));
     this.startAgentTurn(text, speechEnd, asrFinal);
   }
 
@@ -399,9 +400,15 @@ export class CallSession {
     return promise;
   }
 
-  /** Map an ASR audio offset to the gateway time the containing frame arrived. */
-  private audioTimeToClock(offsetMs: number): number {
-    for (const r of this.receipts) if (r.endMs >= offsetMs) return r.receivedAt;
+  /**
+   * Map an ASR audio offset to the gateway time the frame containing it
+   * arrived. A frame covers (start, end]; an onset exactly on a boundary
+   * belongs to the frame that starts there, an end to the frame that ends there.
+   */
+  private audioTimeToClock(offsetMs: number, edge: "start" | "end"): number {
+    for (const r of this.receipts) {
+      if (edge === "start" ? r.endMs > offsetMs : r.endMs >= offsetMs) return r.receivedAt;
+    }
     return this.now();
   }
 

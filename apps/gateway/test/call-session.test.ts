@@ -121,6 +121,23 @@ describe("call session: barge-in", () => {
     expect((agent?.tPlaybackStop ?? 0) - (agent?.tBargeInStart ?? 0)).toBe(msg?.bargeInLatencyMs);
   });
 
+  it("measures barge-in from the frame where caller speech starts, even after an audio gap", async () => {
+    let skew = 0;
+    rig = await makeRig({
+      llm: { tokenDelayMs: 40 },
+      session: { now: () => Date.now() + skew },
+    });
+    const { session, transport } = rig;
+    callerTurn(session);
+    await waitFor(() => session.state === "speaking");
+    // The client sent no audio for 5 s, then the caller talks over the agent.
+    skew += 5000;
+    speak(session, 40);
+    const latency = transport.timings()[0]?.bargeInLatencyMs;
+    expect(latency).not.toBeNull();
+    expect(latency).toBeLessThan(100);
+  });
+
   it("handles the caller's new utterance as the next turn", async () => {
     rig = await makeRig({ llm: { tokenDelayMs: 40 } });
     const { session, transport, store } = rig;
