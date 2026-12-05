@@ -71,4 +71,22 @@ describe("database", () => {
       select count(*)::int as count from turns where call_id = ${call?.id ?? ""}`;
     expect(count).toBe(1);
   });
+
+  it("only allows interrupted = true when end_reason is barge_in", async () => {
+    const [call] = await sql<{ id: string }[]>`
+      insert into calls (tenant_id, channel) values (${DEMO_TENANT_ID}, 'browser') returning id`;
+    const insert = (idx: number, endReason: string, interrupted: boolean) =>
+      sql`insert into turns (call_id, tenant_id, idx, role, text, end_reason, interrupted)
+          values (${call?.id ?? ""}, ${DEMO_TENANT_ID}, ${idx}, 'agent', 'x', ${endReason}, ${interrupted})`;
+
+    await insert(0, "barge_in", true);
+    await insert(1, "superseded", false);
+    await insert(2, "call_ended", false);
+    await expect(insert(3, "superseded", true)).rejects.toMatchObject({
+      constraint_name: "turns_interrupted_matches_end_reason",
+    });
+    await expect(insert(4, "barge_in", false)).rejects.toMatchObject({
+      constraint_name: "turns_interrupted_matches_end_reason",
+    });
+  });
 });
