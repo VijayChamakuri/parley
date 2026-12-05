@@ -5,6 +5,8 @@ import {
   AUDIO_ENCODING,
   AUDIO_SAMPLE_RATE,
   decodeAudioFrame,
+  type EndReason,
+  type EotTrigger,
   encodeAudioFrame,
   parseWsMessage,
   pcmBytesToInt16,
@@ -21,8 +23,23 @@ interface Line {
   turnIdx: number;
   role: "caller" | "agent";
   text: string;
-  interrupted: boolean;
+  /** Set on agent lines once the turn ends, unless it completed normally. */
+  endReason: EndReason | null;
 }
+
+const END_REASON_LABEL: Record<EndReason, string> = {
+  completed: "completed",
+  barge_in: "interrupted",
+  superseded: "replaced by a newer answer",
+  provider_error: "provider error",
+  call_ended: "call ended",
+};
+
+const EOT_LABEL: Record<EotTrigger, string> = {
+  speech_final: "speech_final",
+  silence_timer: "silence timer",
+  utterance_end: "utterance end",
+};
 
 export function TalkClient({ gatewayUrl }: { gatewayUrl: string }) {
   const [status, setStatus] = useState<Status>("idle");
@@ -71,7 +88,7 @@ export function TalkClient({ gatewayUrl }: { gatewayUrl: string }) {
         setPartial("");
         setLines((ls) => [
           ...ls,
-          { turnIdx: msg.turnIdx, role: "caller", text: msg.text, interrupted: false },
+          { turnIdx: msg.turnIdx, role: "caller", text: msg.text, endReason: null },
         ]);
         return;
       case "agent.text":
@@ -81,10 +98,7 @@ export function TalkClient({ gatewayUrl }: { gatewayUrl: string }) {
           if (last?.role === "agent" && last.turnIdx === msg.turnIdx) {
             return [...ls.slice(0, -1), { ...last, text: last.text + msg.delta }];
           }
-          return [
-            ...ls,
-            { turnIdx: msg.turnIdx, role: "agent", text: msg.delta, interrupted: false },
-          ];
+          return [...ls, { turnIdx: msg.turnIdx, role: "agent", text: msg.delta, endReason: null }];
         });
         return;
       case "playback.stop":
@@ -92,13 +106,13 @@ export function TalkClient({ gatewayUrl }: { gatewayUrl: string }) {
         return;
       case "turn.timings":
         setTurns((ts) => [...ts, msg]);
-        if (msg.interrupted) {
-          setLines((ls) =>
-            ls.map((l) =>
-              l.role === "agent" && l.turnIdx === msg.turnIdx ? { ...l, interrupted: true } : l,
-            ),
-          );
-        }
+        setLines((ls) =>
+          ls.map((l) =>
+            l.role === "agent" && l.turnIdx === msg.turnIdx
+              ? { ...l, endReason: msg.endReason }
+              : l,
+          ),
+        );
         return;
       case "error":
         setError(`${msg.code}: ${msg.message}`);
@@ -226,9 +240,9 @@ export function TalkClient({ gatewayUrl }: { gatewayUrl: string }) {
               }`}
             >
               {l.text}
-              {l.interrupted && (
+              {l.endReason && l.endReason !== "completed" && (
                 <span className="ml-1 text-xs text-amber-600 dark:text-amber-400">
-                  (interrupted)
+                  ({END_REASON_LABEL[l.endReason]})
                 </span>
               )}
             </p>
@@ -292,16 +306,27 @@ function LatencyOverlay({ turns }: { turns: TurnTimingsMessage[] }) {
         {turns.map((t) => (
           <li key={t.turnIdx} className="flex flex-col gap-1">
             <div className="flex items-baseline justify-between text-sm">
-              <span className="text-zinc-500">Turn {t.turnIdx}</span>
+              <span className="text-zinc-500">
+                Turn {t.turnIdx}
+                <span
+                  className={`ml-2 rounded px-1.5 py-0.5 text-xs ${
+                    t.endReason === "completed"
+                      ? "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                      : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
+                  }`}
+                >
+                  {END_REASON_LABEL[t.endReason]}
+                </span>
+                {t.eotTrigger && (
+                  <span className="ml-2 text-xs">end of turn: {EOT_LABEL[t.eotTrigger]}</span>
+                )}
+              </span>
               <span className="font-mono tabular-nums">
                 {t.turnLatencyMs === null ? "no audio" : `${t.turnLatencyMs} ms`}
                 {t.bargeInLatencyMs !== null && (
                   <span className="ml-3 text-amber-600 dark:text-amber-400">
                     barge-in {t.bargeInLatencyMs} ms
                   </span>
-                )}
-                {t.interrupted && t.bargeInLatencyMs === null && (
-                  <span className="ml-3 text-amber-600 dark:text-amber-400">interrupted</span>
                 )}
               </span>
             </div>
