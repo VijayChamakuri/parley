@@ -270,3 +270,19 @@ The other two calls had the same gap: "ten" at 7.83 s with the final starting at
 - **Sunday:** "this coming Sunday" said on a pinned Sunday gets a Tuesday time, on both the templated and the model path.
 
 **real-06:** in 15-pause-time, the "asr recovered words" count and the caller turn text. In the rest of the run, any "asr words lost before final" warnings.
+
+## Outcome: real-06
+
+real-06 ran all 20 scenarios in real mode at `22df5f4` (Deepgram ASR, anthropic (claude-haiku-5-5), deepgram-aura (aura-2-thalia-en)) with the calendar date pinned to 2026-12-09. It passed 20/20. The date was pinned for the bench only: the bench gateway ran with `PARLEY_BENCH=true`, and live calls use the real date. [Results JSON](../../results/m4-bench-real-06.json), simulator JSON `results/m4-sim-real-06.json`, and the table in [BENCHMARKS.md](../../BENCHMARKS.md).
+
+**Check before it:** three 3-call runs, check-4 to check-6, of 05-first-beard, 09-outside-hours and 15-pause-time, on the same commit and date, passed 9/9. Their JSON stays local and is not committed.
+
+**Interim recovery:** it fired in the 15-pause-time calls, by the gateway's "asr recovered words" log lines. The reports do not record transcript text or recovery counts. In all four of those calls (check-4 to check-6 and real-06), the stored booking is the expected haircut on Friday at 10:00.
+
+**Latency** (nearest rank, from `results/m4-bench-real-06.json`):
+- **Turn latency:** p50 2256 ms and p95 2969 ms (n = 42).
+- **By path:** templated p50 2397 ms and p95 2969 ms (n = 31); model answer after a tool p50 1680 ms and p95 3020 ms (n = 4); no tool p50 1842 ms and p95 2717 ms (n = 7).
+- **Time to answer:** p50 4784 ms and p95 7326 ms (n = 41); templated p50 4800 ms and p95 8308 ms (n = 30); model answer after a tool p50 5480 ms and p95 5733 ms (n = 4).
+- **Barge-in latency:** p50 1082 ms and p95 1151 ms (n = 4).
+- **Waterfall:** ASR finalization p50 591 ms and p95 692 ms (n = 44); LLM first token p50 891 ms and p95 1934 ms (n = 42); TTS first byte p50 373 ms and p95 1207 ms (n = 42).
+- **Prompt cache:** 57 of 58 requests read from cache.
