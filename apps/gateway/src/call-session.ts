@@ -81,9 +81,11 @@ export interface CallSessionOptions {
   phone?: {
     providerCallId: string;
     callerPhone: string | null;
-    finalizeRecording(callId: string): Promise<void>;
+    finalizeRecording(callId: string, tenantId: string): Promise<void>;
+    simulation?: { mode: "fake" | "real"; scenario?: string; fixture?: "slot_taken" };
     close(status: CallStatus): void;
   };
+  prepareTenant?: () => Promise<void>;
   now?: () => number;
 }
 
@@ -212,12 +214,15 @@ export class CallSession {
       },
     };
     this.callCreation = phone
-      ? store
-          .claimPhoneCall({
-            ...call,
-            providerCallId: phone.providerCallId,
-            callerPhone: phone.callerPhone,
-          })
+      ? Promise.resolve(this.o.prepareTenant?.())
+          .then(() =>
+            store.claimPhoneCall({
+              ...call,
+              providerCallId: phone.providerCallId,
+              callerPhone: phone.callerPhone,
+              channel: phone.simulation ? "sim" : "phone",
+            }),
+          )
           .then(({ id, claimed }) => {
             if (claimed) this.callId = id;
             return claimed;
@@ -326,7 +331,7 @@ export class CallSession {
     await this.idle();
     if (!this.callId) return;
     try {
-      await this.o.phone?.finalizeRecording(this.callId);
+      await this.o.phone?.finalizeRecording(this.callId, this.o.tenantId);
     } catch {
       status = "failed";
       this.o.log.warn({ callId: this.callId }, "failed to save recording");

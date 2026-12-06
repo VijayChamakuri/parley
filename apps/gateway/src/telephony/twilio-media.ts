@@ -11,8 +11,14 @@ import { verifyStreamToken } from "./stream-token";
 interface MediaOptions {
   secret: string;
   maxCallMs: number;
+  providerMode: "fake" | "real";
+  simulationAllowed: boolean;
   makeSession: CallSessionFactory;
-  saveRecording: (callId: string, recording: ReturnType<WavRecorder["finish"]>) => Promise<void>;
+  saveRecording: (
+    callId: string,
+    tenantId: string,
+    recording: ReturnType<WavRecorder["finish"]>,
+  ) => Promise<void>;
 }
 
 const GOODBYE_WINDOW_MS = 3000;
@@ -91,8 +97,15 @@ export function handleTwilioMedia(
         }
         return;
       }
+      const mode =
+        customParameters.simMode ??
+        (options.providerMode === "fake" && customParameters.scenario ? "fake" : undefined);
+      if (mode && (!options.simulationAllowed || mode !== options.providerMode)) {
+        return finish("failed", 1008);
+      }
+      const maxCallMs = mode ? Math.min(options.maxCallMs, 90_000) : options.maxCallMs;
       clearTimeout(handshake);
-      const recorder = new WavRecorder(at, options.maxCallMs);
+      const recorder = new WavRecorder(at, maxCallMs);
       stream = { sid: streamSid, callSid, accountSid, recorder };
       const isOpen = () => stoppedAt === null && socket.readyState === socket.OPEN;
       const send = (event: TwilioOutgoing) => {
@@ -116,16 +129,28 @@ export function handleTwilioMedia(
         },
         sendPlaybackMark: (name) => send({ event: "mark", streamSid, mark: { name } }),
       };
-      call = options.makeSession(transport, log, {
-        providerCallId: callSid,
-        callerPhone,
-        finalizeRecording: (callId) =>
-          options.saveRecording(callId, recorder.finish(stoppedAt ?? Date.now())),
-        close: finish,
-      });
-      const goodbyeWindow = Math.min(GOODBYE_WINDOW_MS, options.maxCallMs / 2);
-      goodbyeTimer = setTimeout(() => call?.sayGoodbye(), options.maxCallMs - goodbyeWindow);
-      limitTimer = setTimeout(() => finish("completed"), options.maxCallMs);
+      try {
+        call = options.makeSession(transport, log, {
+          providerCallId: callSid,
+          callerPhone,
+          simulation: mode
+            ? {
+                mode,
+                scenario: mode === "fake" ? customParameters.scenario : undefined,
+                fixture: customParameters.fixture,
+              }
+            : undefined,
+          finalizeRecording: (callId, tenantId) =>
+            options.saveRecording(callId, tenantId, recorder.finish(stoppedAt ?? Date.now())),
+          close: finish,
+        });
+      } catch {
+        log.warn("could not construct phone session");
+        return finish("failed", 1011);
+      }
+      const goodbyeWindow = Math.min(GOODBYE_WINDOW_MS, maxCallMs / 2);
+      goodbyeTimer = setTimeout(() => call?.sayGoodbye(), maxCallMs - goodbyeWindow);
+      limitTimer = setTimeout(() => finish("completed"), maxCallMs);
       void call
         .start()
         .then((claimed) => {

@@ -1,0 +1,31 @@
+{
+  "id": "18-pink-noise",
+  "title": "Book a beard trim with pink noise",
+  "category": "noise",
+  "voice": "Lauren",
+  "noise": {
+    "type": "pink",
+    "snr_db": 10
+  },
+  "caller_turns": [
+    {
+      "text": "I'd like a beard trim this coming Saturday at eleven in the morning."
+    },
+    {
+      "text": "My name is Sam Reed, and my number is 317-555-0118."
+    }
+  ],
+  "expect": {
+    "outcome": "booked",
+    "max_agent_turns": 4,
+    "must_not": [
+      "second_booking",
+      "sent_sms"
+    ],
+    "booking": {
+      "service": "beard trim",
+      "weekday": "saturday",
+      "start": "11:00"
+    }
+  }
+}

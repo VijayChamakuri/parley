@@ -1,0 +1,32 @@
+{
+  "id": "15-pause-time",
+  "title": "Pause before specifying the time",
+  "category": "long_pause",
+  "voice": "Lauren",
+  "noise": {
+    "type": "none",
+    "snr_db": 0
+  },
+  "caller_turns": [
+    {
+      "text": "I'd like a haircut this coming Friday at ten in the morning.",
+      "pause_mid_ms": 450
+    },
+    {
+      "text": "My name is Sam Reed, and my number is 317-555-0115."
+    }
+  ],
+  "expect": {
+    "outcome": "booked",
+    "max_agent_turns": 4,
+    "must_not": [
+      "second_booking",
+      "sent_sms"
+    ],
+    "booking": {
+      "service": "haircut",
+      "weekday": "friday",
+      "start": "10:00"
+    }
+  }
+}

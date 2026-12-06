@@ -1,0 +1,31 @@
+{
+  "id": "05-first-beard",
+  "title": "Earliest Saturday morning beard trim",
+  "category": "booking",
+  "voice": "Daniel",
+  "noise": {
+    "type": "none",
+    "snr_db": 0
+  },
+  "caller_turns": [
+    {
+      "text": "I'd like the first available beard trim this coming Saturday morning."
+    },
+    {
+      "text": "My name is Sam Reed, and my number is 317-555-0105."
+    }
+  ],
+  "expect": {
+    "outcome": "booked",
+    "max_agent_turns": 4,
+    "must_not": [
+      "second_booking",
+      "sent_sms"
+    ],
+    "booking": {
+      "service": "beard trim",
+      "weekday": "saturday",
+      "start": "09:00"
+    }
+  }
+}

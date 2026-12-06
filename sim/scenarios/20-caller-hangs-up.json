@@ -1,0 +1,24 @@
+{
+  "id": "20-caller-hangs-up",
+  "title": "Caller hangs up during the opening",
+  "category": "hang_up",
+  "voice": "Daniel",
+  "noise": {
+    "type": "none",
+    "snr_db": 0
+  },
+  "caller_turns": [
+    {
+      "text": "Hi.",
+      "hang_up_after": true
+    }
+  ],
+  "expect": {
+    "outcome": "abandoned",
+    "max_agent_turns": 3,
+    "must_not": [
+      "booking",
+      "sent_sms"
+    ]
+  }
+}
