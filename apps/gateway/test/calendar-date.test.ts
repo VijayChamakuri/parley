@@ -1,8 +1,17 @@
 import { DEMO_TENANT_ID } from "@parley/db";
-import { DEMO_BUSINESS_CONFIG, DEMO_TIME_ZONE, localDate, localTime } from "@parley/shared";
+import {
+  calendarDateSchema,
+  DEFAULT_BENCH_CALENDAR_DATE,
+  DEMO_BUSINESS_CONFIG,
+  DEMO_TIME_ZONE,
+  localDate,
+  localTime,
+} from "@parley/shared";
 import { afterEach, describe, expect, it } from "vitest";
-import { pinnedNow } from "../src/bench/calendar";
+import { pinnedNow, runCalendarDate } from "../src/bench/calendar";
+import { benchStreamSecret } from "../src/bench/stream-secret";
 import { CallSession } from "../src/call-session";
+import { loadConfig } from "../src/config";
 import { createLogger } from "../src/logger";
 import { FakeAsr, FakeLlm, type FakeLlmOptions, FakeTts } from "../src/providers/fake";
 import { FakeSms } from "../src/providers/sms/fake";
@@ -117,5 +126,37 @@ describe("pinned calendar date (PARLEY_CALENDAR_DATE)", () => {
       expect(t).toBeGreaterThanOrEqual(before - 5000);
       expect(t).toBeLessThanOrEqual(after);
     }
+  });
+});
+
+describe("empty env values count as unset (PARLEY_CALENDAR_DATE=, TWILIO_STREAM_TOKEN_SECRET=)", () => {
+  it("rejects malformed dates without throwing", () => {
+    for (const value of ["", "2026-13-45", "9999-99-99", "tomorrow"]) {
+      expect(calendarDateSchema.safeParse(value).success).toBe(false);
+    }
+  });
+
+  it("pnpm bench pins the default date when PARLEY_CALENDAR_DATE is empty", () => {
+    expect(runCalendarDate(undefined, { PARLEY_CALENDAR_DATE: "" })).toBe(
+      DEFAULT_BENCH_CALENDAR_DATE,
+    );
+    expect(runCalendarDate("", {})).toBe(DEFAULT_BENCH_CALENDAR_DATE);
+    expect(runCalendarDate(undefined, { PARLEY_CALENDAR_DATE: "2030-06-12" })).toBe("2030-06-12");
+  });
+
+  it("pnpm bench makes a random stream secret when TWILIO_STREAM_TOKEN_SECRET is empty", () => {
+    const secret = benchStreamSecret({ TWILIO_STREAM_TOKEN_SECRET: "" });
+    expect(secret).toMatch(/^[0-9a-f]{64}$/);
+    expect(benchStreamSecret({ TWILIO_STREAM_TOKEN_SECRET: "x".repeat(40) })).toBe("x".repeat(40));
+  });
+
+  it("the gateway config treats both as unset", () => {
+    const config = loadConfig({
+      DATABASE_URL: "postgres://fixture@localhost:5433/parley",
+      PARLEY_CALENDAR_DATE: "",
+      TWILIO_STREAM_TOKEN_SECRET: "",
+    });
+    expect(config.PARLEY_CALENDAR_DATE).toBeUndefined();
+    expect(config.TWILIO_STREAM_TOKEN_SECRET).toBeUndefined();
   });
 });
