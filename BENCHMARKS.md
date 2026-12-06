@@ -40,3 +40,31 @@ TTS: not recorded in this report. Cartesia was the only real TTS provider before
 | LLM first token | 869 ms | — | — | 41 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-03 `<br>` pnpm bench:report --run real-03 ` |
 | TTS first byte | 1085 ms | — | — | 41 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-03 `<br>` pnpm bench:report --run real-03 ` |
 | Transport | 0 ms | — | — | 60 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-03 `<br>` pnpm bench:report --run real-03 ` |
+
+## Real run real-04
+
+Source commit `c0607ad5003b77226932865fabb13c94709c7d07`. [Results JSON](results/m4-bench-real-04.json) and [latency waterfall](docs/bench/waterfall-real-04.svg).
+
+TTS: deepgram-aura (aura-2-thalia-en).
+
+| Metric | p50 | p95 | Result | n | Commands |
+| --- | ---: | ---: | --- | ---: | --- |
+| Turn latency | 2015 ms | 3195 ms | — | 42 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-04 `<br>` pnpm bench:report --run real-04 ` |
+| Barge-in latency | 984 ms | 2401 ms | — | 4 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-04 `<br>` pnpm bench:report --run real-04 ` |
+| Task success | — | — | 18/20 | 20 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-04 `<br>` pnpm bench:report --run real-04 ` |
+| ASR finalization | 587 ms | — | — | 42 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-04 `<br>` pnpm bench:report --run real-04 ` |
+| LLM first token | 862 ms | — | — | 42 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-04 `<br>` pnpm bench:report --run real-04 ` |
+| TTS first byte | 202 ms | — | — | 42 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-04 `<br>` pnpm bench:report --run real-04 ` |
+| Transport | 0 ms | — | — | 61 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-04 `<br>` pnpm bench:report --run real-04 ` |
+| Turn latency with tools | 2117 ms | 3277 ms | — | 36 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-04 `<br>` pnpm bench:report --run real-04 ` |
+| Turn latency without tools | 1435 ms | 1815 ms | — | 6 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-04 `<br>` pnpm bench:report --run real-04 ` |
+| Speech end to turn decision | 616 ms | 1091 ms | — | 42 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-04 `<br>` pnpm bench:report --run real-04 ` |
+| Turn decision to LLM request | 5 ms | 12 ms | — | 42 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-04 `<br>` pnpm bench:report --run real-04 ` |
+| LLM request to first text | 1659 ms | 2670 ms | — | 42 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-04 `<br>` pnpm bench:report --run real-04 ` |
+| First text to first TTS release | 60 ms | 185 ms | — | 20 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-04 `<br>` pnpm bench:report --run real-04 ` |
+| TTS release to first audio | 145 ms | 520 ms | — | 61 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-04 `<br>` pnpm bench:report --run real-04 ` |
+| Tool model rounds | 1275 ms | 2532 ms | — | 36 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-04 `<br>` pnpm bench:report --run real-04 ` |
+| Tool execution | 14 ms | 62 ms | — | 36 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-04 `<br>` pnpm bench:report --run real-04 ` |
+| Total tool time | 1288 ms | 2553 ms | — | 36 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-04 `<br>` pnpm bench:report --run real-04 ` |
+
+Tool model time includes rounds that invoke tools. Tool execution is measured separately. These may overlap the response stages. Filler turns omit first text to TTS release because filler can precede model text.
