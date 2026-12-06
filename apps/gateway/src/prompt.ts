@@ -35,7 +35,17 @@ export const TOOL_FILLER_LINE = "One moment, let me check that.";
  * The stable system prompt for a tenant with hours and services. It changes
  * only when the business config does, so it is cached across turns.
  */
-export function buildSystemPrompt(tenant: TenantProfile & { config: BusinessConfig }): string {
+/** Phone calls only (M6): warm transfer and voicemail. */
+const PHONE_RULES = `
+
+Talking to a person or leaving a message:
+- If the caller asks for a person, a manager or someone from the shop, call transfer_to_human with one short line about what they need. Do not say anything else first; the call says the hand-off line.
+- If the caller asks to leave a message or voicemail, call leave_voicemail.`;
+
+export function buildSystemPrompt(
+  tenant: TenantProfile & { config: BusinessConfig },
+  options: { phone?: boolean } = {},
+): string {
   const { config } = tenant;
   const services = config.services
     .map((s) => `- ${s.name} (${s.durationMinutes} minutes)`)
@@ -75,7 +85,7 @@ Booking an appointment:
 9. If booking succeeds, call send_sms_confirmation with the booking id, then read the booking back: service, day, time and name, and say a confirmation text is on its way.
 10. If a tool says the slot is taken, outside hours or the phone number is invalid, explain briefly and offer an alternative or ask again.
 
-You cannot cancel or move appointments yet; say someone from the shop will help with that. You do not know prices or the address; offer to have someone call back.`;
+You cannot cancel or move appointments yet; say someone from the shop will help with that. You do not know prices or the address; offer to have someone call back.${options.phone ? PHONE_RULES : ""}`;
 }
 
 /** Per-turn context with the business's current local date and time. Not cached. */

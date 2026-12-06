@@ -1,7 +1,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { createSql, DEMO_TENANT_ID, requireDatabaseUrl } from "@parley/db";
 import { createAppTestDatabase } from "@parley/db/testing";
-import { TWILIO_MEDIA_PATH, TWILIO_VOICE_PATH } from "@parley/shared";
+import { TWILIO_MEDIA_PATH, TWILIO_VOICE_PATH, UNKNOWN_NUMBER_LINE } from "@parley/shared";
 import { afterEach, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app";
 import { linkPhoneNumber } from "../src/cli/phone-link";
@@ -23,9 +23,9 @@ afterEach(async () => {
   app = undefined;
 });
 
-async function setup(enabled: boolean) {
+async function setup(enabled: boolean, extra: Record<string, string> = {}) {
   const env = enabled
-    ? { PUBLIC_BASE_URL, TWILIO_AUTH_TOKEN: auth, TWILIO_STREAM_TOKEN_SECRET: secret }
+    ? { PUBLIC_BASE_URL, TWILIO_AUTH_TOKEN: auth, TWILIO_STREAM_TOKEN_SECRET: secret, ...extra }
     : {};
   app = await buildApp({
     config: loadConfig({ DATABASE_URL_APP: requireDatabaseUrl(), ...env }),
@@ -72,7 +72,8 @@ it("issues a 60-second token bound to the call SID and caller number", () => {
 });
 
 it("returns signed TwiML and rejects spoofed requests without creating a call", async () => {
-  const app = await setup(true);
+  // A bench gateway keeps the demo fallback for a number no tenant owns (M6).
+  const app = await setup(true, { PARLEY_BENCH: "true" });
   const req = {
     method: "POST" as const,
     url: TWILIO_VOICE_PATH,
@@ -93,7 +94,7 @@ it("returns signed TwiML and rejects spoofed requests without creating a call", 
   expect(res.body).toContain(`<Parameter name="callSid" value="${callSid}"/>`);
   expect(res.body).toContain(`<Parameter name="callerPhone" value="${from}"/>`);
   const token = /name="token" value="([^"]+)"/.exec(res.body)?.[1] ?? "";
-  // No dialled number in the form: the demo tenant, signed into the token.
+  // No dialled number in the form, on a bench gateway: the demo tenant, signed into the token.
   expect(res.body).toContain(`<Parameter name="tenantId" value="${DEMO_TENANT_ID}"/>`);
   expect(verifyStreamToken(token, callSid, from, secret, Date.now(), DEMO_TENANT_ID)).toBe(true);
   expect(verifyStreamToken(token, callSid, from, secret)).toBe(false);
@@ -140,12 +141,19 @@ it("routes a call to the tenant that owns the dialled number, as the app role", 
       expect(res?.statusCode).toBe(200);
       const body = res?.body ?? "";
       const tenant = /name="tenantId" value="([^"]+)"/.exec(body)?.[1];
+      if (tenant === undefined) return { tenant, body };
       const token = /name="token" value="([^"]+)"/.exec(body)?.[1] ?? "";
       expect(verifyStreamToken(token, callSid, from, secret, Date.now(), tenant)).toBe(true);
-      return tenant;
+      return { tenant, body };
     };
-    expect(await call("(317) 555-0199")).toBe(shop?.id);
-    expect(await call("+13175550142")).toBe(DEMO_TENANT_ID);
+    expect((await call("(317) 555-0199")).tenant).toBe(shop?.id);
+    // M6: a number no tenant owns is rejected with a spoken line and a hang-up.
+    const unknown = await call("+13175550142");
+    expect(unknown.tenant).toBeUndefined();
+    expect(unknown.body).toContain(`<Say>${UNKNOWN_NUMBER_LINE}</Say><Hangup/>`);
+    expect(unknown.body).not.toContain("<Stream");
+    const calls = await db.owner`select 1 from calls`;
+    expect(calls).toHaveLength(0);
   } finally {
     await app?.close();
     app = undefined;

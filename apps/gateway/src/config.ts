@@ -74,6 +74,28 @@ const configSchema = z
      * at the current local time. Latency timestamps stay real.
      */
     PARLEY_CALENDAR_DATE: calendarDateSchema.optional(),
+    // ---- M6 pilot hardening (ADR 0011) ----
+    /** Concurrent calls this gateway takes; phone calls past it go to voicemail. */
+    MAX_CONCURRENT_CALLS: z.coerce.number().int().min(1).max(10_000).default(20),
+    /** On SIGTERM/SIGINT, how long active calls may run before the goodbye line. */
+    DRAIN_TIMEOUT_MS: z.coerce.number().int().min(0).max(600_000).default(30_000),
+    /** Longest voicemail the caller can leave. */
+    VOICEMAIL_MAX_SECONDS: z.coerce.number().int().min(5).max(600).default(120),
+    /** A model round with no first event within this long counts as failed. */
+    LLM_TIMEOUT_MS: z.coerce.number().int().min(500).max(120_000).default(10_000),
+    /** Run the retention purge once a day in-process (advisory-locked). */
+    RETENTION_SCHEDULE: z.stringbool().default(false),
+    /** fake (default) records transfers only; twilio redirects the live call (paid account). */
+    PARLEY_TELEPHONY: z.enum(["fake", "twilio"]).default("fake"),
+    /**
+     * Shared with the web app: signs the short-lived token that ties a /talk
+     * browser session to the signed-in user's tenant. At least 32 characters.
+     */
+    TALK_TOKEN_SECRET: z.string().min(32).optional(),
+    /** Export OpenTelemetry spans and metrics over OTLP/HTTP. */
+    OTEL_ENABLED: z.stringbool().default(false),
+    OTEL_EXPORTER_OTLP_ENDPOINT: z.url().default("http://127.0.0.1:14318"),
+    OTEL_SERVICE_NAME: z.string().min(1).default("parley-gateway"),
     /** fake (default) records texts in sms_messages only; twilio sends real, paid texts. */
     PARLEY_SMS: z.enum(["fake", "twilio"]).default("fake"),
     PUBLIC_BASE_URL: z.string().optional(),
@@ -136,6 +158,17 @@ const configSchema = z
     }
     if (cfg.PARLEY_SMS === "twilio") {
       requireAll(TWILIO_VARS, "is required when PARLEY_SMS=twilio");
+    }
+    if (cfg.PARLEY_TELEPHONY === "twilio") {
+      requireAll(
+        [
+          "TWILIO_ACCOUNT_SID",
+          "TWILIO_AUTH_TOKEN",
+          "PUBLIC_BASE_URL",
+          "TWILIO_STREAM_TOKEN_SECRET",
+        ],
+        "is required when PARLEY_TELEPHONY=twilio",
+      );
     }
     if (cfg.PARLEY_CALENDAR_DATE && !cfg.PARLEY_BENCH) {
       ctx.addIssue({

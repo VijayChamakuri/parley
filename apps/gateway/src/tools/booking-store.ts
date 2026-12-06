@@ -21,6 +21,8 @@ export interface TenantProfile {
   config: BusinessConfig | null;
   /** Played before the greeting on phone calls (tenants.disclosure_text). */
   disclosureText: string;
+  /** Where transfer_to_human sends the caller (M6); null means voicemail instead. */
+  transferPhone?: string | null;
 }
 
 export interface Booking {
@@ -97,6 +99,7 @@ export class PgBookingStore implements BookingStore {
       timeZone: row.timezone,
       config: config.success ? config.data : null,
       disclosureText: row.disclosureText,
+      transferPhone: row.transferPhone,
     };
   }
 

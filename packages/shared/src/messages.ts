@@ -76,6 +76,9 @@ export const ERROR_CODES = [
   "invalid_audio",
   "provider_error",
   "internal_error",
+  // M6: the gateway is draining or full, or the session token is missing or invalid.
+  "unavailable",
+  "unauthorized",
 ] as const;
 
 export const errorMessageSchema = z.object({
@@ -89,6 +92,8 @@ export const errorMessageSchema = z.object({
 export const sessionStartMessageSchema = z.object({
   type: z.literal("session.start"),
   audio: audioFormatSchema,
+  /** Signed by the web app for the signed-in user's tenant (M6); see talk-token.ts. */
+  token: z.string().min(1).max(200).optional(),
 });
 
 export const sessionEndMessageSchema = z.object({

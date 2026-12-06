@@ -13,15 +13,23 @@ import {
   type EndReason,
   type EotTrigger,
   type ErrorCode,
+  FAILURE_LINE,
+  FAILURE_VOICEMAIL_LINE,
+  isControlTool,
   MULAW_FRAME_BYTES,
   MULAW_SILENCE,
+  NO_TRANSFER_LINE,
   PHONE_GREETING,
   PHONE_RECORDING_NOTICE,
   PHONE_TIMEOUT_GOODBYE,
+  redactPii,
   type ServerMessage,
+  TRANSFER_LINE,
   type TurnLatencyDetails,
   type TurnTimings,
   turnLatencyMs,
+  VOICEMAIL_PROMPT,
+  VOICEMAIL_UNAVAILABLE_PROMPT,
   waterfallStages,
 } from "@parley/shared";
 import type { FastifyBaseLogger } from "fastify";
@@ -35,6 +43,7 @@ import {
 } from "./prompt";
 import type { SmsProvider } from "./providers/sms/types";
 import type {
+  AsrEvents,
   AsrStream,
   LlmContentBlock,
   LlmMessage,
@@ -44,6 +53,8 @@ import type {
 } from "./providers/types";
 import { SENTENCE_IDLE_MS, SentenceSplitter } from "./sentences";
 import { StateMachine } from "./state-machine";
+import { type CallTelemetry, NOOP_CALL_TELEMETRY } from "./telemetry/types";
+import type { TelephonyControl } from "./telephony/control";
 import type { BookingStore } from "./tools/booking-store";
 import { offeredStarts } from "./tools/offers";
 import {
@@ -56,7 +67,13 @@ import {
   templatedAnswer,
 } from "./tools/templated-answers";
 import { runTool, type ToolContext, toolDefinitions } from "./tools/toolbox";
-import type { CallStatus, TurnStore } from "./turn-store";
+import type {
+  CallEnding,
+  CallStatus,
+  FailureStage,
+  TurnStore,
+  VoicemailReason,
+} from "./turn-store";
 
 // One live call. Owns the state machine, the provider streams and the outbound
 // audio queue. Transport-agnostic: tests drive it with a fake transport.
@@ -117,7 +134,28 @@ export interface CallSessionOptions {
   };
   prepareTenant?: () => Promise<void>;
   now?: () => number;
+  // ---- M6 (ADR 0011) ----
+  /** Start straight in voicemail after the disclosure (over capacity, draining). */
+  voicemailOnly?: VoicemailReason;
+  /** Longest voicemail (VOICEMAIL_MAX_SECONDS). Default 120 s. */
+  voicemailMaxMs?: number;
+  /** A model round with no event for this long fails (LLM_TIMEOUT_MS). Default 10 s. */
+  llmTimeoutMs?: number;
+  /** Live-call control for warm transfer (phone calls). */
+  telephony?: TelephonyControl;
+  /** Backoff before reconnecting a dropped ASR or TTS stream. Default 250 ms. */
+  reconnectBackoffMs?: number;
+  telemetry?: CallTelemetry;
+  /** Called once when the call has fully ended (capacity and drain tracking). */
+  onEnded?: () => void;
 }
+
+/** ASR reconnects per call before the call falls back to voicemail. */
+export const MAX_ASR_RECONNECTS = 3;
+/** A new drop this soon after a reconnect means the reconnect failed. */
+export const ASR_HEALTHY_MS = 5000;
+/** Caller audio kept for replay into a reconnected ASR stream. */
+const ASR_REPLAY_MS = 10_000;
 
 /** Tool rounds per agent turn; the round after the last must answer in words. */
 export const MAX_TOOL_ROUNDS = 4;
@@ -159,7 +197,19 @@ interface AgentTurn {
   /** Everything the caller said since the last agent reply; what this turn answers. */
   callerText: string;
   eotTrigger: EotTrigger | null;
-  fixed: "notice" | "greeting" | "goodbye" | null;
+  /**
+   * A fixed line instead of a model reply. "line" is any other fixed text
+   * (voicemail prompts, transfer and failure lines; M6).
+   */
+  fixed: "notice" | "greeting" | "goodbye" | "line" | null;
+  /** Text of a "line" turn. */
+  lineText: string | null;
+  /** Runs once the turn has fully played (M6: voicemail, transfer). */
+  afterPlayback: (() => void) | null;
+  /** Everything pushed to TTS, in order, so a retried stream can start over (M6). */
+  pushedText: string[];
+  /** TTS already failed once for this turn and was retried. */
+  ttsRetried: boolean;
   playbackMark: string | null;
   remainder: Buffer;
   text: string;
@@ -276,9 +326,27 @@ export class CallSession {
   private toolWork: Promise<void> = Promise.resolve();
   /** Bookings this call made, by id, for a templated confirmation. */
   private readonly bookingsMade = new Map<string, BookingConfirmation>();
+  private started = false;
+  private readonly telemetry: CallTelemetry;
+  /** How the call ended when the session decided it (voicemail, transfer). */
+  private callEnding: CallEnding = {};
+  /** Set while the caller leaves a voicemail (M6). */
+  private voicemail: {
+    reason: VoicemailReason;
+    parts: string[];
+    timer: NodeJS.Timeout | null;
+  } | null = null;
+  // ASR reconnect (M6): audio since the last final, replayed into a new stream.
+  private asrReplay: { pcm: Uint8Array; ms: number }[] = [];
+  private asrReplayMs = 0;
+  private asrReconnects = 0;
+  private lastAsrReconnectAt = 0;
+  /** Offset of the current ASR stream's audio within the whole call's audio. */
+  private asrOffsetBaseMs = 0;
 
   constructor(private readonly o: CallSessionOptions) {
     this.now = o.now ?? Date.now;
+    this.telemetry = o.telemetry ?? NOOP_CALL_TELEMETRY;
     this.format = o.phone ? "mulaw8k" : "pcm16k";
     this.systemPrompt = o.systemPrompt ?? DEMO_SYSTEM_PROMPT;
     this.sm = new StateMachine("listening", (state) => this.send({ type: "state", state }));
@@ -360,45 +428,113 @@ export class CallSession {
             return pinned ? pinnedNow(pinned, tenant.timeZone, now) : now;
           },
         };
-        this.systemPrompt = this.o.systemPrompt ?? buildSystemPrompt(this.toolCtx.tenant);
+        this.systemPrompt =
+          this.o.systemPrompt ?? buildSystemPrompt(this.toolCtx.tenant, { phone: !!phone });
       }
     }
     if (this.ended) return false;
-    this.asr = providers.asr.start(
-      {
-        onSpeechStarted: (e) => this.onSpeechStarted(e.audioOffsetMs),
-        onPartial: (e) => this.onPartial(e),
-        onFinal: (e) => this.onFinal(e),
-        onEndOfTurn: (e) => this.onEndOfTurn(e.speechEndAudioOffsetMs, e.trigger),
-        onError: (error) => {
-          if (this.ended) return;
-          this.providerError("asr", error);
-          phone?.close("failed");
-        },
-      },
-      this.format,
-    );
+    this.startAsr();
+    this.started = true;
+    this.telemetry.callStarted(this.callId);
     this.send({
       type: "session.ready",
       callId: this.callId,
       audio: { encoding: AUDIO_ENCODING, sampleRate: AUDIO_SAMPLE_RATE, channels: AUDIO_CHANNELS },
     });
     this.send({ type: "state", state: this.sm.state });
-    this.o.log.info({ callId: this.callId, providers: providers.mode }, "call started");
+    this.o.log.info(
+      { callId: this.callId, providers: providers.mode, voicemailOnly: this.o.voicemailOnly },
+      "call started",
+    );
     if (phone) this.startAgentTurn("", null, null, null, "notice");
     return true;
   }
 
+  /**
+   * Open an ASR stream. Its audio offsets count from its first byte, so they
+   * are shifted by the base of the audio it starts with (0, or the replayed
+   * audio after a reconnect) to stay on the call's audio timeline.
+   */
+  private startAsr(): void {
+    const base = this.asrOffsetBaseMs;
+    const shift = (ms: number | undefined) => (ms === undefined ? undefined : ms + base);
+    let stream: AsrStream | null = null;
+    const events: AsrEvents = {
+      onSpeechStarted: (e) => this.onSpeechStarted(shift(e.audioOffsetMs)),
+      onPartial: (e) =>
+        this.onPartial({ text: e.text, audioStartOffsetMs: shift(e.audioStartOffsetMs) }),
+      onFinal: (e) =>
+        this.onFinal({ text: e.text, audioStartOffsetMs: shift(e.audioStartOffsetMs) }),
+      onEndOfTurn: (e) => this.onEndOfTurn(shift(e.speechEndAudioOffsetMs), e.trigger),
+      onError: (error) => this.onAsrError(stream, error),
+    };
+    stream = this.o.providers.asr.start(events, this.format);
+    this.asr = stream;
+  }
+
+  /**
+   * The ASR stream failed (M6): reconnect once with backoff and replay the
+   * caller audio since the last final, so words in flight are not lost. A
+   * drop soon after a reconnect, or too many drops, means the reconnect
+   * failed: say the fallback line and offer voicemail.
+   */
+  private onAsrError(stream: AsrStream | null, error: Error): void {
+    if (this.ended || stream === null || stream !== this.asr) return;
+    this.asr = null;
+    void stream.close().catch(() => {});
+    this.providerError("asr", error);
+    this.noteFailure("asr");
+    const now = this.now();
+    const recentReconnect =
+      this.lastAsrReconnectAt > 0 && now - this.lastAsrReconnectAt < ASR_HEALTHY_MS;
+    if (this.asrReconnects >= MAX_ASR_RECONNECTS || recentReconnect) {
+      this.o.log.warn({ callId: this.callId, stage: "asr" }, "asr reconnect failed");
+      this.fallback("asr");
+      return;
+    }
+    const backoff = (this.o.reconnectBackoffMs ?? 250) * 2 ** this.asrReconnects;
+    setTimeout(() => {
+      if (this.ended) return;
+      this.asrReconnects += 1;
+      this.lastAsrReconnectAt = this.now();
+      this.asrOffsetBaseMs = this.audioMs - this.asrReplayMs;
+      try {
+        this.startAsr();
+      } catch (e) {
+        this.onAsrError(this.asr, e as Error);
+        return;
+      }
+      this.o.log.info(
+        { callId: this.callId, stage: "asr", replayMs: this.asrReplayMs },
+        "asr reconnected",
+      );
+      for (const { pcm } of this.asrReplay) this.asr?.write(pcm);
+    }, backoff);
+  }
+
   /** Caller audio, already validated. */
   handleAudio(pcm: Uint8Array, receivedAt = this.now()): void {
-    if (!this.asr || this.ended || this.current?.fixed === "goodbye") return;
+    if (!this.started || this.ended || this.current?.fixed === "goodbye") return;
     // Consent: on a phone call nothing the caller says is transcribed before
     // the disclosure starts playing.
     if (this.o.phone && this.disclosureStartedAt === null) return;
-    this.audioMs += audioDurationMs(this.format, pcm.byteLength);
+    const ms = audioDurationMs(this.format, pcm.byteLength);
+    this.audioMs += ms;
     this.receipts.push({ endMs: this.audioMs, receivedAt });
     if (this.receipts.length > MAX_RECEIPTS) this.receipts.shift();
-    this.asr.write(pcm);
+    // Keep recent audio for a reconnected ASR stream (M6).
+    this.asrReplay.push({ pcm: Uint8Array.from(pcm), ms });
+    this.asrReplayMs += ms;
+    while (this.asrReplayMs > ASR_REPLAY_MS && this.asrReplay.length > 1) {
+      this.asrReplayMs -= this.asrReplay.shift()?.ms ?? 0;
+    }
+    this.asr?.write(pcm);
+  }
+
+  /** Words are final: audio before this point need not be replayed. */
+  private clearAsrReplay(): void {
+    this.asrReplay = [];
+    this.asrReplayMs = 0;
   }
 
   onClientPlaybackStarted(turnIdx: number): void {
@@ -420,6 +556,14 @@ export class CallSession {
           this.o.log.warn({ err: error.message, callId }, "failed to record disclosure"),
         );
       }
+      if (this.o.voicemailOnly) {
+        // Over capacity or draining (M6): the disclosure, then voicemail.
+        const reason = this.o.voicemailOnly;
+        turn.fixed = "line";
+        turn.afterPlayback = () => this.enterVoicemail(reason);
+        this.speakFixed(turn, VOICEMAIL_UNAVAILABLE_PROMPT);
+        return;
+      }
       turn.fixed = "greeting";
       this.speakFixed(turn, PHONE_GREETING);
     } else {
@@ -428,7 +572,8 @@ export class CallSession {
   }
 
   sayGoodbye(): void {
-    if (this.ended || !this.asr || this.current?.fixed === "goodbye") return;
+    if (this.ended || !this.started || this.current?.fixed === "goodbye") return;
+    if (this.voicemail?.timer) clearTimeout(this.voicemail.timer);
     if (this.current) {
       this.stopTurn(this.current, "call_ended", null, null, true);
       if (this.sm.state !== "listening") this.sm.to("listening");
@@ -445,21 +590,32 @@ export class CallSession {
 
   private async finishCall(status: CallStatus): Promise<void> {
     this.ended = true;
+    if (this.voicemail?.timer) clearTimeout(this.voicemail.timer);
     if (this.current) this.stopTurn(this.current, "call_ended");
     this.outbound.clear();
     if (this.sm.state !== "ended") this.sm.to("ended");
+    // Closing ASR flushes its last finals; a voicemail still collects them.
     await Promise.allSettled([this.asr?.close(), this.o.providers.tts.close()]);
     await this.callCreation?.catch(() => {});
-    await this.idle();
-    if (!this.callId) return;
     try {
-      await this.o.phone?.finalizeRecording(this.callId, this.o.tenantId);
-    } catch {
-      status = "failed";
-      this.o.log.warn({ callId: this.callId }, "failed to save recording");
+      if (this.voicemail && this.callId) this.saveVoicemailTurn();
+      await this.idle();
+      if (!this.callId) return;
+      try {
+        await this.o.phone?.finalizeRecording(this.callId, this.o.tenantId);
+      } catch {
+        status = "failed";
+        this.o.log.warn({ callId: this.callId }, "failed to save recording");
+      }
+      await this.o.store.endCall(this.callId, this.o.tenantId, status, this.callEnding);
+      this.o.log.info(
+        { callId: this.callId, status, outcome: this.callEnding.outcome },
+        "call ended",
+      );
+    } finally {
+      this.telemetry.callEnded(status);
+      this.o.onEnded?.();
     }
-    await this.o.store.endCall(this.callId, this.o.tenantId, status);
-    this.o.log.info({ callId: this.callId, status }, "call ended");
   }
 
   /** Wait for pending persistence writes and tool work. */
@@ -501,14 +657,21 @@ export class CallSession {
   }
 
   private onPartial({ text, audioStartOffsetMs }: TranscriptEvent): void {
-    if (this.ended) return;
+    if (this.ended || this.voicemail) return;
     this.send({ type: "transcript.partial", text });
     if (!text.trim() || !this.agentAudible()) return;
     this.tryBargeIn("partial", text, audioStartOffsetMs);
   }
 
   private onFinal({ text, audioStartOffsetMs }: TranscriptEvent): void {
+    // A voicemail keeps every final, including the ones flushed at hang-up.
+    if (this.voicemail) {
+      if (text.trim()) this.voicemail.parts.push(text.trim());
+      this.clearAsrReplay();
+      return;
+    }
     if (this.ended || !text.trim()) return;
+    this.clearAsrReplay();
     if (this.callerText.length === 0) this.callerStartOffsetMs = audioStartOffsetMs;
     this.callerText.push(text);
     this.callerAsrFinal = this.now();
@@ -516,7 +679,8 @@ export class CallSession {
   }
 
   private onEndOfTurn(speechEndAudioOffsetMs: number | undefined, trigger: EotTrigger): void {
-    if (this.ended) return;
+    if (this.ended || this.voicemail) return;
+    this.clearAsrReplay();
     const said = this.callerText.join(" ").trim();
     const eotAt = this.now();
     const asrFinal = this.callerAsrFinal ?? eotAt;
@@ -573,7 +737,8 @@ export class CallSession {
     audioStartOffsetMs: number | undefined,
   ): boolean {
     const turn = this.current;
-    if (!turn || turn.fixed === "notice" || turn.fixed === "goodbye") return false;
+    if (!turn || turn.fixed === "notice" || turn.fixed === "goodbye" || turn.fixed === "line")
+      return false;
     const q = this.qualify(text, audioStartOffsetMs);
     if (!q.ok) {
       if (q.reason === "before_playback") turn.earlyWordRejects += 1;
@@ -661,6 +826,7 @@ export class CallSession {
     asrFinal: number | null,
     fixed: AgentTurn["fixed"] = null,
     eotAt: number | null = null,
+    line: { text: string; then: (() => void) | null } | null = null,
   ): void {
     this.bargeInCandidate = null;
 
@@ -669,6 +835,10 @@ export class CallSession {
       callerText: answer,
       eotTrigger,
       fixed,
+      lineText: line?.text ?? null,
+      afterPlayback: line?.then ?? null,
+      pushedText: [],
+      ttsRetried: false,
       playbackMark: null,
       remainder: Buffer.alloc(0),
       text: "",
@@ -706,7 +876,13 @@ export class CallSession {
     this.sm.to("thinking");
 
     if (fixed) {
-      this.speakFixed(turn, fixed === "notice" ? this.disclosureText : PHONE_TIMEOUT_GOODBYE);
+      const text =
+        fixed === "notice"
+          ? this.disclosureText
+          : fixed === "line"
+            ? (turn.lineText ?? "")
+            : PHONE_TIMEOUT_GOODBYE;
+      this.speakFixed(turn, text);
     } else {
       turn.tts = this.openTts(turn);
       void this.runLlm(turn);
@@ -842,6 +1018,7 @@ export class CallSession {
     const splitter = new SentenceSplitter();
     const signal = turn.abort.signal;
     let sentenceIdle: NodeJS.Timeout | undefined;
+    let roundTimer: NodeJS.Timeout | undefined;
     const cancelIdle = () => clearTimeout(sentenceIdle);
     signal.addEventListener("abort", cancelIdle, { once: true });
     try {
@@ -853,7 +1030,8 @@ export class CallSession {
       const context = this.toolCtx
         ? {
             systemContext: buildSystemContext(this.toolCtx.tenant, this.toolCtx.now()),
-            tools: toolDefinitions(),
+            // Transfer and voicemail exist only on phone calls (M6).
+            tools: toolDefinitions({ control: !!this.o.phone }),
           }
         : undefined;
 
@@ -864,12 +1042,23 @@ export class CallSession {
         turn.roundOpen = true;
         turn.roundSpoke = false;
         let requestAt = this.now();
+        // M6: a round that goes quiet for llmTimeoutMs fails (and the caller
+        // hears the fallback line) instead of the call going silent.
+        const timeout = new AbortController();
+        const armTimeout = () => {
+          clearTimeout(roundTimer);
+          roundTimer = setTimeout(
+            () => timeout.abort(new Error("llm timed out")),
+            this.o.llmTimeoutMs ?? 10_000,
+          );
+        };
+        armTimeout();
         const stream = this.o.providers.llm.stream({
           system: this.systemPrompt,
           ...context,
           toolChoice: context ? (round >= MAX_TOOL_ROUNDS ? "none" : "auto") : undefined,
           messages: [...this.history],
-          signal,
+          signal: AbortSignal.any([signal, timeout.signal]),
           onRequestSent: () => {
             requestAt = this.now();
             turn.latencyDetails.t_llm_request ??= requestAt;
@@ -877,6 +1066,8 @@ export class CallSession {
         });
         for await (const event of stream) {
           if (signal.aborted) return;
+          if (timeout.signal.aborted) throw new Error("llm timed out");
+          armTimeout();
           turn.latencyDetails.t_llm_request ??= requestAt;
           const eventAt = this.now();
           turn.timings.t_llm_first_token ??= eventAt;
@@ -916,7 +1107,9 @@ export class CallSession {
             }
           }
         }
+        clearTimeout(roundTimer);
         if (signal.aborted) return;
+        if (timeout.signal.aborted) throw new Error("llm timed out");
         turn.roundOpen = false;
         const message = end?.message;
         const empty =
@@ -924,6 +1117,23 @@ export class CallSession {
           (Array.isArray(message.content) ? message.content.length === 0 : !message.content);
         if (message && !empty) this.history.push(message);
         if (end?.stopReason !== "tool_use" || calls.length === 0 || !this.toolCtx) break;
+
+        // Transfer or voicemail (M6): the call acts, no data tools run.
+        const control = calls.find((c) => isControlTool(c.name));
+        if (control && this.o.phone) {
+          cancelIdle();
+          const said = splitter.flush();
+          if (said) this.speak(turn, said);
+          this.pushUser(
+            calls.map((c) => ({
+              type: "tool_result" as const,
+              toolUseId: c.id,
+              content: JSON.stringify({ ok: true, handled_by: "call" }),
+            })),
+          );
+          this.handleControlTool(turn, control);
+          break;
+        }
 
         // Anything said so far in this round is spoken before the tools run.
         cancelIdle();
@@ -986,6 +1196,7 @@ export class CallSession {
       this.turnFailed(turn, "llm", error as Error);
     } finally {
       cancelIdle();
+      clearTimeout(roundTimer);
       signal.removeEventListener("abort", cancelIdle);
     }
   }
@@ -1068,6 +1279,8 @@ export class CallSession {
   }
 
   private pushTts(turn: AgentTurn, text: string): void {
+    turn.pushedText.push(text);
+    // While a dropped TTS stream reconnects, text waits in pushedText (M6).
     if (!turn.tts) return;
     turn.latencyDetails.t_tts_text_release ??= this.now();
     const current = turn.ttsSegments.at(-1);
@@ -1202,8 +1415,15 @@ export class CallSession {
     this.clearFiller(turn);
     this.recordAgentTurn(turn, "completed", null, null, null);
     this.sm.to("listening");
-    if (turn.fixed === "goodbye") this.o.phone?.close("completed");
-    else this.answerHeld();
+    if (turn.fixed === "goodbye") {
+      // A browser session has no phone line to hang up: end it here (drain).
+      if (this.o.phone) this.o.phone.close("completed");
+      else void this.end("completed");
+    } else if (turn.afterPlayback) {
+      turn.afterPlayback();
+    } else {
+      this.answerHeld();
+    }
   }
 
   /**
@@ -1270,12 +1490,201 @@ export class CallSession {
     );
   }
 
+  /**
+   * A provider failed during a turn (M6 failure policy, ADR 0011):
+   *   - TTS before any audio played: retry once on a new stream, after a
+   *     backoff, with the same text (nothing was heard, so nothing repeats);
+   *   - TTS after audio played: stop there, do not repeat, keep listening;
+   *   - LLM error or timeout, or a TTS retry that failed: the fallback line,
+   *     then voicemail on a phone call;
+   *   - a fixed line that itself cannot be spoken: hang up, recorded as failed.
+   */
   private turnFailed(turn: AgentTurn, stage: "llm" | "tts", error: Error): void {
     if (turn !== this.current) return;
     this.providerError(stage, error);
+    this.noteFailure(stage);
+    if (stage === "tts" && this.retryTts(turn)) return;
+    const partlyHeard = stage === "tts" && turn.audioMsSent > 0;
     this.stopTurn(turn, "provider_error");
-    if (turn.fixed === "notice" || turn.fixed === "goodbye") this.o.phone?.close("failed");
-    else this.answerHeld();
+    if (turn.fixed) {
+      this.o.log.warn({ callId: this.callId, stage }, "fixed line failed; ending call");
+      if (this.o.phone) this.o.phone.close("failed");
+      else void this.end("failed");
+      return;
+    }
+    if (partlyHeard) {
+      this.answerHeld();
+      return;
+    }
+    this.fallback(stage);
+  }
+
+  /** Retry a turn's TTS once if no audio has gone out yet. */
+  private retryTts(turn: AgentTurn): boolean {
+    if (turn.ttsRetried || turn.audioMsSent > 0 || turn.framesEnqueued > 0) return false;
+    turn.ttsRetried = true;
+    for (const segment of turn.ttsSegments) segment.stream.cancel();
+    turn.ttsSegments = [];
+    turn.activeSegment = 0;
+    turn.answerSegment = null;
+    turn.remainder = Buffer.alloc(0);
+    turn.tts = null;
+    turn.ttsDone = false;
+    const text = [...turn.pushedText];
+    turn.pushedText = [];
+    setTimeout(() => {
+      if (turn !== this.current || turn.abort.signal.aborted) return;
+      this.o.log.info({ callId: this.callId, stage: "tts" }, "tts reconnecting");
+      try {
+        turn.tts = this.openTts(turn);
+        // Sentences pushed while reconnecting were queued in pushedText too.
+        for (const sentence of [...text, ...turn.pushedText.splice(0)])
+          this.pushTts(turn, sentence);
+        if (turn.llmDone) turn.tts.finish();
+      } catch (error) {
+        this.turnFailed(turn, "tts", error as Error);
+      }
+    }, this.o.reconnectBackoffMs ?? 250);
+    return true;
+  }
+
+  /** Count a provider failure on the call row, in telemetry and in the log. */
+  private noteFailure(stage: FailureStage): void {
+    this.telemetry.failure(stage);
+    this.o.log.warn({ callId: this.callId, stage }, "call failure");
+    if (!this.callId) return;
+    const callId = this.callId;
+    void this.track(
+      this.o.store
+        .recordFailure(callId, this.o.tenantId, stage)
+        .catch((error: Error) =>
+          this.o.log.warn({ err: error.message, callId }, "failed to record failure"),
+        ),
+    );
+  }
+
+  /** Say the fallback line instead of going silent; on a phone call, then voicemail. */
+  private fallback(stage: FailureStage): void {
+    if (this.ended || this.voicemail) return;
+    if (this.current) this.stopTurn(this.current, "provider_error");
+    this.held = [];
+    this.o.log.warn({ callId: this.callId, stage }, "fallback line");
+    if (this.o.phone) {
+      this.speakLine(FAILURE_VOICEMAIL_LINE, () => this.enterVoicemail("failure"));
+    } else if (stage === "asr") {
+      // The browser demo cannot listen without ASR: say so and end.
+      this.speakLine(FAILURE_LINE, () => void this.end("failed"));
+    } else {
+      this.speakLine(FAILURE_LINE, () => this.answerHeld());
+    }
+  }
+
+  /** Start a fixed-line turn; `then` runs after it has played. */
+  private speakLine(text: string, then: (() => void) | null): void {
+    this.startAgentTurn("", null, null, null, "line", null, { text, then });
+  }
+
+  /** transfer_to_human or leave_voicemail from the model (M6). */
+  private handleControlTool(turn: AgentTurn, call: { name: string; input: unknown }): void {
+    if (call.name === "leave_voicemail") {
+      this.answerWith(turn, VOICEMAIL_PROMPT, () => this.enterVoicemail("requested"));
+      return;
+    }
+    const reason =
+      typeof (call.input as { reason?: unknown })?.reason === "string"
+        ? ((call.input as { reason: string }).reason ?? "")
+        : "";
+    const to = this.toolCtx?.tenant.transferPhone ?? null;
+    if (!to || !this.o.telephony || !this.o.phone) {
+      this.answerWith(turn, NO_TRANSFER_LINE, () => this.enterVoicemail("no_transfer_number"));
+      return;
+    }
+    this.answerWith(turn, TRANSFER_LINE, () => void this.transfer(to, reason));
+  }
+
+  /** A fixed answer inside a model turn, recorded in history; `then` runs after it plays. */
+  private answerWith(turn: AgentTurn, text: string, then: () => void): void {
+    this.startAnswerSegment(turn);
+    turn.roundSpoke = true;
+    const delta = /\S$/.test(turn.text) ? ` ${text}` : text;
+    turn.text += delta;
+    this.send({ type: "agent.text", turnIdx: turn.idx, delta });
+    this.pushTts(turn, text);
+    turn.replySpoken = true;
+    turn.afterPlayback = then;
+    this.history.push({ role: "assistant", content: text });
+  }
+
+  /** Hand the live call to the tenant's transfer number, then end our side. */
+  private async transfer(to: string, reason: string): Promise<void> {
+    const phone = this.o.phone;
+    const telephony = this.o.telephony;
+    if (!phone || !telephony || !this.callId || this.ended) return;
+    const summary =
+      `Parley transfer: ${redactPii(reason || "the caller asked for a person")}`.slice(0, 200);
+    try {
+      await telephony.transfer({ providerCallId: phone.providerCallId, to, summary });
+    } catch (error) {
+      this.o.log.warn(
+        { callId: this.callId, err: (error as Error).message },
+        "transfer failed; offering voicemail",
+      );
+      this.speakLine(NO_TRANSFER_LINE, () => this.enterVoicemail("no_transfer_number"));
+      return;
+    }
+    this.callEnding = { outcome: "transferred", transferToLast4: to.replace(/\D/g, "").slice(-4) };
+    this.telemetry.transfer();
+    this.o.log.info({ callId: this.callId }, "call transferred");
+    const callId = this.callId;
+    await this.track(
+      this.o.store
+        .recordTransfer(callId, this.o.tenantId)
+        .catch((error: Error) =>
+          this.o.log.warn({ err: error.message, callId }, "failed to audit transfer"),
+        ),
+    );
+    phone.close("completed");
+  }
+
+  /**
+   * Voicemail (M6): from here the caller's words are only collected, and
+   * the call ends when they hang up or after voicemailMaxMs. The disclosure
+   * has already played, so consent rules from M5 hold.
+   */
+  private enterVoicemail(reason: VoicemailReason): void {
+    if (this.ended || this.voicemail || !this.o.phone) return;
+    const phone = this.o.phone;
+    this.held = [];
+    this.callerText = [];
+    this.callEnding = { outcome: "voicemail", voicemailReason: reason };
+    this.voicemail = {
+      reason,
+      parts: [],
+      timer: setTimeout(() => phone.close("completed"), this.o.voicemailMaxMs ?? 120_000),
+    };
+    this.telemetry.voicemail(reason);
+    this.o.log.info({ callId: this.callId, reason }, "voicemail started");
+  }
+
+  /** The voicemail as one caller turn: its transcript (masked like any turn text). */
+  private saveVoicemailTurn(): void {
+    const vm = this.voicemail;
+    if (!vm) return;
+    this.saveTurn({
+      idx: this.nextIdx++,
+      role: "caller",
+      text: vm.parts.join(" "),
+      timings: null,
+      interrupted: false,
+      endReason: null,
+      eotTrigger: null,
+      bargeInSource: null,
+      tToolStart: null,
+      tToolEnd: null,
+      fillerSpoken: false,
+      tBargeInStart: null,
+      tPlaybackStop: null,
+    });
   }
 
   private recordAgentTurn(
@@ -1302,6 +1711,14 @@ export class CallSession {
       toolMs:
         turn.tToolStart !== null && turn.tToolEnd !== null ? turn.tToolEnd - turn.tToolStart : null,
       fillerSpoken: turn.fillerSpoken,
+    });
+    this.telemetry.turnRecorded({
+      idx: turn.idx,
+      endReason,
+      timings: turn.timings,
+      latencyDetails: turn.latencyDetails,
+      tToolStart: turn.tToolStart,
+      tToolEnd: turn.tToolEnd,
     });
     this.saveTurn({
       idx: turn.idx,
