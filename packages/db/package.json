@@ -8,16 +8,24 @@
     "./testing": "./src/testing.ts",
     "./dashboard": "./src/dashboard.ts",
     "./client": "./src/client.ts",
-    "./constants": "./src/constants.ts"
+    "./constants": "./src/constants.ts",
+    "./tenant": "./src/tenant.ts",
+    "./auth": "./src/auth.ts",
+    "./audit": "./src/audit.ts",
+    "./retention": "./src/retention.ts",
+    "./billing": "./src/billing.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "migrate": "tsx src/cli/migrate.ts",
     "seed": "tsx src/cli/seed.ts",
+    "user:create": "tsx src/cli/user-create.ts",
+    "retention:run": "tsx src/cli/retention.ts",
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
+    "@parley/recordings": "workspace:*",
     "@parley/shared": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "postgres": "^3.4.10"
