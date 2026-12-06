@@ -1,4 +1,4 @@
-import type { BusinessConfig } from "@parley/shared";
+import type { BusinessConfig, TurnLatencyDetails } from "@parley/shared";
 import { sql } from "drizzle-orm";
 import {
   boolean,
@@ -100,6 +100,7 @@ export const turns = pgTable(
     tLlmFirstToken: timestamptz("t_llm_first_token"),
     tTtsFirstByte: timestamptz("t_tts_first_byte"),
     tPlaybackStart: timestamptz("t_playback_start"),
+    latencyDetails: jsonb("latency_details").$type<TurnLatencyDetails>(),
     // Barge-in: caller speech onset during playback, and when playback.stop was sent.
     // First and last tool round of an agent turn (M2).
     tToolStart: timestamptz("t_tool_start"),

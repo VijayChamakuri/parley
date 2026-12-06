@@ -4,7 +4,7 @@ import WebSocket from "ws";
 import type { TtsEvents, TtsProvider, TtsStream } from "./types";
 
 // Cartesia streaming TTS over its WebSocket API. One socket per call, opened
-// lazily; one context per agent turn. Each sentence is sent as a continuation
+// at call start; one context per agent turn. Each sentence is sent as a continuation
 // on the turn's context; cancel() sends {context_id, cancel: true}.
 
 const URL = "wss://api.cartesia.ai/tts/websocket";
@@ -28,10 +28,14 @@ interface CartesiaMessage {
 export class CartesiaTts implements TtsProvider {
   readonly name = "cartesia";
   private ws: WebSocket | null = null;
-  private outbox: string[] = [];
+  private outbox: { contextId: string; json: string }[] = [];
   private readonly contexts = new Map<string, CartesiaStream>();
 
   constructor(private readonly options: CartesiaOptions) {}
+
+  warmUp(): void {
+    if (!this.ws) this.connect();
+  }
 
   start(events: TtsEvents, format: AudioFormat): TtsStream {
     const stream = new CartesiaStream(randomUUID(), events, this, this.options, format);
@@ -42,16 +46,29 @@ export class CartesiaTts implements TtsProvider {
   async close(): Promise<void> {
     for (const ctx of this.contexts.values()) ctx.cancel();
     this.contexts.clear();
+    this.outbox = [];
     this.ws?.close();
     this.ws = null;
   }
 
   /** @internal */
-  send(message: object): void {
+  send(message: { context_id: string }): void {
     const json = JSON.stringify(message);
-    const ws = this.connect();
-    if (ws.readyState === WebSocket.OPEN) ws.send(json);
-    else this.outbox.push(json);
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(json);
+    else if (this.ws?.readyState === WebSocket.CONNECTING) {
+      this.outbox.push({ contextId: message.context_id, json });
+    } else {
+      throw new Error("Cartesia connection is unavailable");
+    }
+  }
+
+  /** @internal */
+  cancel(contextId: string): void {
+    const queued = this.outbox.some((msg) => msg.contextId === contextId);
+    this.outbox = this.outbox.filter((msg) => msg.contextId !== contextId);
+    if (!queued && this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ context_id: contextId, cancel: true }));
+    }
   }
 
   /** @internal */
@@ -59,22 +76,19 @@ export class CartesiaTts implements TtsProvider {
     this.contexts.delete(contextId);
   }
 
-  private connect(): WebSocket {
-    if (this.ws && this.ws.readyState <= WebSocket.OPEN) return this.ws;
+  private connect(): void {
     const ws = new WebSocket(`${URL}?cartesia_version=${CARTESIA_VERSION}`, {
+      handshakeTimeout: 5000,
       headers: { "X-API-Key": this.options.apiKey, "Cartesia-Version": CARTESIA_VERSION },
     });
     ws.on("open", () => {
-      for (const json of this.outbox) ws.send(json);
+      for (const { json } of this.outbox) ws.send(json);
       this.outbox = [];
     });
     ws.on("message", (data) => this.onMessage(data.toString()));
     ws.on("error", (error) => this.failAll(new Error(`Cartesia: ${error.message}`)));
-    ws.on("unexpected-response", (_req, res) => {
-      this.failAll(new Error(`Cartesia rejected the connection: HTTP ${res.statusCode}`));
-    });
+    ws.on("close", () => this.failAll(new Error("Cartesia connection closed")));
     this.ws = ws;
-    return ws;
   }
 
   private onMessage(raw: string): void {
@@ -95,6 +109,7 @@ export class CartesiaTts implements TtsProvider {
   }
 
   private failAll(error: Error): void {
+    this.outbox = [];
     for (const ctx of this.contexts.values()) ctx.fail(error);
   }
 }
@@ -115,7 +130,7 @@ class CartesiaStream implements TtsStream {
   push(text: string): void {
     if (this.cancelled || this.finished || !text.trim()) return;
     this.sentAny = true;
-    this.owner.send(this.request(text, true));
+    this.owner.send(this.request(`${text} `, true));
   }
 
   finish(): void {
@@ -132,7 +147,7 @@ class CartesiaStream implements TtsStream {
   cancel(): void {
     if (this.cancelled) return;
     this.cancelled = true;
-    if (this.sentAny) this.owner.send({ context_id: this.contextId, cancel: true });
+    if (this.sentAny) this.owner.cancel(this.contextId);
     this.owner.forget(this.contextId);
   }
 
@@ -168,6 +183,8 @@ class CartesiaStream implements TtsStream {
         encoding: this.format === "mulaw8k" ? "pcm_mulaw" : "pcm_s16le",
         sample_rate: audioSampleRate(this.format),
       },
+      // Parley sends complete clauses or sentences, so synthesize on receipt.
+      max_buffer_delay_ms: 0,
       continue: more,
     };
   }

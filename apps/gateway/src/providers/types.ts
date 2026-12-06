@@ -74,6 +74,8 @@ export interface LlmRequest {
   /** "none" forbids tool calls (used after the last allowed tool round). Default "auto". */
   toolChoice?: "auto" | "none";
   messages: LlmMessage[];
+  /** Fired by the provider immediately before dispatching the request. */
+  onRequestSent?: () => void;
   /** Aborting must stop the stream promptly and release the request. */
   signal: AbortSignal;
 }
@@ -106,7 +108,7 @@ export interface TtsEvents {
 }
 
 export interface TtsStream {
-  /** Queue one complete sentence (or the final remainder) for synthesis. */
+  /** Queue one sentence, clause or final remainder for synthesis. */
   push(text: string): void;
   /** No more text will be pushed. */
   finish(): void;
@@ -116,6 +118,8 @@ export interface TtsStream {
 
 export interface TtsProvider {
   readonly name: string;
+  /** Prepare the connection at call start without synthesizing any text. */
+  warmUp?(): void;
   /** One stream per agent turn. */
   start(events: TtsEvents, format: AudioFormat): TtsStream;
   close(): Promise<void>;
