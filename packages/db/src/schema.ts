@@ -72,11 +72,14 @@ export const calls = pgTable(
     /** Which providers served the call, e.g. {"mode":"real","llmModel":"..."}. For measurement. */
     providers: jsonb("providers").$type<CallProviders>(),
     outcome: callOutcome("outcome"),
+    providerCallId: text("provider_call_id").unique(),
+    callerPhone: text("caller_phone"),
   },
   (t) => [
     index("calls_tenant_id_idx").on(t.tenantId),
     // Target of the turns (call_id, tenant_id) foreign key.
     unique("calls_id_tenant_id_unique").on(t.id, t.tenantId),
+    check("calls_caller_phone_e164", sql`${t.callerPhone} ~ '^\\+[1-9][0-9]{7,14}$'`),
   ],
 );
 
@@ -201,5 +204,32 @@ export const smsMessages = pgTable(
       columns: [t.bookingId, t.tenantId],
       foreignColumns: [bookings.id, bookings.tenantId],
     }),
+  ],
+);
+
+export const recordingStorage = pgEnum("recording_storage", ["local", "s3"]);
+
+export const recordings = pgTable(
+  "recordings",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id),
+    callId: uuid("call_id").notNull().unique(),
+    storage: recordingStorage("storage").notNull(),
+    storageKey: text("storage_key").notNull(),
+    format: text("format").notNull(),
+    durationMs: integer("duration_ms").notNull(),
+    bytes: integer("bytes").notNull(),
+    createdAt: timestamptz("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("recordings_tenant_id_idx").on(t.tenantId),
+    foreignKey({
+      name: "recordings_call_id_tenant_id_calls_fk",
+      columns: [t.callId, t.tenantId],
+      foreignColumns: [calls.id, calls.tenantId],
+    }).onDelete("cascade"),
   ],
 );

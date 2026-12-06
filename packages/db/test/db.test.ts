@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { DEMO_BUSINESS_CONFIG, DEMO_TIME_ZONE } from "@parley/shared";
@@ -32,6 +32,7 @@ describe("database", () => {
     expect(rows.map((r) => r.table_name)).toEqual([
       "bookings",
       "calls",
+      "recordings",
       "sms_messages",
       "tenants",
       "turns",
@@ -154,6 +155,60 @@ describe("migration 0003 on a database with 0002 data", () => {
            values (${call?.id ?? ""}, ${DEMO_TENANT_ID}, 3, 'agent', 'new', 'barge_in', true)`,
       ).rejects.toMatchObject({ constraint_name: "turns_barge_in_source_matches_end_reason" });
     } finally {
+      await drop();
+    }
+  });
+});
+
+describe("migration 0005 on a database with M2 data", () => {
+  it("preserves M2 call and booking rows and enforces recording ownership", async () => {
+    const { sql: db, drop } = await createTempDatabase();
+    const dir = mkdtempSync(join(os.tmpdir(), "parley-migrations-"));
+    try {
+      cpSync(MIGRATIONS_FOLDER, dir, { recursive: true });
+      const journalPath = join(dir, "meta", "_journal.json");
+      const journal = JSON.parse(readFileSync(journalPath, "utf8"));
+      journal.entries = journal.entries.filter((entry: { idx: number }) => entry.idx <= 4);
+      writeFileSync(journalPath, JSON.stringify(journal));
+      await runMigrations(db, dir);
+      await seed(createDb(db));
+      const [call] = await db<{ id: string }[]>`
+        insert into calls (tenant_id, channel, outcome)
+        values (${DEMO_TENANT_ID}, 'browser', 'booked') returning id`;
+      const callId = call?.id ?? "";
+      await db`insert into bookings (tenant_id, call_id, customer_name, customer_phone,
+                   service, start_at, end_at, idempotency_key)
+               values (${DEMO_TENANT_ID}, ${callId}, 'Test Caller', '+13175550100',
+                   'haircut', now(), now() + interval '30 min', 'm2-booking')`;
+
+      await runMigrations(db);
+      const [old] =
+        await db`select c.channel, c.outcome, c.caller_phone, c.provider_call_id, b.service
+        from calls c join bookings b on b.call_id = c.id where c.id = ${callId}`;
+      expect(old).toEqual({
+        channel: "browser",
+        outcome: "booked",
+        caller_phone: null,
+        provider_call_id: null,
+        service: "haircut",
+      });
+      const [other] = await db<
+        { id: string }[]
+      >`insert into tenants (name) values ('Other') returning id`;
+      await expect(db`insert into recordings (tenant_id, call_id, storage, storage_key, format, duration_ms, bytes)
+        values (${other?.id ?? ""}, ${callId}, 'local', 'test.wav', 'wav', 200, 6444)`).rejects.toMatchObject(
+        {
+          code: "23503",
+          constraint_name: "recordings_call_id_tenant_id_calls_fk",
+        },
+      );
+      await expect(db`insert into calls (tenant_id, channel, caller_phone)
+        values (${DEMO_TENANT_ID}, 'phone', '3175550100')`).rejects.toMatchObject({
+        code: "23514",
+        constraint_name: "calls_caller_phone_e164",
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
       await drop();
     }
   });
