@@ -86,13 +86,17 @@ The TypeScript type for these fields is `TurnTimings` in `packages/shared`. The 
 
 ## 5. Current state
 
-Every PR updates this section. Last updated by M2 (tools and dashboard).
+Every PR updates this section. Last updated by M3 (local phone media and recordings).
 
 M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
 
 - **M1 voice loop** in the browser at `/talk`: mic to the gateway, streaming ASR, LLM, streaming TTS back, end-of-turn detection, confirmed-word barge-in, a per-turn latency overlay, and the five timestamps stored per agent turn.
 - **M2 tools:** the agent can check availability, book an appointment and text a confirmation through tools.
 - **M2 dashboard:** `/calls`, `/calls/CALL_ID` and `/bookings` show calls, transcripts, outcomes, bookings and texts.
+
+- **M3 phone media.** `/twilio/voice` authenticates the webhook and issues a short-lived stream token. `/twilio/media` accepts 8 kHz mu-law, plays the recording disclosure before allowing interruption, and shares the browser's voice pipeline, tools and call store. Phone playback uses Twilio marks, barge-in sends clear, and the stream closes by `MAX_CALL_SECONDS` (default 300). External Cloudflare requests can reach the two Twilio routes.
+- **M3 recordings.** migration `0005` adds a unique provider CallSid, a nullable E.164 caller number and a tenant-scoped recording row per call. The stereo 8 kHz WAV stores caller on the left and agent on the right. Local files under `data/recordings` are the default, with S3 opt-in. The loopback dashboard displays the caller's last four digits and serves the demo tenant's audio from the call page. Recording failure marks the call failed.
+- **M3 local verification.** `pnpm phone:sim` streams a synthetic speech fixture and acknowledges playback marks. It can use fake or real voice providers. `pnpm measure:m1 --channel browser|phone|all` filters timings (default all), and `pnpm measure:m3` writes the phone results. The optional webhook relink and quick tunnel require a paid Twilio account for a real call. See ADR 0004.
 
 **Fake vs real:**
 
@@ -102,7 +106,7 @@ M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
 | SMS | `PARLEY_SMS=fake`: nothing is sent; the text is recorded in `sms_messages` | `PARLEY_SMS=twilio`: real, paid texts. Not used yet; needs the owner's written OK |
 | Bookings, availability, outcome | always real: Postgres | — |
 
-**Auth is deferred to M5.** Every browser session belongs to the demo tenant, and the dashboard always shows the demo tenant. Every query and tool is still filtered by `tenant_id`.
+**Auth is deferred to M5.** Every session belongs to the demo tenant, and the dashboard always shows the demo tenant. Every query and tool is still filtered by `tenant_id`.
 
 What exists:
 
@@ -118,7 +122,7 @@ What exists:
   - `business.ts`: `businessConfigSchema` (weekly open intervals, slot length, services with durations), `DEMO_BUSINESS_CONFIG` (Tuesday to Saturday 9 AM to 6 PM, 15-minute slots, haircut 30 min, beard trim 15 min, haircut and beard trim 45 min), `findService`.
   - `tools.ts`: Zod inputs for `check_availability`, `book_appointment`, `send_sms_confirmation`; booking failure reasons; `normalizePhone` (E.164; bare 10-digit numbers are US/Canada).
   - `time.ts`: time-zone helpers on `Intl`, with no date library: `zonedToUtc` (DST-safe), `localDate`, `localTime`, `weekdayOf`, `addDays`, `spokenTime`, `spokenDate`.
-- **`packages/db`:** Drizzle schema with five committed migrations.
+- **`packages/db`:** Drizzle schema with six committed migrations.
   - `0000` to `0003` (M0, M1): `tenants`, `calls`, `turns`; the turn-to-call tenant FK; barge-in timestamps; `calls.providers`; `end_reason`, `eot_trigger` and `barge_in_source` with their CHECKs (`0003`'s is `NOT VALID` for pre-existing rows).
   - `0004` (M2):
     - `tenants.timezone` and `tenants.business_config`;
@@ -126,6 +130,7 @@ What exists:
     - `turns.t_tool_start`, `turns.t_tool_end` and `turns.filler_spoken`;
     - `bookings`: composite FK `(call_id, tenant_id)` to calls; unique `(tenant_id, idempotency_key)`; E.164 phone CHECK; `end_at > start_at`; indexes on `tenant_id` and `start_at`; and the hand-added exclusion constraint `bookings_no_overlap` (btree_gist), so confirmed bookings of one tenant cannot overlap;
     - `sms_messages`: composite FK `(booking_id, tenant_id)` to bookings.
+  - `0005` (M3): phone caller and unique provider call ID, plus the recordings table.
   - Seed: the demo tenant (`00000000-0000-4000-8000-000000000001`, "Demo Barbershop", America/Indiana/Indianapolis, `DEMO_BUSINESS_CONFIG`). It is idempotent and keeps an existing config.
   - `@parley/db/dashboard`: tenant-scoped read queries (`listCalls`, `getCallDetail`, `listBookings`, `getTenantInfo`). Narrow subpaths `@parley/db/client` and `@parley/db/constants` serve the web app.
   - `@parley/db/testing`: throwaway databases for tests.
@@ -170,7 +175,7 @@ What exists:
     - As in M1, plus per-turn `t_tool_start`, `t_tool_end`, `tool_ms` and `filler_spoken`, and summary `tool_ms` and `filler_spoken_turns`.
     - M1 definitions are unchanged; tool time is reported beside the waterfall, not in it.
     - It still works on M1 rows.
-- **`apps/web`** (Next.js App Router, React, Tailwind, port 3100):
+- **`apps/web`** (Next.js App Router, React, Tailwind, 127.0.0.1:3100):
   - `/`: gateway status.
   - `/talk`: the M1 voice demo, plus each tool call listed under the agent's line, and tool time and filler in the latency overlay.
   - `/calls`: started time (tenant time zone), channel, duration, turn count, outcome.
@@ -184,7 +189,7 @@ What exists:
   - Python job: uv sync, ruff, pytest.
   - Every action is pinned to a release commit SHA. `PARLEY_PROVIDERS=fake`, no secrets.
   - The gateway's Vitest config forces `PARLEY_PROVIDERS=fake` and `PARLEY_SMS=fake` and strips provider and Twilio keys, so tests can never call a paid API or send a text.
-- **Tests (246):** all use fake providers.
+- **Tests:** CI uses fake providers. The counts below describe the M2 baseline. M3 adds protocol, auth, audio, recording, migration, and phone transport tests.
   - **shared, 70:** messages, audio frames, waterfall, business config, tool inputs and their JSON Schema, phone normalization, time zones across both DST changes.
   - **db, 18:** migrations, seed (with config), tenant FKs, the end-reason and barge-in CHECKs, `0003` over existing rows, and bookings:
     - overlap rejected by the exclusion constraint; back-to-back, cancelled and other-tenant bookings allowed;
@@ -218,7 +223,7 @@ How to use it:
 
 Known limits:
 
-- **No real-provider runs by an agent.** No paid calls have been made without a brief saying so. The Anthropic tool loop, prompt caching and Twilio follow the vendors' docs and are covered by request-shape tests, but not live. No latency or success numbers exist yet; section 7 stays placeholders until results JSON is committed.
+- Real-provider runs use explicit opt-in and the owner’s approval for API usage. The M3 acceptance path is a simulated phone stream. Real PSTN calls and deployment are deferred. Section 7 stays placeholders until raw results JSON is committed.
 - **Caching:** Anthropic only caches prompt prefixes above a model-specific minimum length; a short prompt plus tools may not reach it. Whether caching happened shows in the API's usage fields, which are not stored yet.
 - **What `t_playback_start` covers:** the gateway sending the first agent frame (section 3). It excludes network transit and the 80 ms browser jitter buffer. On a filler turn it is the filler's first frame.
 - **Tool time** falls inside the waterfall's llm or tts stage; `tool_ms` is reported beside it.
@@ -231,7 +236,7 @@ Known limits:
 - **Reconnects:** a dropped Deepgram or Cartesia socket is a provider error; no reconnect yet (M6).
 - **No auth:** every session and the dashboard use the demo tenant (M5).
 - Calls from before M2 have no outcome and show "Not recorded" on `/calls`.
-- The gateway has no production bundle (M3). pnpm is pinned to 10; TypeScript to 5.9.
+- The gateway runs from source with tsx. pnpm is pinned to 10; TypeScript to 5.9.
 
 ## 6. Milestones
 
@@ -240,10 +245,10 @@ Each milestone is one PR. The next starts when the previous merges.
 - **M0 Foundation:** AGENTS.md, monorepo scaffold, Postgres in Docker on non-default ports, gateway health and WebSocket ping, web status page, simulator package, CI. Done when CI is green and the Mac verify commands pass.
 - **M1 Voice loop:** browser mic to gateway to streaming ASR to LLM to streaming TTS, with barge-in and an on-screen per-turn latency overlay; fake providers for tests; real providers behind env keys. Done when Vijay can talk to it in the browser and interrupt it.
 - **M2 Tools and dashboard:** calendar booking and SMS confirmation tools (fake by default), calls and turns persisted, Next.js transcript dashboard. Done when a booked appointment from a voice call appears in the dashboard.
-- **M3 Real phone line:** Twilio Media Streams, recording disclosure, deploy (Fly.io unless decided otherwise), one recorded real call, README and a 60-second demo video. Done when a real phone call reaches the deployed agent.
+- **M3 Local phone media:** Twilio Media Streams, recording disclosure, gateway-side WAV recordings and dashboard playback. Done when `pnpm phone:sim` runs end to end on Deepgram, Haiku and Cartesia on Vijay’s Mac, with the resulting phone turn and recording in the dashboard. A real phone call requires a paid Twilio account and is deferred.
 - **M4 Simulator and benchmarks:** 20 scenarios with personas and scripted interruptions, latency waterfall chart, `BENCHMARKS.md` with p50 and p95 from results JSON. Done when `BENCHMARKS.md` is generated from committed results.
 - **M5 Multi-tenant and compliance:** auth, Postgres row-level security, isolation tests, PII redaction, audit log, retention and deletion, consent disclosure, Stripe.
-- **M6 Pilot hardening:** warm transfer, voicemail, load test with synthetic callers, reconnect and failure handling, OpenTelemetry dashboards.
+- **M6 Pilot hardening:** warm transfer, voicemail, load test with synthetic callers, reconnect and failure handling, OpenTelemetry dashboards, and deployment planning (Fly.io deferred from M3).
 
 ## 7. Results (placeholders until measured)
 
@@ -304,7 +309,7 @@ pnpm dev
 - Schema change: edit `packages/db/src/schema.ts`, then `pnpm --filter @parley/db db:generate` and commit the generated SQL in `packages/db/drizzle/`. Never hand-edit applied migrations.
 - WebSocket messages: add the variant to the union in `packages/shared/src/messages.ts` first; the gateway rejects anything the schema does not accept. Binary frames use the format in `packages/shared/src/audio.ts`.
 - Providers: add a new one behind the interfaces in `apps/gateway/src/providers/types.ts`, with a deterministic fake for tests, and select it in `router.ts`. Tests and CI never call paid APIs.
-- Voice loop: open `http://localhost:3100/talk` with `pnpm dev` running. `pnpm measure:m1` turns stored real-mode browser turns into a results file.
+- Voice loop: open `http://localhost:3100/talk` with `pnpm dev` running. `pnpm measure:m1 --channel browser` exports browser timings. `pnpm phone:sim` and `pnpm measure:m3` exercise and export phone timings.
 - Tools: add one in `apps/gateway/src/tools/toolbox.ts` with a Zod input schema in `packages/shared/src/tools.ts`. Keep it tenant-scoped, return failures as results (never throw), and make anything that writes idempotent.
 - Dashboard data: add tenant-scoped queries to `packages/db/src/dashboard.ts` with tests; the web app imports `@parley/db/dashboard`, `@parley/db/client` and `@parley/db/constants`, never the package root (it pulls in migration code).
 - Hand-written SQL in a migration (for example the exclusion constraint) is allowed only before the migration is applied anywhere; say so in the schema file.
