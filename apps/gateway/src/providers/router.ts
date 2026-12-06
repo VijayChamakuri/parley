@@ -2,7 +2,7 @@ import type { Scenario } from "@parley/shared";
 import type { Config } from "../config";
 import { AnthropicLlm } from "./anthropic";
 import { CartesiaTts } from "./cartesia";
-import { DeepgramAsr } from "./deepgram";
+import { type AsrLog, DeepgramAsr } from "./deepgram";
 import { DeepgramTts } from "./deepgram-tts";
 import {
   BOOKING_DEMO_TRANSCRIPTS,
@@ -37,6 +37,7 @@ export function createProviders(
   config: Config,
   scenario?: Scenario,
   sharedLlm?: LlmProvider,
+  log?: AsrLog,
 ): Providers {
   if (config.PARLEY_PROVIDERS === "real") {
     return {
@@ -45,6 +46,8 @@ export function createProviders(
         apiKey: required(config.DEEPGRAM_API_KEY, "DEEPGRAM_API_KEY"),
         model: config.DEEPGRAM_MODEL,
         endOfTurnSilenceMs: config.END_OF_TURN_SILENCE_MS,
+        logSegments: config.LOG_ASR_SEGMENTS,
+        log,
       }),
       llm: sharedLlm ?? createLlm(config),
       tts: createTts(config),

@@ -48,6 +48,11 @@ const configSchema = z
      * (ADR 0008). false restores the previous behavior exactly.
      */
     TEMPLATED_AVAILABILITY: z.stringbool().default(true),
+    /**
+     * Log every Deepgram Results message with its words and timings
+     * (ADR 0009). Logs caller words: local diagnosis only.
+     */
+    LOG_ASR_SEGMENTS: z.stringbool().default(false),
     /** fake (default) records texts in sms_messages only; twilio sends real, paid texts. */
     PARLEY_SMS: z.enum(["fake", "twilio"]).default("fake"),
     PUBLIC_BASE_URL: z.string().optional(),
