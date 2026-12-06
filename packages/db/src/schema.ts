@@ -26,6 +26,8 @@ export interface CallProviders {
   llm: string;
   llmModel: string | null;
   tts: string;
+  /** TTS model or voice (for example aura-2-thalia-en). Absent before ADR 0007. */
+  ttsModel?: string | null;
 }
 
 export const callChannel = pgEnum("call_channel", ["browser", "phone", "sim"]);

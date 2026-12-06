@@ -74,14 +74,27 @@ it("selects only real providers when scenario data reaches the real provider rou
     ANTHROPIC_API_KEY: "test-fixture",
     ANTHROPIC_MODEL: "test-fixture",
     DEEPGRAM_API_KEY: "test-fixture",
-    CARTESIA_API_KEY: "test-fixture",
-    CARTESIA_VOICE_ID: "test-fixture",
   });
   const providers = createProviders(config, readScenario("01-haircut-specific"));
   expect([providers.mode, providers.asr.name, providers.llm.name, providers.tts.name]).toEqual([
     "real",
     "deepgram",
     "anthropic",
-    "cartesia",
+    "deepgram-aura",
   ]);
+});
+
+it("selects Cartesia for real scenarios when TTS_PROVIDER=cartesia", () => {
+  const config = loadConfig({
+    ...database,
+    PARLEY_PROVIDERS: "real",
+    TTS_PROVIDER: "cartesia",
+    ANTHROPIC_API_KEY: "test-fixture",
+    ANTHROPIC_MODEL: "test-fixture",
+    DEEPGRAM_API_KEY: "test-fixture",
+    CARTESIA_API_KEY: "test-fixture",
+    CARTESIA_VOICE_ID: "test-fixture",
+  });
+  const providers = createProviders(config, readScenario("01-haircut-specific"));
+  expect(providers.tts.name).toBe("cartesia");
 });

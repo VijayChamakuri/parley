@@ -7,10 +7,13 @@ Fake-mode success is a regression check. Its outputs are available as CI artifac
 
 Percentiles use nearest rank. Each n counts observations with the required timestamps, or scenarios for task success.
 Turn latency measures caller speech end to the first agent frame sent. Barge-in measures caller speech onset to playback stop.
+Each run names its TTS provider. Runs with different TTS providers are separate baselines: their TTS stages and turn latency are not comparable (ADR 0007).
 
 ## Real run real-02
 
 Source commit `b7df91a86b73286f7f11c6ef57db279085aa15c8`. [Results JSON](results/m4-bench-real-02.json) and [latency waterfall](docs/bench/waterfall-real-02.svg).
+
+TTS: not recorded in this report. Cartesia was the only real TTS provider before ADR 0007, so this run used Cartesia.
 
 | Metric | p50 | p95 | Result | n | Commands |
 | --- | ---: | ---: | --- | ---: | --- |
@@ -25,6 +28,8 @@ Source commit `b7df91a86b73286f7f11c6ef57db279085aa15c8`. [Results JSON](results
 ## Real run real-03
 
 Source commit `a8076ad7fb1edf621867991038378865b47d65ed`. [Results JSON](results/m4-bench-real-03.json) and [latency waterfall](docs/bench/waterfall-real-03.svg).
+
+TTS: not recorded in this report. Cartesia was the only real TTS provider before ADR 0007, so this run used Cartesia.
 
 | Metric | p50 | p95 | Result | n | Commands |
 | --- | ---: | ---: | --- | ---: | --- |

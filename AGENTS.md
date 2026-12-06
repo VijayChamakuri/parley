@@ -23,7 +23,7 @@ This section is the target, not a description of today. Section 5 (Current state
   - VAD and end-of-turn detection.
   - Streaming ASR: Deepgram first; faster-whisper as a local option.
   - LLM through Parley's own small router: Anthropic first; streaming tokens, tool calls, cancellation with `AbortController`.
-  - Streaming TTS: Cartesia first; ElevenLabs or Piper as options. TTS starts on the first complete sentence.
+  - Streaming TTS: Deepgram Aura by default since ADR 0007, Cartesia as an option; ElevenLabs or Piper later. TTS starts on the first complete sentence.
 - **Provider interfaces:** ASR, LLM, TTS, SMS and calendar each sit behind a TypeScript interface with a deterministic fake implementation. Fakes are the default, so tests and CI cost $0.
 - **Tools:** calendar booking, SMS confirmation, CRM write, warm transfer to a human, voicemail fallback.
 - **Postgres** (`packages/db`, Drizzle ORM): tenants, calls, turns, bookings, audit log. Every tenant-owned row carries `tenant_id`. Row-level security arrives in M5.
@@ -86,7 +86,7 @@ The TypeScript type for these fields is `TurnTimings` in `packages/shared`. The 
 
 ## 5. Current state
 
-Every PR updates this section. Last updated by the M4.5 latency round.
+Every PR updates this section. Last updated by the Deepgram Aura TTS change (ADR 0007).
 
 M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
 
@@ -102,13 +102,14 @@ M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
 - **M4 scoring.** Simulator calls use the `sim` channel and isolated copies of the demo tenant's business settings. The fake ASR uses the scripted lines and the fake LLM calls the actual tools. `pnpm bench:report` scores the persisted outcome, bookings, turn limits, and scenario checks. CI uploads the fake run and score JSON. `pnpm bench:md` uses committed real reports to generate the public table and local SVGs.
 - **M4 real-mode follow-up.** The scorer recognizes alternate-slot questions with a concrete day or time. Availability returns an explicit result for a requested start. Deepgram holds likely incomplete scheduling and contact fragments across pauses. Agent turns that finish without a spoken reply record a provider error.
 - **M4.5 latency round.** ADR 0006 adds per-turn timestamps for the turn decision, model dispatch, first text and TTS release, plus separate tool model and execution times. Benchmark reports group latency by tool usage. Deepgram uses the shorter acoustic endpoint with the continuation guard, and TTS can start on the first substantial clause. Cartesia opens at call start and Anthropic's client is shared across calls. Real-mode verification is pending the owner's real-04 run.
+- **Deepgram Aura voice (ADR 0007).** The month's Cartesia credits are used up, so real mode now speaks with Deepgram Aura (`TTS_PROVIDER=deepgram`, default voice `aura-2-thalia-en`), paid from existing Deepgram credits. Cartesia stays available with `TTS_PROVIDER=cartesia`. Each call records its TTS name and model, and benchmark reports and `BENCHMARKS.md` name each run's TTS. Aura runs are a new baseline: their TTS stage is not comparable with real-02 or real-03 (Cartesia).
 - **Shared recordings package.** Gateway and web use `@parley/recordings`. The tunnel restricts any request with `cf-connecting-ip` to the two Twilio paths regardless of Host.
 
 **Fake vs real:**
 
 | Piece | Default (fake, $0, used by tests and CI) | Real (opt-in) |
 | --- | --- | --- |
-| ASR, LLM, TTS | `PARLEY_PROVIDERS=fake`: energy-VAD ASR with scripted lines, scripted LLM (in fake mode the booking demo script, which drives the real tools), tone TTS | `PARLEY_PROVIDERS=real`: Deepgram, Anthropic (model from `ANTHROPIC_MODEL`), Cartesia |
+| ASR, LLM, TTS | `PARLEY_PROVIDERS=fake`: energy-VAD ASR with scripted lines, scripted LLM (in fake mode the booking demo script, which drives the real tools), tone TTS | `PARLEY_PROVIDERS=real`: Deepgram ASR, Anthropic (model from `ANTHROPIC_MODEL`), and TTS from `TTS_PROVIDER`: Deepgram Aura (default) or Cartesia |
 | SMS | `PARLEY_SMS=fake`: nothing is sent; the text is recorded in `sms_messages` | `PARLEY_SMS=twilio`: real, paid texts. Not used yet; needs the owner's written OK |
 | Bookings, availability, outcome | always real: Postgres | — |
 
@@ -169,14 +170,14 @@ What exists:
   - **`providers/`:**
     - `types.ts`: interfaces. The LLM streams one round of events (text, `tool_use_start`, `tool_use`, `end` with the full assistant message). `LlmMessage.providerContent` carries raw provider blocks back unchanged.
     - `fake.ts`: deterministic fakes. The fake LLM has a scripted tool mode and `bookingDemoScript` for fake mode.
-    - `deepgram.ts`, `anthropic.ts`, `cartesia.ts`: the real providers. `buildAnthropicParams` puts `cache_control` on the stable system block and the last tool, keeps per-turn date and time in an uncached system block, and maps tool results.
+    - `deepgram.ts`, `anthropic.ts`, `deepgram-tts.ts` (Aura, the default voice), `cartesia.ts`: the real providers. Both TTS providers open their socket at call start, reconnect on the next send after a close, ignore events from a replaced socket, and fail only the turns in flight on a lost one. `buildAnthropicParams` puts `cache_control` on the stable system block and the last tool, keeps per-turn date and time in an uncached system block, and maps tool results.
     - `sms/`: `FakeSms`, and `TwilioSms` (REST with `fetch`, never used in tests).
     - `router.ts`: picks voice providers and SMS from config.
   - **`prompt.ts`:** `buildSystemPrompt(tenant)` covers services, hours, the booking procedure (check, ask for name and mobile, book, text, read back) and speaking rules. `buildSystemContext` adds the current local date, weekday and time. `DEMO_SYSTEM_PROMPT` stays for sessions without tools.
   - **Config (Zod):**
-    - `PARLEY_PROVIDERS=real` requires the five provider variables; `PARLEY_SMS=twilio` requires `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_PHONE_NUMBER`. Both fail fast, naming each missing variable, never values.
+    - `PARLEY_PROVIDERS=real` requires `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` and `DEEPGRAM_API_KEY`, plus `CARTESIA_API_KEY` and `CARTESIA_VOICE_ID` when `TTS_PROVIDER=cartesia`; `PARLEY_SMS=twilio` requires `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_PHONE_NUMBER`. Both fail fast, naming each missing variable, never values.
     - Tunables: `END_OF_TURN_SILENCE_MS`, `BARGE_IN_MIN_WORDS`, `BARGE_IN_ONSET_WINDOW_MS`, `TOOL_FILLER_MS`.
-    - Optional: `ANTHROPIC_EFFORT`, `DEEPGRAM_MODEL`, `CARTESIA_MODEL`.
+    - Optional: `ANTHROPIC_EFFORT`, `DEEPGRAM_MODEL`, `TTS_PROVIDER` (default `deepgram`), `DEEPGRAM_TTS_MODEL` (default `aura-2-thalia-en`), `CARTESIA_MODEL`.
   - **Logging:** Pino with redaction. Tool calls are logged by name and ok, never inputs. No transcript text at info.
   - **`pnpm measure:m1`:**
     - As in M1, plus per-turn `t_tool_start`, `t_tool_end`, `tool_ms` and `filler_spoken`, and summary `tool_ms` and `filler_spoken_turns`.
@@ -241,7 +242,7 @@ Known limits:
 - **Held answers** have turn latency that includes waiting for the previous agent turn.
 - **End-of-turn timing.** Deepgram uses 300 ms acoustic endpointing by default. An incomplete scheduling or contact fragment gets a 1.3-second continuation window. The heuristic can still miss a pause after an apparently complete thought.
 - **Echo:** echo cancellation is requested from the browser; without headphones the agent can interrupt itself, more so in fake mode.
-- **Reconnects:** a dropped Deepgram or Cartesia socket is a provider error; no reconnect yet (M6).
+- **Reconnects:** a dropped TTS socket (Aura or Cartesia) fails the turn in flight and reconnects on the next turn. A dropped Deepgram ASR socket is a provider error with no reconnect yet (M6).
 - **No auth:** the dashboard shows the demo tenant and the simulator uses isolated demo tenants (M5).
 - Calls from before M2 have no outcome and show "Not recorded" on `/calls`.
 - The gateway runs from source with tsx. pnpm is pinned to 10; TypeScript to 5.9.

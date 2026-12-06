@@ -30,6 +30,10 @@ const benchmarkSchema = z.object({
   git_sha: z.string().regex(/^[0-9a-f]{40,64}$/),
   commands: z.object({ simulator: z.string().min(1), report: z.string().min(1) }),
   method: z.literal("nearest-rank"),
+  /** Added with ADR 0007; absent from earlier reports. */
+  providers: z
+    .object({ asr: z.array(z.string()), llm: z.array(z.string()), tts: z.array(z.string()) })
+    .optional(),
   summary: z.object({
     turn_latency_ms: metric,
     barge_in_latency_ms: metric,
@@ -95,6 +99,13 @@ export const WATERFALL_STAGES = [
   ["transport", "Transport"],
 ] as const;
 
+/** Reports from before ADR 0007 did not record providers; Cartesia was the only real TTS then. */
+export function ttsLine(run: Benchmark): string {
+  const tts = run.providers?.tts ?? [];
+  if (tts.length) return `TTS: ${tts.join(", ")}.`;
+  return "TTS: not recorded in this report. Cartesia was the only real TTS provider before ADR 0007, so this run used Cartesia.";
+}
+
 const time = (ms: number | null) => (ms === null ? "—" : `${ms} ms`);
 
 function inlineCode(value: string): string {
@@ -115,6 +126,7 @@ export function renderBenchmarkMarkdown(reports: readonly Benchmark[]): string {
     "",
     "Percentiles use nearest rank. Each n counts observations with the required timestamps, or scenarios for task success.",
     "Turn latency measures caller speech end to the first agent frame sent. Barge-in measures caller speech onset to playback stop.",
+    "Each run names its TTS provider. Runs with different TTS providers are separate baselines: their TTS stages and turn latency are not comparable (ADR 0007).",
     "",
   ];
   const real = reports.filter((run) => run.mode === "real");
@@ -137,6 +149,8 @@ export function renderBenchmarkMarkdown(reports: readonly Benchmark[]): string {
       `## Real run ${run.run_id}`,
       "",
       `Source commit \`${run.git_sha}\`. [Results JSON](results/m4-bench-${run.run_id}.json) and [latency waterfall](docs/bench/waterfall-${run.run_id}.svg).`,
+      "",
+      ttsLine(run),
       "",
       ...header,
     );

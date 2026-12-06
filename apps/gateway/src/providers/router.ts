@@ -3,6 +3,7 @@ import type { Config } from "../config";
 import { AnthropicLlm } from "./anthropic";
 import { CartesiaTts } from "./cartesia";
 import { DeepgramAsr } from "./deepgram";
+import { DeepgramTts } from "./deepgram-tts";
 import {
   BOOKING_DEMO_TRANSCRIPTS,
   bookingDemoScript,
@@ -14,7 +15,7 @@ import {
 import { FakeSms } from "./sms/fake";
 import { TwilioSms } from "./sms/twilio";
 import type { SmsProvider } from "./sms/types";
-import type { LlmProvider, Providers } from "./types";
+import type { LlmProvider, Providers, TtsProvider } from "./types";
 
 // Parley's provider router: picks implementations from config.
 // PARLEY_PROVIDERS=fake (default) never touches the network.
@@ -46,11 +47,7 @@ export function createProviders(
         endOfTurnSilenceMs: config.END_OF_TURN_SILENCE_MS,
       }),
       llm: sharedLlm ?? createLlm(config),
-      tts: new CartesiaTts({
-        apiKey: required(config.CARTESIA_API_KEY, "CARTESIA_API_KEY"),
-        voiceId: required(config.CARTESIA_VOICE_ID, "CARTESIA_VOICE_ID"),
-        model: config.CARTESIA_MODEL,
-      }),
+      tts: createTts(config),
     };
   }
   if (scenario) {
@@ -79,6 +76,21 @@ export function createProviders(
     llm: new FakeLlm({ script: bookingDemoScript }),
     tts: new FakeTts(),
   };
+}
+
+/** Real-mode TTS: Deepgram Aura by default (ADR 0007), Cartesia on request. */
+export function createTts(config: Config): TtsProvider {
+  if (config.TTS_PROVIDER === "cartesia") {
+    return new CartesiaTts({
+      apiKey: required(config.CARTESIA_API_KEY, "CARTESIA_API_KEY"),
+      voiceId: required(config.CARTESIA_VOICE_ID, "CARTESIA_VOICE_ID"),
+      model: config.CARTESIA_MODEL,
+    });
+  }
+  return new DeepgramTts({
+    apiKey: required(config.DEEPGRAM_API_KEY, "DEEPGRAM_API_KEY"),
+    model: config.DEEPGRAM_TTS_MODEL,
+  });
 }
 
 /** SMS is chosen separately from voice providers: real texts need PARLEY_SMS=twilio. */

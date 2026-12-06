@@ -2,7 +2,7 @@ import type { Sql } from "@parley/db";
 import { localDate, localTime, WEEKDAY_NAMES, weekdayOf } from "@parley/shared";
 import type { AgentInput, ObservedCall } from "./score";
 
-interface CallRow {
+export interface CallRow {
   id: string;
   provider_call_id: string;
   outcome: string | null;
@@ -11,6 +11,39 @@ interface CallRow {
   status: string;
   timezone: string;
   real_sms_sent: number;
+  /** calls.providers: which ASR, LLM and TTS served the call. */
+  providers: {
+    asr?: string;
+    llm?: string;
+    llmModel?: string | null;
+    tts?: string;
+    ttsModel?: string | null;
+  } | null;
+}
+
+/** "deepgram-aura (aura-2-thalia-en)", or just the name when no model was recorded. */
+export function ttsLabel(providers: CallRow["providers"]): string | null {
+  if (!providers?.tts) return null;
+  return providers.ttsModel ? `${providers.tts} (${providers.ttsModel})` : providers.tts;
+}
+
+/** The distinct providers a run's calls used, so reports say which TTS produced them. */
+export function runProviders(rows: readonly CallRow[]) {
+  const distinct = (values: (string | null | undefined)[]) =>
+    [...new Set(values.filter((v): v is string => Boolean(v)))].sort();
+  return {
+    asr: distinct(rows.map((r) => r.providers?.asr)),
+    llm: distinct(
+      rows.map((r) =>
+        r.providers?.llm
+          ? r.providers.llmModel
+            ? `${r.providers.llm} (${r.providers.llmModel})`
+            : r.providers.llm
+          : null,
+      ),
+    ),
+    tts: distinct(rows.map((r) => ttsLabel(r.providers))),
+  };
 }
 
 const SLOT =
@@ -40,6 +73,7 @@ export function offersAlternative(text: string | null): boolean {
 export async function readCallRows(sql: Sql, callSids: string[]): Promise<CallRow[]> {
   return sql<CallRow[]>`
     select c.id, c.provider_call_id, c.outcome, c.channel, c.providers->>'mode' as mode,
+           c.providers,
            c.status, tenant.timezone,
       (select count(*)::int from sms_messages s
        join bookings b on b.id = s.booking_id and b.tenant_id = s.tenant_id
