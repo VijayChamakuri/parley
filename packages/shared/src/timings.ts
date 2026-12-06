@@ -63,6 +63,16 @@ export const EMPTY_TURN_TIMINGS: TurnTimings = {
   t_playback_start: null,
 };
 
+/** What the agent was doing when a barge-in stopped it (ADR 0009). */
+export const BARGE_IN_STAGES = [
+  "filler",
+  "template_wait",
+  "templated_text",
+  "model_text",
+  "other",
+] as const;
+export type BargeInStage = (typeof BARGE_IN_STAGES)[number];
+
 /** How an agent turn's reply was produced (ADR 0008). */
 export const ANSWER_PATHS = ["model", "templated"] as const;
 export type AnswerPath = (typeof ANSWER_PATHS)[number];
@@ -87,6 +97,16 @@ export const turnLatencyDetailsSchema = z.object({
   answer_path: z.enum(ANSWER_PATHS).optional(),
   /** ADR 0008: one entry per LLM request that reported usage; absent on older rows. */
   llm_usage: z.array(llmUsageSchema).optional(),
+  /**
+   * ADR 0009: when the first audio of the actual answer was sent: the
+   * templated answer, or the first model text after the last tool round;
+   * never the filler or a "let me check" line before a tool.
+   */
+  t_answer_audio: epochMs.optional(),
+  /** ADR 0009: tool-backed times ("HH:MM") the agent offered in this turn. */
+  offered_starts: z.array(z.string()).optional(),
+  /** ADR 0009: what was playing when the caller barged in. */
+  barge_in_stage: z.enum(BARGE_IN_STAGES).optional(),
 });
 
 export type TurnLatencyDetails = z.infer<typeof turnLatencyDetailsSchema>;
