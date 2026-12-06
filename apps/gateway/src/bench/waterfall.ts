@@ -1,6 +1,8 @@
 import {
   type Benchmark,
+  cacheLine,
   DETAILED_WATERFALL_STAGES,
+  PATHS,
   TOOL_STAGES,
   WATERFALL_STAGES,
 } from "./markdown";
@@ -29,6 +31,21 @@ export function waterfallSvg(report: Benchmark): string {
       stages.push({ label, from: 0, to: p50 ?? 0, p50, n });
     }
   }
+  // ADR 0008: whole-turn latency by answer path, also from zero.
+  const byPath = report.summary.turn_latency_by_path;
+  if (byPath) {
+    for (const [key, label] of PATHS) {
+      const { p50, n } = byPath[key];
+      stages.push({
+        label: label.replace("Turn latency, ", "Turn: "),
+        from: 0,
+        to: p50 ?? 0,
+        p50,
+        n,
+      });
+    }
+  }
+  const cache = report.summary.cache;
   const height = 288 + 44 * (stages.length - WATERFALL_STAGES.length);
   const lower = Math.min(0, ...stages.map((s) => s.to));
   const upper = Math.max(1, ...stages.map((s) => s.to));
@@ -56,15 +73,19 @@ export function waterfallSvg(report: Benchmark): string {
     `  <rect width="780" height="${height}" rx="10" fill="#F7FAFC"/>`,
     '  <g font-family="system-ui,sans-serif" fill="#152D45">',
     `    <text x="24" y="34" font-size="22" font-weight="700">Turn latency waterfall — ${xml(report.run_id)}</text>`,
-    '    <text x="24" y="55" font-size="13">Gateway timings · nearest-rank medians</text>',
+    `    <text x="24" y="55" font-size="13">Gateway timings · nearest-rank medians${
+      cache ? ` · prompt cache: ${xml(cacheLine(cache))}` : ""
+    }</text>`,
     "  </g>",
     '  <g font-family="system-ui,sans-serif" font-size="14" fill="#152D45">',
     `    <path d="M${position(0)} 71 V${height - 42}" stroke="#A7B6C5" stroke-dasharray="3 3"/>`,
     ...rows,
     `    <text x="24" y="${height - 19}" font-size="12">${
-      detail
-        ? "Stage medians are computed separately. Tool bars start at zero and can overlap the response stages."
-        : "Stage medians are computed separately. Bar offsets sum the preceding medians."
+      byPath
+        ? "Stage medians are computed separately. Tool and whole-turn bars start at zero and can overlap the response stages."
+        : detail
+          ? "Stage medians are computed separately. Tool bars start at zero and can overlap the response stages."
+          : "Stage medians are computed separately. Bar offsets sum the preceding medians."
     }</text>`,
     "  </g>",
     "</svg>",

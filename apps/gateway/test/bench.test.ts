@@ -228,7 +228,7 @@ it("reports measured stages and tool cohorts without counting a filler as model 
   expect(renderBenchmarkMarkdown([report])).toContain(
     "| First text to first TTS release | 100 ms |",
   );
-  expect(waterfallSvg(report)).toContain("Tool bars start at zero");
+  expect(waterfallSvg(report)).toContain("Tool and whole-turn bars start at zero");
   expect(waterfallSvg(report)).toContain("Speech end to turn decision");
   expect(waterfallSvg(report)).toContain("Total tool time");
 });
@@ -304,4 +304,103 @@ it("summarizes the distinct providers of a run's calls", () => {
     llm: ["anthropic (m)"],
     tts: ["deepgram-aura (aura-2-thalia-en)"],
   });
+});
+
+it("tags each turn's answer path and reports latency by path and the cache hit rate (ADR 0008)", () => {
+  const turn = actual.turns[0];
+  if (!turn) throw new Error("missing turn fixture");
+  const base = {
+    t_end_of_turn: 225,
+    t_llm_request: 250,
+    t_llm_first_text: 600,
+    t_tts_text_release: 700,
+    tool_model_ms: null,
+    tool_execution_ms: null,
+  };
+  const usage = (read: number) => ({
+    input_tokens: 100,
+    cache_read_input_tokens: read,
+    cache_creation_input_tokens: 0,
+  });
+  const score = scoreScenario(
+    scenario,
+    {
+      ...actual,
+      turns: [
+        // Before ADR 0008: no path, no usage.
+        { ...turn, latency_details: base },
+        {
+          ...turn,
+          idx: 3,
+          t_playback_start: 1100,
+          latency_details: {
+            ...base,
+            tool_model_ms: 150,
+            tool_execution_ms: 10,
+            answer_path: "templated",
+            llm_usage: [usage(300)],
+          },
+        },
+        {
+          ...turn,
+          idx: 5,
+          t_playback_start: 2100,
+          latency_details: {
+            ...base,
+            tool_model_ms: 150,
+            tool_execution_ms: 10,
+            answer_path: "model",
+            llm_usage: [usage(0), usage(300)],
+          },
+        },
+      ],
+    },
+    simulation,
+    "fake",
+  );
+  expect(score.observed?.turns.map((t) => [t.answer_path, t.path])).toEqual([
+    [null, "no_tool"],
+    ["templated", "templated"],
+    ["model", "model_with_tool"],
+  ]);
+  const summary = summarizeScores([score]);
+  expect(summary.turn_latency_by_path).toMatchObject({
+    templated: { n: 1, p50: 1000 },
+    model_with_tool: { n: 1, p50: 2000 },
+    no_tool: { n: 1, p50: 800 },
+  });
+  expect(summary.cache).toEqual({
+    requests: 3,
+    requests_with_cache_read: 2,
+    request_hit_rate: 2 / 3,
+    input_tokens: 900,
+    cache_read_input_tokens: 600,
+    token_hit_rate: 600 / 900,
+  });
+  const report = { ...benchmark, summary };
+  const markdown = renderBenchmarkMarkdown([report]);
+  expect(markdown).toContain("| Turn latency, templated answer | 1000 ms | 1000 ms | — | 1 |");
+  expect(markdown).toContain("| Turn latency, model answer after a tool | 2000 ms |");
+  expect(markdown).toContain("| Turn latency, no tool | 800 ms |");
+  expect(markdown).toContain(
+    "| Prompt cache | — | — | 2 of 3 requests read from cache (67%), 67% of input tokens | 3 |",
+  );
+  const svg = waterfallSvg(report);
+  expect(svg).toContain("Turn: templated answer");
+  expect(svg).toContain("prompt cache: 2 of 3 requests read from cache (67%)");
+});
+
+it("reports no cache rate when no request reported usage, and renders old reports without the new rows", () => {
+  const score = scoreScenario(scenario, actual, simulation, "fake");
+  expect(summarizeScores([score]).cache).toMatchObject({
+    requests: 0,
+    request_hit_rate: null,
+    token_hit_rate: null,
+  });
+  // `benchmark` predates ADR 0008: no path or cache fields.
+  expect(benchmark.summary).not.toHaveProperty("turn_latency_by_path");
+  const markdown = renderBenchmarkMarkdown([benchmark]);
+  expect(markdown).not.toContain("templated");
+  expect(markdown).not.toContain("Prompt cache");
+  expect(waterfallSvg(benchmark)).not.toContain("prompt cache");
 });
