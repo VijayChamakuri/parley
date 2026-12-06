@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 288" role="img" aria-labelledby="title desc">
+  <title id="title">Turn latency waterfall — real-02</title>
+  <desc id="desc">Nearest-rank median latency by stage. Each row includes its sample count.</desc>
+  <rect width="780" height="288" rx="10" fill="#F7FAFC"/>
+  <g font-family="system-ui,sans-serif" fill="#152D45">
+    <text x="24" y="34" font-size="22" font-weight="700">Turn latency waterfall — real-02</text>
+    <text x="24" y="55" font-size="13">Gateway timings · nearest-rank medians</text>
+  </g>
+  <g font-family="system-ui,sans-serif" font-size="14" fill="#152D45">
+    <path d="M221 71 V246" stroke="#A7B6C5" stroke-dasharray="3 3"/>
+    <text x="24" y="94">ASR finalization</text><rect x="221" y="78" width="98" height="22" rx="3" fill="#165D91"/><text x="679" y="94" text-anchor="end">615 ms</text><text x="750" y="94" text-anchor="end">n=47</text>
+    <text x="24" y="138">LLM first token</text><rect x="319" y="122" width="159" height="22" rx="3" fill="#06745B"/><text x="679" y="138" text-anchor="end">995 ms</text><text x="750" y="138" text-anchor="end">n=42</text>
+    <text x="24" y="182">TTS first byte</text><rect x="478" y="166" width="143" height="22" rx="3" fill="#62509F"/><text x="679" y="182" text-anchor="end">895 ms</text><text x="750" y="182" text-anchor="end">n=42</text>
+    <text x="24" y="226">Transport</text><rect x="621" y="210" width="2" height="22" rx="3" fill="#A34D0C"/><text x="679" y="226" text-anchor="end">0 ms</text><text x="750" y="226" text-anchor="end">n=61</text>
+    <text x="24" y="269" font-size="12">Stage medians are computed separately. Bar offsets sum the preceding medians.</text>
+  </g>
+</svg>
