@@ -118,6 +118,19 @@ Tool model time includes rounds that invoke tools. Tool execution is measured se
 
 `pnpm load` drives synthetic callers over the local Twilio media protocol against one gateway with fake ASR, LLM and TTS, stepping concurrency up. It measures the gateway itself, not provider rate limits, provider latency, network or real telephony. Capacity is the highest step that passes the thresholds fixed in ADR 0011 before any run: no failed call, turn latency p95 at most 250 ms above the 1-call step, and event-loop lag p99 at most 50 ms.
 
-| Machine | Capacity | Command |
-| --- | --- | --- |
-| [machine] | [concurrent calls] | [command] |
+### Load run load-m6
+
+Source commit `a48b5cd2b19356efffbbc7f71ea94410010bae15`. [Results JSON](results/m6-load-load-m6.json).
+
+Machine: Apple M2, 8 cores, 8 GB, darwin 27.3.0, Node v24.19.0.
+
+Capacity: **150** concurrent calls on Apple M2, 8 cores, 8 GB (fake providers); the next step failed. Command: `pnpm load --run-id load-m6 --steps 1,25,50,100,150,200,300`.
+
+| Calls | Completed | Failed | Turn p50 | Turn p95 | Turns (n) | Loop lag p99 | CPU mean | RSS max | Passed |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 1 | 0 | 450 ms | 459 ms | 3 | 16.99 ms | 4.4% | 254.1 MB | yes |
+| 25 | 25 | 0 | 425 ms | 439 ms | 75 | 20.04 ms | 27.1% | 255.7 MB | yes |
+| 50 | 50 | 0 | 412 ms | 435 ms | 150 | 12.46 ms | 36.3% | 286.5 MB | yes |
+| 100 | 100 | 0 | 414 ms | 436 ms | 300 | 12.48 ms | 48.2% | 363.3 MB | yes |
+| 150 | 150 | 0 | 428 ms | 508 ms | 450 | 14.42 ms | 58.4% | 415.2 MB | yes |
+| 200 | 200 | 0 | 431 ms | 936 ms | 600 | 31.56 ms | 64.3% | 482 MB | no (turn_latency_p95) |

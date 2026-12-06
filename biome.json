@@ -15,7 +15,8 @@
       "!**/next-env.d.ts",
       "!**/*.md",
       "!results/m4-sim-*.json",
-      "!results/m4-bench-*.json"
+      "!results/m4-bench-*.json",
+      "!results/m6-load-*.json"
     ]
   },
   "formatter": {
