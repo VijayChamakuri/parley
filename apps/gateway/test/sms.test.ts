@@ -55,9 +55,8 @@ describe("SMS providers", () => {
       error: null,
     });
     expect(calls[0]?.url).toBe("https://api.twilio.com/2010-04-01/Accounts/AC123/Messages.json");
-    expect((calls[0]?.init.headers as Record<string, string>).Authorization).toBe(
-      `Basic ${Buffer.from("AC123:tok").toString("base64")}`,
-    );
+    const headers = (calls[0]?.init.headers ?? {}) as Record<string, string>;
+    expect(headers.Authorization).toBe(`Basic ${Buffer.from("AC123:tok").toString("base64")}`);
     expect(String(calls[0]?.init.body)).toBe("To=%2B13175550100&From=%2B13175550199&Body=hi");
   });
 
