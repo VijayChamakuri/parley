@@ -9,7 +9,7 @@ export default function Home() {
       <header className="flex flex-col gap-2">
         <h1 className="text-4xl font-semibold tracking-tight">Parley</h1>
         <p className="text-zinc-600 dark:text-zinc-400">
-          AI voice receptionist for small service businesses. Milestone M1: browser voice loop.
+          AI voice receptionist for small service businesses. Milestone M2: tools and dashboard.
         </p>
       </header>
       <GatewayStatus gatewayUrl={GATEWAY_URL} />

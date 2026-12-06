@@ -54,6 +54,7 @@ export function TalkClient({ gatewayUrl }: { gatewayUrl: string }) {
   const [lines, setLines] = useState<Line[]>([]);
   const [partial, setPartial] = useState("");
   const [turns, setTurns] = useState<TurnTimingsMessage[]>([]);
+  const [toolCalls, setToolCalls] = useState<{ turnIdx: number; name: string; ok: boolean }[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   const ws = useRef<WebSocket | null>(null);
@@ -121,6 +122,9 @@ export function TalkClient({ gatewayUrl }: { gatewayUrl: string }) {
           ),
         );
         return;
+      case "tool.call":
+        setToolCalls((ts) => [...ts, { turnIdx: msg.turnIdx, name: msg.name, ok: msg.ok }]);
+        return;
       case "error":
         setError(`${msg.code}: ${msg.message}`);
         return;
@@ -131,6 +135,7 @@ export function TalkClient({ gatewayUrl }: { gatewayUrl: string }) {
     setError(null);
     setLines([]);
     setTurns([]);
+    setToolCalls([]);
     setPartial("");
     setStatus("connecting");
     // Create the AudioContext inside the click so the browser allows playback.
@@ -253,6 +258,14 @@ export function TalkClient({ gatewayUrl }: { gatewayUrl: string }) {
                 </span>
               )}
             </p>
+            {l.role === "agent" &&
+              toolCalls
+                .filter((c) => c.turnIdx === l.turnIdx)
+                .map((c, i) => (
+                  <div key={`${c.name}-${i}`} className="mt-1 text-xs text-zinc-500">
+                    used {c.name.replaceAll("_", " ")}: {c.ok ? "ok" : "failed"}
+                  </div>
+                ))}
           </div>
         ))}
         {partial && <p className="self-end text-right italic text-zinc-500">{partial}…</p>}
@@ -331,6 +344,10 @@ function LatencyOverlay({ turns }: { turns: TurnTimingsMessage[] }) {
               </span>
               <span className="font-mono tabular-nums">
                 {t.turnLatencyMs === null ? "no audio" : `${t.turnLatencyMs} ms`}
+                {t.toolMs !== null && (
+                  <span className="ml-3 text-zinc-500">tools {t.toolMs} ms</span>
+                )}
+                {t.fillerSpoken && <span className="ml-3 text-zinc-500">filler</span>}
                 {t.bargeInLatencyMs !== null && (
                   <span className="ml-3 text-amber-600 dark:text-amber-400">
                     barge-in {t.bargeInLatencyMs} ms
