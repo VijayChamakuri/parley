@@ -72,6 +72,9 @@ describe("collectM1Results", () => {
         endReason,
         eotTrigger,
         bargeInSource: endReason === "barge_in" ? "final" : null,
+        tToolStart: null,
+        tToolEnd: null,
+        fillerSpoken: false,
         tBargeInStart: bargeIn === null ? null : base + 2000,
         tPlaybackStop: bargeIn === null ? null : base + 2000 + bargeIn,
       });
@@ -93,6 +96,9 @@ describe("collectM1Results", () => {
       endReason: "completed",
       eotTrigger: "speech_final",
       bargeInSource: null,
+      tToolStart: null,
+      tToolEnd: null,
+      fillerSpoken: false,
       tBargeInStart: null,
       tPlaybackStop: null,
     });
