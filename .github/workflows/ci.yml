@@ -32,6 +32,9 @@ jobs:
           --health-retries 30
     env:
       DATABASE_URL: postgres://parley:parley_dev@localhost:5433/parley
+      # The app role (ADR 0010): pnpm db:migrate creates it and sets this password.
+      POSTGRES_APP_PASSWORD: parley_app_dev
+      DATABASE_URL_APP: postgres://parley_app:parley_app_dev@localhost:5433/parley
       PARLEY_PROVIDERS: fake
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,7 +48,11 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm db:migrate
       - run: pnpm db:seed
+      - name: Tenant isolation tests (row-level security, as parley_app)
+        run: pnpm --filter @parley/db exec vitest run test/isolation.test.ts
       - run: pnpm test
+      - name: Retention dry run
+        run: pnpm retention:run --dry-run
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Install simulator
         working-directory: sim
