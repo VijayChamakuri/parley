@@ -37,10 +37,14 @@ export function formatMs(ms: number | null): string {
 
 /** Outcome label; a call without an outcome is still running or ended before M2. */
 export function outcomeDisplay(
-  outcome: "booked" | "no_booking" | "abandoned" | "error" | null,
+  outcome: "booked" | "no_booking" | "abandoned" | "error" | "transferred" | "voicemail" | null,
   status: "in_progress" | "completed" | "failed",
 ): { label: string; tone: Tone } {
   switch (outcome) {
+    case "transferred":
+      return { label: "Transferred", tone: "good" };
+    case "voicemail":
+      return { label: "Voicemail", tone: "warn" };
     case "booked":
       return { label: "Booked", tone: "good" };
     case "no_booking":
@@ -80,3 +84,16 @@ export const TONE_CLASSES: Record<Tone, string> = {
   warn: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300",
   bad: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300",
 };
+
+const VOICEMAIL_REASONS: Record<string, string> = {
+  requested: "the caller asked to leave a message",
+  no_transfer_number: "the caller asked for a person and no transfer number is set",
+  over_capacity: "all lines were busy",
+  draining: "the gateway was shutting down",
+  failure: "a voice provider failed",
+};
+
+/** Why a call became a voicemail, in words (M6). */
+export function voicemailReasonText(reason: string | null): string | null {
+  return reason ? (VOICEMAIL_REASONS[reason] ?? reason) : null;
+}

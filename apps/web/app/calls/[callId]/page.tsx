@@ -9,6 +9,7 @@ import {
   formatMs,
   formatTime,
   outcomeDisplay,
+  voicemailReasonText,
 } from "../../../lib/format";
 import { requirePageSession } from "../../../lib/session";
 import { viewCall } from "../../../lib/views";
@@ -56,6 +57,17 @@ export default async function CallPage({
                   Show full number
                 </Link>
               )}
+            </span>
+          )}
+          {call.outcome === "voicemail" && (
+            <span className="text-zinc-600 dark:text-zinc-400">
+              Voicemail: {voicemailReasonText(call.voicemailReason)}. The message is the last caller
+              turn and the recording.
+            </span>
+          )}
+          {call.outcome === "transferred" && call.transferToLast4 && (
+            <span className="text-zinc-600 dark:text-zinc-400">
+              Transferred to the number ending {call.transferToLast4}
             </span>
           )}
           {owner && (

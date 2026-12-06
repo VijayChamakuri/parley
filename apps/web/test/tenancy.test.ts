@@ -7,6 +7,7 @@ import { createUser, login, resolveSession } from "@parley/db/auth";
 import { DEMO_TENANT_ID } from "@parley/db/constants";
 import { createAppTestDatabase } from "@parley/db/testing";
 import { LocalRecordingStore } from "@parley/recordings";
+import { verifyTalkToken } from "@parley/shared/talk-token";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { GET as getBooking } from "../app/api/bookings/[bookingId]/route";
@@ -14,6 +15,7 @@ import { GET as getPhone } from "../app/api/calls/[callId]/phone/route";
 import { GET as getCall } from "../app/api/calls/[callId]/route";
 import { GET as getRecording } from "../app/api/recordings/[callId]/route";
 import { POST as webhook } from "../app/api/stripe/webhook/route";
+import { GET as talkToken } from "../app/api/talk-token/route";
 import { POST as logout } from "../app/logout/route";
 import { SESSION_COOKIE } from "../lib/auth";
 import { signStripePayload } from "../lib/billing";
@@ -297,5 +299,22 @@ describe("Stripe webhook (test mode)", () => {
       result: "ignored",
     });
     expect(await planOf()).toBe(before);
+  });
+});
+
+describe("/talk token (M6)", () => {
+  it("signs the signed-in user's tenant, and refuses without a session", async () => {
+    const secret = "t".repeat(40);
+    process.env.TALK_TOKEN_SECRET = secret;
+    try {
+      expect((await talkToken(req("/api/talk-token"))).status).toBe(401);
+      const res = await talkToken(req("/api/talk-token", cookies.ownerB));
+      const { token } = (await res.json()) as { token: string };
+      expect(verifyTalkToken(token, secret)).toBe(tenantB);
+    } finally {
+      delete process.env.TALK_TOKEN_SECRET;
+    }
+    const none = await talkToken(req("/api/talk-token", cookies.ownerB));
+    expect(await none.json()).toEqual({ token: null });
   });
 });

@@ -6,6 +6,7 @@ import {
   formatMs,
   formatTime,
   outcomeDisplay,
+  voicemailReasonText,
 } from "../lib/format";
 
 const TZ = "America/Indiana/Indianapolis";
@@ -30,6 +31,13 @@ describe("dashboard formatting", () => {
   it("labels outcomes, including calls without one", () => {
     expect(outcomeDisplay("booked", "completed")).toEqual({ label: "Booked", tone: "good" });
     expect(outcomeDisplay("error", "failed")).toEqual({ label: "Error", tone: "bad" });
+    expect(outcomeDisplay("voicemail", "completed")).toEqual({ label: "Voicemail", tone: "warn" });
+    expect(outcomeDisplay("transferred", "completed")).toEqual({
+      label: "Transferred",
+      tone: "good",
+    });
+    expect(voicemailReasonText("over_capacity")).toBe("all lines were busy");
+    expect(voicemailReasonText(null)).toBeNull();
     expect(outcomeDisplay("abandoned", "completed").label).toBe("Abandoned");
     expect(outcomeDisplay("no_booking", "completed").label).toBe("No booking");
     expect(outcomeDisplay(null, "in_progress").label).toBe("In progress");
