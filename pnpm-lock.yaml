@@ -60,6 +60,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@parley/db':
+        specifier: workspace:*
+        version: link:../../packages/db
       '@parley/shared':
         specifier: workspace:*
         version: link:../../packages/shared

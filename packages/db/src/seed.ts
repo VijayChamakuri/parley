@@ -1,10 +1,10 @@
 import { DEMO_BUSINESS_CONFIG, DEMO_TIME_ZONE } from "@parley/shared";
 import { sql } from "drizzle-orm";
 import type { Db } from "./client";
+import { DEMO_TENANT_ID, DEMO_TENANT_NAME } from "./constants";
 import { tenants } from "./schema";
 
-export const DEMO_TENANT_ID = "00000000-0000-4000-8000-000000000001";
-export const DEMO_TENANT_NAME = "Demo Barbershop";
+export { DEMO_TENANT_ID, DEMO_TENANT_NAME };
 
 /**
  * Create the demo tenant with its time zone, hours and services. Safe to run
