@@ -24,10 +24,10 @@ import { encodeMulaw } from "../src/audio/mulaw";
 import { loadConfig } from "../src/config";
 import { createLogger } from "../src/logger";
 import { bookingDemoScript, FakeAsr, FakeLlm, FakeTts } from "../src/providers/fake";
-import type { LlmProvider } from "../src/providers/types";
+import type { AsrProvider, LlmProvider } from "../src/providers/types";
 import { FakeTelephony } from "../src/telephony/control";
 import { createStreamToken } from "../src/telephony/stream-token";
-import { HangingLlm } from "./flaky-providers";
+import { FlakyAsr, HangingLlm } from "./flaky-providers";
 import { pause, waitFor } from "./voice-helpers";
 
 // M6 phone-path behaviour against real Postgres as the app role: voicemail,
@@ -62,7 +62,12 @@ afterAll(async () => {
 });
 
 async function startApp(
-  opts: { env?: Record<string, string>; llm?: () => LlmProvider; telephony?: FakeTelephony } = {},
+  opts: {
+    env?: Record<string, string>;
+    llm?: () => LlmProvider;
+    telephony?: FakeTelephony;
+    asr?: () => AsrProvider;
+  } = {},
 ) {
   app = await buildApp({
     sql: db.app,
@@ -76,14 +81,16 @@ async function startApp(
     sessions: {
       providers: () => ({
         mode: "fake",
-        asr: new FakeAsr({
-          partialEveryMs: 20,
-          endpointingMs: 40,
-          transcripts: [
-            "Can I talk to a person?",
-            "My card is 4111 1111 1111 1111, please call me back at 317-555-0100.",
-          ],
-        }),
+        asr:
+          opts.asr?.() ??
+          new FakeAsr({
+            partialEveryMs: 20,
+            endpointingMs: 40,
+            transcripts: [
+              "Can I talk to a person?",
+              "My card is 4111 1111 1111 1111, please call me back at 317-555-0100.",
+            ],
+          }),
         llm: opts.llm?.() ?? new FakeLlm({ script: bookingDemoScript }),
         tts: new FakeTts({ firstChunkDelayMs: 5, msPerChar: 2, chunkMs: 31 }),
       }),
@@ -330,6 +337,36 @@ describe("failure fallback on a phone call", () => {
       voicemail_reason: "failure",
       failure_stage: "llm",
       failure_count: 1,
+    });
+    expect(await turnTexts(call?.id ?? "")).toContain(`agent: ${FAILURE_VOICEMAIL_LINE}`);
+  });
+
+  it("an ASR reconnect that cannot even start gets the fallback line, then voicemail", async () => {
+    let asr: FlakyAsr | undefined;
+    const server = await startApp({
+      asr: () => {
+        asr = new FlakyAsr({ partialEveryMs: 20, endpointingMs: 40, transcripts: ["Hello?"] });
+        return asr;
+      },
+    });
+    const client = await connect(server);
+    await waitFor(() => client.marks().includes("turn-0-greeting"), { label: "greeting" });
+    if (!asr) throw new Error("no asr");
+    asr.throwNextStarts = 1;
+    asr.drop();
+    await waitFor(() => client.marks().some((m) => m.endsWith("-line")), {
+      timeoutMs: 4000,
+      label: "fallback line",
+    });
+    await pause(50);
+    client.stop();
+    await client.closed;
+    await vi.waitFor(async () => expect((await callRow(client.callSid))?.status).toBe("completed"));
+    const call = await callRow(client.callSid);
+    expect(call).toMatchObject({
+      outcome: "voicemail",
+      voicemail_reason: "failure",
+      failure_stage: "asr",
     });
     expect(await turnTexts(call?.id ?? "")).toContain(`agent: ${FAILURE_VOICEMAIL_LINE}`);
   });

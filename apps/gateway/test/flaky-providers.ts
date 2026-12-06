@@ -23,6 +23,8 @@ export class FlakyAsr implements AsrProvider {
   readonly written: number[] = [];
   /** The next this-many streams fail right after they start (a failed reconnect). */
   failNextStarts = 0;
+  /** The next this-many start() calls throw (the reconnect cannot even open a stream). */
+  throwNextStarts = 0;
   private current: { events: AsrEvents; dead: boolean } | null = null;
 
   constructor(options: FakeAsrOptions = {}) {
@@ -30,6 +32,11 @@ export class FlakyAsr implements AsrProvider {
   }
 
   start(events: AsrEvents, format: AudioFormat): AsrStream {
+    if (this.throwNextStarts > 0) {
+      this.throwNextStarts -= 1;
+      this.starts += 1;
+      throw new Error("asr start threw");
+    }
     const index = this.starts++;
     this.written[index] = 0;
     const stream = this.inner.start(events, format);
