@@ -25,7 +25,7 @@ const configSchema = z
       .min(1, { error: "is required" })
       .refine((v) => /^postgres(ql)?:\/\//.test(v), { error: "must be a postgres:// URL" }),
     GATEWAY_HOST: z.string().min(1).default("127.0.0.1"),
-    GATEWAY_PORT: z.coerce.number().int().min(1).max(65535).default(8787),
+    GATEWAY_PORT: z.coerce.number().int().min(1).max(65535).default(8788),
     WEB_PORT: z.coerce.number().int().min(1).max(65535).default(3100),
     PARLEY_PROVIDERS: providerModeSchema.default("fake"),
     /** End the caller's turn after this much silence following a final ASR segment; 0 disables. */

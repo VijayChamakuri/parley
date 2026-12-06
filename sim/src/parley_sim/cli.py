@@ -11,7 +11,7 @@ import urllib.request
 
 from parley_sim import __version__
 
-DEFAULT_GATEWAY_URL = "http://localhost:8787"
+DEFAULT_GATEWAY_URL = "http://localhost:8788"
 GATEWAY_SERVICE = "parley-gateway"
 
 

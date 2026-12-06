@@ -7,7 +7,7 @@ describe("config", () => {
   it("parses a minimal env with defaults", () => {
     expect(loadConfig({ DATABASE_URL: DB })).toMatchObject({
       DATABASE_URL: DB,
-      GATEWAY_PORT: 8787,
+      GATEWAY_PORT: 8788,
       WEB_PORT: 3100,
       PARLEY_PROVIDERS: "fake",
       PARLEY_ENV: "development",

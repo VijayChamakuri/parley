@@ -230,7 +230,6 @@ Known limits:
 - **Echo:** echo cancellation is requested from the browser; without headphones the agent can interrupt itself, more so in fake mode.
 - **Reconnects:** a dropped Deepgram or Cartesia socket is a provider error; no reconnect yet (M6).
 - **No auth:** every session and the dashboard use the demo tenant (M5).
-- **Port 8787 conflict:** another local Docker stack on the owner's Mac publishes 8787. Workaround: set `GATEWAY_PORT`, `NEXT_PUBLIC_GATEWAY_URL` and `PARLEY_GATEWAY_URL` in `.env` to a free port.
 - Calls from before M2 have no outcome and show "Not recorded" on `/calls`.
 - The gateway has no production bundle (M3). pnpm is pinned to 10; TypeScript to 5.9.
 
@@ -268,7 +267,7 @@ Never bind these default host ports: 5432, 3000, 6379, 9090, 3200, 4317, 4318. T
 | Service                   | Host port    |
 | ------------------------- | ------------ |
 | Postgres                  | 5433         |
-| Gateway                   | 8787         |
+| Gateway                   | 8788         |
 | Web                       | 3100         |
 | Redis (reserved)          | 6380         |
 | OTel collector (reserved) | 14317, 14318 |

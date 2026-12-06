@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { GatewayStatus } from "./gateway-status";
 
-const GATEWAY_URL = process.env.NEXT_PUBLIC_GATEWAY_URL ?? "http://localhost:8787";
+const GATEWAY_URL = process.env.NEXT_PUBLIC_GATEWAY_URL ?? "http://localhost:8788";
 
 export default function Home() {
   return (
