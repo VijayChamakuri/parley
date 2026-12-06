@@ -26,9 +26,6 @@ importers:
       '@anthropic-ai/sdk':
         specifier: ^1.17.0
         version: 1.17.0(zod@4.6.7)
-      '@aws-sdk/client-s3':
-        specifier: ^3.1185.0
-        version: 3.1185.0
       '@fastify/cors':
         specifier: ^11.4.3
         version: 11.4.3
@@ -38,6 +35,9 @@ importers:
       '@parley/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@parley/recordings':
+        specifier: workspace:*
+        version: link:../../packages/recordings
       '@parley/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -66,9 +66,9 @@ importers:
       '@parley/db':
         specifier: workspace:*
         version: link:../../packages/db
-      '@parley/gateway':
+      '@parley/recordings':
         specifier: workspace:*
-        version: link:../gateway
+        version: link:../../packages/recordings
       '@parley/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -113,6 +113,15 @@ importers:
       tsx:
         specifier: ^4.23.15
         version: 4.23.15
+
+  packages/recordings:
+    dependencies:
+      '@aws-sdk/client-s3':
+        specifier: ^3.1185.0
+        version: 3.1185.0
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
 
   packages/shared:
     dependencies:

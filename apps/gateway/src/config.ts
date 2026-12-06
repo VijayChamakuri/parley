@@ -1,6 +1,6 @@
+import { recordingS3Config } from "@parley/recordings";
 import { providerModeSchema, twilioAccountSidSchema } from "@parley/shared";
 import { z } from "zod";
-import { recordingS3Config } from "./recordings/store";
 
 /** Variables that must be set when PARLEY_PROVIDERS=real. Fake mode needs none. */
 /** Variables that must be set when PARLEY_SMS=twilio. */

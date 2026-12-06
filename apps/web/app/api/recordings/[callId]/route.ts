@@ -4,7 +4,7 @@ import {
   createRecordingStore,
   type RecordingStorage,
   type RecordingStore,
-} from "@parley/gateway/recordings";
+} from "@parley/recordings";
 import { db } from "../../../../lib/db";
 
 export const runtime = "nodejs";

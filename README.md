@@ -105,7 +105,7 @@ Local WAV files are private to the user running the gateway and are gitignored. 
 
 ### Optional Twilio setup — needs a paid Twilio account
 
-A real phone call is deferred to a later milestone. These steps require an owned, voice-capable number on a paid account. See [ADR 0004](docs/adr/0004-phone-line-local.md).
+A real phone call and Fly.io deployment are out of scope. These steps require an owned, voice-capable number on a paid account. See [ADR 0004](docs/adr/0004-phone-line-local.md).
 
 1. Download the Apple Silicon `cloudflared` binary using [Cloudflare's macOS instructions](https://developers.cloudflare.com/tunnel/downloads/). Start a quick tunnel to the local gateway and keep the terminal open.
 
