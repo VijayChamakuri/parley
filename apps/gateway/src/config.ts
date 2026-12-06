@@ -10,13 +10,18 @@ export const TWILIO_VARS = [
   "TWILIO_PHONE_NUMBER",
 ] as const;
 
+/** Variables PARLEY_PROVIDERS=real always needs. Deepgram serves both ASR and the default TTS. */
 export const REAL_PROVIDER_VARS = [
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_MODEL",
   "DEEPGRAM_API_KEY",
-  "CARTESIA_API_KEY",
-  "CARTESIA_VOICE_ID",
 ] as const;
+
+/** Extra variables for real mode with TTS_PROVIDER=cartesia. */
+export const CARTESIA_VARS = ["CARTESIA_API_KEY", "CARTESIA_VOICE_ID"] as const;
+
+/** Default Aura 2 English voice, from Deepgram's TTS docs. */
+export const DEFAULT_DEEPGRAM_TTS_MODEL = "aura-2-thalia-en";
 
 const configSchema = z
   .object({
@@ -63,6 +68,9 @@ const configSchema = z
     ANTHROPIC_EFFORT: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
     DEEPGRAM_API_KEY: z.string().optional(),
     DEEPGRAM_MODEL: z.string().min(1).default("nova-3"),
+    /** Real-mode voice: deepgram (Aura, default; ADR 0007) or cartesia. */
+    TTS_PROVIDER: z.enum(["deepgram", "cartesia"]).default("deepgram"),
+    DEEPGRAM_TTS_MODEL: z.string().min(1).default(DEFAULT_DEEPGRAM_TTS_MODEL),
     CARTESIA_API_KEY: z.string().optional(),
     CARTESIA_VOICE_ID: z.string().optional(),
     CARTESIA_MODEL: z.string().min(1).default("sonic-3"),
@@ -75,6 +83,12 @@ const configSchema = z
     };
     if (cfg.PARLEY_PROVIDERS === "real") {
       requireAll(REAL_PROVIDER_VARS, "is required when PARLEY_PROVIDERS=real");
+      if (cfg.TTS_PROVIDER === "cartesia") {
+        requireAll(
+          CARTESIA_VARS,
+          "is required when PARLEY_PROVIDERS=real and TTS_PROVIDER=cartesia",
+        );
+      }
     }
     if (cfg.PARLEY_RECORDINGS === "s3") {
       const s3 = recordingS3Config(cfg);
