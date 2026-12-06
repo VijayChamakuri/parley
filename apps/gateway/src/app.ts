@@ -114,7 +114,7 @@ export async function buildApp({
       phone && simulation ? simulationTenantId(phone.providerCallId) : DEMO_TENANT_ID;
     return new CallSession({
       tenantId,
-      providers: sessions.providers?.() ?? createProviders(config, scenario, sharedLlm),
+      providers: sessions.providers?.() ?? createProviders(config, scenario, sharedLlm, log),
       store,
       transport,
       log,

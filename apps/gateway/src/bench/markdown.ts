@@ -55,6 +55,11 @@ const benchmarkSchema = z.object({
     turn_latency_by_path: z
       .object({ templated: metric, model_with_tool: metric, no_tool: metric })
       .optional(),
+    /** Added with ADR 0009; absent from earlier reports. */
+    answer_latency_ms: metric.optional(),
+    answer_latency_by_path: z
+      .object({ templated: metric, model_with_tool: metric, no_tool: metric })
+      .optional(),
     /** Added with ADR 0008; absent from earlier reports. */
     cache: z
       .object({
@@ -205,6 +210,19 @@ export function renderBenchmarkMarkdown(reports: readonly Benchmark[]): string {
     if (summary.turn_latency_by_path) {
       for (const [key, label] of PATHS)
         lines.push(latency(label, summary.turn_latency_by_path[key]));
+    }
+    if (summary.answer_latency_ms && summary.answer_latency_ms.n > 0) {
+      lines.push(latency("Time to answer", summary.answer_latency_ms));
+      if (summary.answer_latency_by_path) {
+        for (const [key, label] of PATHS) {
+          lines.push(
+            latency(
+              label.replace("Turn latency", "Time to answer"),
+              summary.answer_latency_by_path[key],
+            ),
+          );
+        }
+      }
     }
     if (summary.cache) {
       lines.push(

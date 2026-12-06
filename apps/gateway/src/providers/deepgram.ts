@@ -23,6 +23,18 @@ export interface DeepgramOptions {
   utteranceEndMs?: number;
   /** Gateway-side silence timer after a final segment; 0 disables it. */
   endOfTurnSilenceMs: number;
+  /**
+   * LOG_ASR_SEGMENTS (ADR 0009): log every Results message with its words
+   * and timings. Logs caller words, so it is off by default; local diagnosis only.
+   */
+  logSegments?: boolean;
+  log?: AsrLog;
+}
+
+/** The logger calls the ASR stream makes (a Pino logger fits). */
+export interface AsrLog {
+  info(obj: object, msg: string): void;
+  warn(obj: object, msg: string): void;
 }
 
 export class DeepgramAsr implements AsrProvider {
@@ -36,6 +48,8 @@ export class DeepgramAsr implements AsrProvider {
 }
 
 interface DeepgramWord {
+  word?: string;
+  punctuated_word?: string;
   start?: number;
   end?: number;
 }
@@ -58,11 +72,15 @@ class DeepgramStream implements AsrStream {
   private readonly keepAlive: NodeJS.Timeout;
   private readonly gate: EndOfTurnGate;
   private lastWordEndS: number | undefined;
+  /** Words of the latest interim result, to check the final against. */
+  private lastInterim: DeepgramWord[] = [];
+  /** Interim words after the last final's end: they should open the next final. */
+  private carried: DeepgramWord[] = [];
   private closed = false;
 
   constructor(
     private readonly events: AsrEvents,
-    options: DeepgramOptions,
+    private readonly options: DeepgramOptions,
     format: AudioFormat,
   ) {
     this.maxPendingBytes = audioSampleRate(format) * (format === "mulaw8k" ? 1 : 2) * 5;
@@ -150,15 +168,33 @@ class DeepgramStream implements AsrStream {
       case "Results": {
         const alt = msg.channel?.alternatives?.[0];
         const text = alt?.transcript?.trim() ?? "";
-        const firstWordS = alt?.words?.[0]?.start;
+        const words = alt?.words ?? [];
+        const firstWordS = words[0]?.start;
         const audioStartOffsetMs = firstWordS === undefined ? undefined : firstWordS * 1000;
+        if (this.options.logSegments) {
+          this.options.log?.info(
+            {
+              is_final: msg.is_final === true,
+              speech_final: msg.speech_final === true,
+              transcript: text,
+              words: words.map((w) => ({
+                word: w.punctuated_word ?? w.word,
+                start: w.start,
+                end: w.end,
+              })),
+            },
+            "asr segment",
+          );
+        }
         if (!msg.is_final) {
+          this.lastInterim = words;
           if (text) {
             this.gate.partial(text);
             this.events.onPartial({ text, audioStartOffsetMs });
           }
           return;
         }
+        this.checkFinalAgainstInterim(words);
         if (text) {
           this.lastWordEndS = alt?.words?.at(-1)?.end ?? this.lastWordEndS;
           this.events.onFinal({ text, audioStartOffsetMs });
@@ -168,6 +204,7 @@ class DeepgramStream implements AsrStream {
         return;
       }
       case "UtteranceEnd":
+        this.lastInterim = [];
         if (msg.last_word_end !== undefined) {
           if (msg.last_word_end < 0 || msg.last_word_end < (this.lastWordEndS ?? 0)) return;
           this.lastWordEndS = msg.last_word_end;
@@ -178,5 +215,40 @@ class DeepgramStream implements AsrStream {
         this.events.onError(new Error(`Deepgram: ${msg.description ?? "error"}`));
         return;
     }
+  }
+
+  /**
+   * ADR 0009: a word Deepgram showed in an interim result but left out of
+   * every final is lost to the gateway. Two checks, logging counts only
+   * (never words), so a real run can tell ASR drops apart:
+   *   - interim words inside the final's span that the final lacks;
+   *   - interim words after the final's end that the next final does not
+   *     cover: the word fell between two finals.
+   */
+  private checkFinalAgainstInterim(final: DeepgramWord[]): void {
+    const interim = this.lastInterim;
+    this.lastInterim = [];
+    const from = final[0]?.start;
+    const to = final.at(-1)?.end;
+    if (from === undefined || to === undefined) return;
+    const timed = (w: DeepgramWord): w is DeepgramWord & { start: number; end: number } =>
+      w.start !== undefined && w.end !== undefined;
+
+    const between = this.carried.filter((w) => timed(w) && w.end <= from + 0.05).length;
+    this.carried = [];
+    if (between > 0) {
+      this.options.log?.warn({ lostWords: between }, "asr words lost between finals");
+    }
+
+    const inSpan = interim.filter(
+      (w) => timed(w) && w.start >= from - 0.05 && w.end <= to + 0.05,
+    ).length;
+    if (inSpan > final.length) {
+      this.options.log?.warn(
+        { interimWords: inSpan, finalWords: final.length },
+        "asr final has fewer words than its interim",
+      );
+    }
+    this.carried = interim.filter((w) => timed(w) && w.end > to + 0.05);
   }
 }

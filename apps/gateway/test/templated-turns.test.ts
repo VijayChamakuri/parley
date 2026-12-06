@@ -16,7 +16,7 @@ import { FakeSms } from "../src/providers/sms/fake";
 import type { LlmMessage } from "../src/providers/types";
 import { type BookingStore, demoTenant, MemoryBookingStore } from "../src/tools/booking-store";
 import { MemoryTurnStore } from "../src/turn-store";
-import { callerTurn, FakeTransport, silence, speak, waitFor } from "./voice-helpers";
+import { callerTurn, FakeTransport, pause, silence, speak, waitFor } from "./voice-helpers";
 
 // ADR 0008: templated answers replace the model round after an unambiguous
 // availability result or a confirmed booking with its text sent.
@@ -116,7 +116,7 @@ describe("templated availability answer", () => {
     expect(said(transport, 1)).toBe(
       "Let me check. Good news, 10 AM on Saturday, June 8 is open for a haircut. Can I get your name and a mobile number for the text confirmation?",
     );
-    expect(tts.streams[0]?.pushed).toEqual([
+    expect(tts.streams.flatMap((t) => t.pushed)).toEqual([
       "Let me check.",
       "Good news, 10 AM on Saturday, June 8 is open for a haircut.",
       "Can I get your name and a mobile number for the text confirmation?",
@@ -218,10 +218,23 @@ describe("templated availability answer", () => {
     expect(said(transport, 1)).toBe("Let me check. The model says ten is open.");
   });
 
-  it("leaves availability to the model once the caller has given a phone number", async () => {
+  it("asks only for the name once the caller has given a number (ADR 0009)", async () => {
     const { session, transport, llm } = await setup({
       llm: { script: availabilityScript },
-      transcripts: ["Haircut Saturday at ten, I'm Sam at 317 555 0100."],
+      transcripts: ["Haircut Saturday at ten, you can text 317 555 0100."],
+    });
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 1);
+    expect(llm.requests).toHaveLength(1);
+    expect(said(transport, 1)).toBe(
+      "Let me check. Good news, 10 AM on Saturday, June 8 is open for a haircut. Can I get your name for the booking?",
+    );
+  });
+
+  it("leaves a free time to the model once the caller gave both name and number", async () => {
+    const { session, transport, llm } = await setup({
+      llm: { script: availabilityScript },
+      transcripts: ["Haircut Saturday at ten. My name is Sam Reed, my number is 317 555 0100."],
     });
     callerTurn(session);
     await waitFor(() => completed(transport) === 1);
@@ -231,7 +244,7 @@ describe("templated availability answer", () => {
   it("barge-in during the templated answer stops it and keeps the history consistent", async () => {
     const script: FakeLlmOptions["script"] = (request, index) =>
       index === 0 ? (availabilityScript?.(request, index) ?? {}) : { text: "Sure." };
-    const { session, transport, llm, tts } = await setup({
+    const { session, transport, llm, tts, store } = await setup({
       llm: { script },
       transcripts: ["A haircut Saturday at ten?", "Wait, make it a beard trim."],
       msPerChar: 55,
@@ -243,7 +256,9 @@ describe("templated availability answer", () => {
     speak(session, 400);
     expect(transport.messages("playback.stop")).toHaveLength(1);
     expect(transport.timings()[0]).toMatchObject({ endReason: "barge_in", interrupted: true });
-    expect(tts.streams[0]?.cancelled).toBe(true);
+    expect(tts.streams.every((t) => t.cancelled)).toBe(true);
+    await session.idle();
+    expect(store.turns[1]?.latencyDetails?.barge_in_stage).toBe("templated_text");
 
     await session.idle();
     silence(session, 600);
@@ -366,20 +381,172 @@ describe("filler with templated answers", () => {
     expect(pushes.map((p) => p.text)).toEqual([TOOL_FILLER_LINE, "Saturday is wide open."]);
   });
 
-  it(`never releases the answer within ${FILLER_GAP_MS} ms of the filler`, async () => {
-    // The filler fires 100 ms into a 150 ms lookup, just before the answer is ready.
+  /** Agent frames as sent, with send time and whether they are pure silence. */
+  function recordFrames(transport: FakeTransport) {
+    const frames: { at: number; silent: boolean; ms: number }[] = [];
+    const original = transport.sendAudio.bind(transport);
+    transport.sendAudio = (frame: Uint8Array) => {
+      frames.push({
+        at: Date.now(),
+        silent: frame.every((b) => b === 0),
+        ms: frame.byteLength / 32,
+      });
+      original(frame);
+    };
+    return frames;
+  }
+
+  it("sends the templated answer to TTS before the filler's playback ends (ADR 0009)", async () => {
+    // The filler fires 100 ms into a 150 ms lookup, just before the answer is
+    // ready, and its audio (30 characters at 20 ms each) lasts 600 ms.
     const pushes = recordPushes();
-    const { session, transport, llm } = await setup({
+    const { session, transport, llm, store } = await setup({
       llm: { script: silentCheck },
       bookings: new SlowStore(150),
       toolFillerMs: 100,
+      msPerChar: 20,
     });
     callerTurn(session);
-    await waitFor(() => completed(transport) === 1, { timeoutMs: 5000 });
+    await waitFor(() => completed(transport) === 1, { timeoutMs: 8000 });
     expect(llm.requests).toHaveLength(1);
     const [filler, answer] = pushes;
     expect(filler?.text).toBe(TOOL_FILLER_LINE);
     expect(answer?.text).toMatch(/^Good news/);
-    expect((answer?.at ?? 0) - (filler?.at ?? 0)).toBeGreaterThanOrEqual(FILLER_GAP_MS);
+    const playbackStart = transport.timings()[0]?.timings.t_playback_start ?? 0;
+    const fillerAudioMs = TOOL_FILLER_LINE.length * 20;
+    expect(answer?.at ?? Infinity).toBeLessThan(playbackStart + fillerAudioMs);
+    // t_answer_audio is the answer's first real frame, after the silence.
+    await session.idle();
+    const answerAudio = store.turns[1]?.latencyDetails?.t_answer_audio ?? 0;
+    expect(answerAudio).toBeGreaterThanOrEqual(playbackStart + fillerAudioMs + FILLER_GAP_MS);
+  });
+
+  it(`plays at least ${FILLER_GAP_MS} ms of silence between the filler and the answer`, async () => {
+    const { session, transport } = await setup({
+      llm: { script: silentCheck },
+      bookings: new SlowStore(150),
+      toolFillerMs: 100,
+      msPerChar: 20,
+    });
+    const frames = recordFrames(transport);
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 1, { timeoutMs: 8000 });
+    // Filler tone, then one run of silence, then the answer's tone.
+    const firstSilent = frames.findIndex((f) => f.silent);
+    const answerStart = frames.findIndex((f, i) => i > firstSilent && !f.silent);
+    expect(firstSilent).toBeGreaterThan(0);
+    expect(answerStart).toBeGreaterThan(firstSilent);
+    const gapMs = frames.slice(firstSilent, answerStart).reduce((sum, f) => sum + f.ms, 0);
+    expect(gapMs).toBeGreaterThanOrEqual(FILLER_GAP_MS);
+    expect(frames.slice(answerStart).some((f) => f.silent)).toBe(false);
+  });
+
+  it("a barge-in while the answer is buffered behind the filler cancels every stream (ADR 0009)", async () => {
+    const pushes = recordPushes();
+    const { session, transport, llm, tts, store } = await setup({
+      llm: { script: silentCheck },
+      bookings: new SlowStore(150),
+      toolFillerMs: 100,
+      msPerChar: 60, // the filler plays for 1.8 s, so the answer is buffered
+      transcripts: ["A haircut Saturday at ten?", "Wait, actually make it Friday."],
+    });
+    callerTurn(session);
+    await waitFor(() => session.state === "speaking", { label: "filler playing" });
+    await pause(300); // the lookup is done; the answer is in TTS behind the filler
+    expect(pushes.map((p) => p.text)).toEqual([
+      TOOL_FILLER_LINE,
+      expect.stringMatching(/^Good news/),
+      expect.any(String),
+    ]);
+    expect(tts.streams).toHaveLength(2);
+    const before = transport.log.length;
+    speak(session, 400);
+    // Synchronously: playback.stop sent and every TTS stream cancelled.
+    expect(transport.messages("playback.stop")).toHaveLength(1);
+    expect(tts.streams.every((t) => t.cancelled)).toBe(true);
+    expect(
+      transport.log
+        .slice(before)
+        .some((e) => e.kind === "json" && e.message.type === "playback.stop"),
+    ).toBe(true);
+    await pause(100);
+    expect(llm.requests).toHaveLength(1);
+    await session.idle();
+    expect(store.turns[1]?.endReason).toBe("barge_in");
+    expect(store.turns[1]?.latencyDetails?.barge_in_stage).toBe("template_wait");
+    expect(store.turns[1]?.latencyDetails?.t_answer_audio ?? null).toBeNull();
+  });
+});
+
+describe("time to answer (ADR 0009)", () => {
+  it("marks the answer's first audio, not the 'let me check' line, on each path", async () => {
+    const answerAudio = async (o: Parameters<typeof setup>[0]) => {
+      const { session, transport, store } = await setup({ msPerChar: 10, ...o });
+      callerTurn(session);
+      await waitFor(() => completed(transport) === 1, { timeoutMs: 5000 });
+      await session.idle();
+      const t = transport.timings()[0]?.timings;
+      const d = store.turns[1]?.latencyDetails;
+      await session.end();
+      open = undefined;
+      return { start: t?.t_playback_start ?? 0, answer: d?.t_answer_audio ?? null, d };
+    };
+
+    // No tool: the answer is the first audio.
+    const plain = await answerAudio({ llm: { reply: () => "Hello there." } });
+    expect(plain.answer).toBe(plain.start);
+
+    // Templated: "Let me check." (13 characters, 130 ms of audio) plays first.
+    const templated = await answerAudio({ llm: { script: availabilityScript } });
+    expect(templated.d?.answer_path).toBe("templated");
+    expect(templated.answer).toBeGreaterThanOrEqual(templated.start + 100);
+
+    // Model after a tool: the second round's text is the answer.
+    const model = await answerAudio({ llm: { script: availabilityScript }, templated: false });
+    expect(model.d?.answer_path).toBe("model");
+    expect(model.answer).toBeGreaterThanOrEqual(model.start + 100);
+  });
+});
+
+describe("closed day (ADR 0009, 09-outside-hours)", () => {
+  it("offers a concrete time on the next open date, records the offer, and keeps the history consistent", async () => {
+    const SUNDAY = "2030-06-09";
+    const script: FakeLlmOptions["script"] = (_request, index) =>
+      index === 0
+        ? {
+            toolCalls: [
+              {
+                name: "check_availability",
+                input: { service: "haircut", date: SUNDAY, requested_start: "10:00" },
+              },
+            ],
+          }
+        : { text: "Sure." };
+    const { session, transport, llm, store } = await setup({
+      llm: { script },
+      transcripts: ["A haircut Sunday at ten?", "Thanks, I'm just checking."],
+    });
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 1);
+    expect(llm.requests).toHaveLength(1);
+    const answer = "We're closed on Sundays. Would 10 AM on Tuesday, June 11 work for you?";
+    expect(said(transport, 1)).toBe(answer);
+    await session.idle();
+    expect(store.turns[1]?.latencyDetails).toMatchObject({
+      answer_path: "templated",
+      offered_starts: ["10:00"],
+    });
+
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 2);
+    const next = llm.requests[1]?.messages;
+    expect(shape(next)).toEqual([
+      "user",
+      "assistant:tool_use",
+      "user:tool_result",
+      "assistant",
+      "user",
+    ]);
+    expect(next?.[3]?.content).toBe(answer);
   });
 });

@@ -5,7 +5,9 @@ import { MemoryBookingStore } from "../src/tools/booking-store";
 import {
   availabilityAnswer,
   type BookingConfirmation,
+  closedDayAnswer,
   confirmationAnswer,
+  mentionsName,
   mentionsPhoneNumber,
   noteBookings,
   type RoundCall,
@@ -45,7 +47,10 @@ const call = (name: string, content: unknown, input: unknown = {}, isError = fal
   isError,
 });
 
-const NONE = { bookings: new Map<string, BookingConfirmation>(), callerGavePhone: false };
+const NONE = {
+  bookings: new Map<string, BookingConfirmation>(),
+  caller: { name: false, phone: false },
+};
 
 describe("availabilityAnswer", () => {
   it("confirms a free requested time and asks for name and number", () => {
@@ -82,6 +87,26 @@ describe("availabilityAnswer", () => {
     expect(at("00:15")).toBe("Good news, 12:15 AM");
     expect(at("13:05")).toBe("Good news, 1:05 PM");
     expect(at("09:30")).toBe("Good news, 9:30 AM");
+  });
+
+  it("says 'that time' when the turn already named the requested time (ADR 0009)", () => {
+    const known = { name: false, phone: false };
+    expect(availabilityAnswer(availability({}), known, "Let me check Saturday at 10 AM.")).toBe(
+      "Good news, that time is open for a haircut. Can I get your name and a mobile number for the text confirmation?",
+    );
+    expect(
+      availabilityAnswer(
+        availability({ requested_start_available: false, alternate_starts: ["10:30"] }),
+        known,
+        "Let me check ten AM on Saturday.",
+      ),
+    ).toBe(
+      "Sorry, that time isn't available for a haircut. I can offer 10:30 AM instead. Would that work for you?",
+    );
+    // A different time in the earlier text keeps the full form.
+    expect(availabilityAnswer(availability({}), known, "Let me check 11 AM.")).toMatch(
+      /^Good news, 10 AM on Saturday, December 12/,
+    );
   });
 
   it("uses 'an' before a vowel", () => {
@@ -127,13 +152,63 @@ describe("templatedAnswer", () => {
     );
   });
 
-  it("leaves availability to the model once the caller gave a phone number", () => {
-    expect(
-      templatedAnswer([call("check_availability", availability({}))], {
-        ...NONE,
-        callerGavePhone: true,
-      }),
-    ).toBeNull();
+  it("asks only for what the caller has not given, and lets the model book when both are known (ADR 0009)", () => {
+    const check = [call("check_availability", availability({}))];
+    const ask = (name: boolean, phone: boolean) =>
+      templatedAnswer(check, { ...NONE, caller: { name, phone } });
+    expect(ask(true, false)).toBe(
+      "Good news, 10 AM on Saturday, December 12 is open for a haircut. Can I get a mobile number for the text confirmation?",
+    );
+    expect(ask(false, true)).toBe(
+      "Good news, 10 AM on Saturday, December 12 is open for a haircut. Can I get your name for the booking?",
+    );
+    expect(ask(true, true)).toBeNull();
+    // A taken time still offers alternatives whatever the caller has given.
+    const taken = [
+      call(
+        "check_availability",
+        availability({ requested_start_available: false, alternate_starts: ["10:30"] }),
+      ),
+    ];
+    expect(templatedAnswer(taken, { ...NONE, caller: { name: true, phone: true } })).toMatch(
+      /^Sorry, 10 AM/,
+    );
+  });
+
+  it("offers a concrete time on the next open date for a closed day (ADR 0009)", () => {
+    const closed = (body: Record<string, unknown>) =>
+      call(
+        "check_availability",
+        availability({
+          date: "2026-12-13",
+          open: false,
+          requested_start_available: false,
+          alternate_starts: [],
+          free_starts: [],
+          next_open_date: "2026-12-15",
+          next_open_day: "Tuesday, December 15",
+          next_open_starts: ["09:00", "09:15", "09:45", "10:30", "11:00"],
+          ...body,
+        }),
+      );
+    // The next open start closest to the requested 10 AM (earlier on a tie).
+    expect(templatedAnswer([closed({})], NONE)).toBe(
+      "We're closed on Sundays. Would 9:45 AM on Tuesday, December 15 work for you?",
+    );
+    expect(templatedAnswer([closed({ requested_start: "10:30" })], NONE)).toBe(
+      "We're closed on Sundays. Would 10:30 AM on Tuesday, December 15 work for you?",
+    );
+    const {
+      requested_start: _a,
+      requested_start_available: _b,
+      ...noTime
+    } = JSON.parse(closed({}).content);
+    expect(closedDayAnswer(JSON.stringify(noTime))).toBe(
+      "We're closed on Sundays. Would 9 AM on Tuesday, December 15 work for you?",
+    );
+    // No next open date (nothing free in the window): the model answers.
+    const { next_open_date: _c, next_open_starts: _d, ...none } = JSON.parse(closed({}).content);
+    expect(templatedAnswer([call("check_availability", none)], NONE)).toBeNull();
   });
 
   it("leaves tool errors, ambiguous results and several calls to the model", () => {
@@ -190,6 +265,13 @@ describe("noteBookings and mentionsPhoneNumber", () => {
     expect([...seen.keys()]).toEqual(["b1"]);
   });
 
+  it("spots a stated name but not other uses of 'I'm'", () => {
+    expect(mentionsName("My name is Sam Reed, and my number is 317")).toBe(true);
+    expect(mentionsName("the name's Sam")).toBe(true);
+    expect(mentionsName("I'm just checking.")).toBe(false);
+    expect(mentionsName("a haircut this coming Friday")).toBe(false);
+  });
+
   it("spots phone numbers but not times or dates", () => {
     expect(mentionsPhoneNumber("my number is (317) 555-0115")).toBe(true);
     expect(mentionsPhoneNumber("317. 55550119")).toBe(true);
@@ -237,7 +319,7 @@ describe("templated answers in the tenant's time zone", () => {
     expect(
       templatedAnswer([call("send_sms_confirmation", sent.content, { booking_id: id })], {
         bookings: seen,
-        callerGavePhone: true,
+        caller: { name: true, phone: true },
       }),
     ).toBe(
       "You're all set, Sam: a haircut on Saturday, December 12 at 9:30 AM. A confirmation text is on its way to your mobile. Is there anything else I can help with?",

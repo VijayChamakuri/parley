@@ -404,3 +404,79 @@ it("reports no cache rate when no request reported usage, and renders old report
   expect(markdown).not.toContain("Prompt cache");
   expect(waterfallSvg(benchmark)).not.toContain("prompt cache");
 });
+
+it("reports time to answer overall and by path from t_answer_audio (ADR 0009)", () => {
+  const turn = actual.turns[0];
+  if (!turn) throw new Error("missing turn fixture");
+  const base = {
+    t_end_of_turn: 225,
+    t_llm_request: 250,
+    t_llm_first_text: 600,
+    t_tts_text_release: 700,
+    tool_model_ms: null,
+    tool_execution_ms: null,
+  };
+  const score = scoreScenario(
+    scenario,
+    {
+      ...actual,
+      turns: [
+        // No tool: the answer is the first audio, so it equals turn latency.
+        { ...turn, latency_details: { ...base, answer_path: "model", t_answer_audio: 900 } },
+        // Templated after a filler: filler plays at 1100, the answer at 2600.
+        {
+          ...turn,
+          idx: 3,
+          filler_spoken: true,
+          t_playback_start: 1100,
+          latency_details: {
+            ...base,
+            tool_model_ms: 150,
+            tool_execution_ms: 10,
+            answer_path: "templated",
+            t_answer_audio: 2600,
+          },
+        },
+        // Model after a tool: "let me check" plays at 1000, the answer at 3100.
+        {
+          ...turn,
+          idx: 5,
+          t_playback_start: 1000,
+          latency_details: {
+            ...base,
+            tool_model_ms: 150,
+            tool_execution_ms: 10,
+            answer_path: "model",
+            t_answer_audio: 3100,
+          },
+        },
+        // Before ADR 0009: no answer time.
+        { ...turn, idx: 7, latency_details: base },
+      ],
+    },
+    simulation,
+    "fake",
+  );
+  expect(score.observed?.turns.map((t) => [t.turn_latency_ms, t.answer_latency_ms])).toEqual([
+    [800, 800],
+    [1000, 2500],
+    [900, 3000],
+    [800, null],
+  ]);
+  const summary = summarizeScores([score]);
+  expect(summary.answer_latency_ms).toMatchObject({ n: 3, p50: 2500 });
+  expect(summary.answer_latency_by_path).toMatchObject({
+    templated: { n: 1, p50: 2500 },
+    model_with_tool: { n: 1, p50: 3000 },
+    no_tool: { n: 1, p50: 800 },
+  });
+  const report = { ...benchmark, summary };
+  const markdown = renderBenchmarkMarkdown([report]);
+  expect(markdown).toContain("| Time to answer | 2500 ms |");
+  expect(markdown).toContain("| Time to answer, templated answer | 2500 ms |");
+  expect(markdown).toContain("| Time to answer, no tool | 800 ms |");
+  expect(waterfallSvg(report)).toContain("Time to answer");
+  // Old reports render without the rows.
+  expect(renderBenchmarkMarkdown([benchmark])).not.toContain("Time to answer");
+  expect(waterfallSvg(benchmark)).not.toContain("Time to answer");
+});
