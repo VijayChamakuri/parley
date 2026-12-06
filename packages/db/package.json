@@ -15,6 +15,7 @@
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
+    "@parley/shared": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "postgres": "^3.4.10"
   },
