@@ -86,9 +86,9 @@ The TypeScript type for these fields is `TurnTimings` in `packages/shared`. The 
 
 ## 5. Current state
 
-Every PR updates this section. Last updated by M6, pilot hardening (ADR 0011).
+Every PR updates this section. Last updated by the load-m6 capacity publication (ADR 0011 outcome).
 
-M0 (foundation), M1 (browser voice loop), M2 (tools and dashboard), M3 (local phone media), M4 (simulator and benchmarks), the M4.5 rounds and M5 (multi-tenant and compliance) are merged. M6 (pilot hardening) is this PR, the last roadmap milestone.
+M0 (foundation), M1 (browser voice loop), M2 (tools and dashboard), M3 (local phone media), M4 (simulator and benchmarks), the M4.5 rounds and M5 (multi-tenant and compliance) are merged. M6 (pilot hardening), the last roadmap milestone, is merged too.
 
 - **M1 voice loop** in the browser at `/talk`: mic to the gateway, streaming ASR, LLM, streaming TTS back, end-of-turn detection, confirmed-word barge-in, a per-turn latency overlay, and the five timestamps stored per agent turn.
 - **M2 tools:** the agent can check availability, book an appointment and text a confirmation through tools.
@@ -156,6 +156,7 @@ M0 (foundation), M1 (browser voice loop), M2 (tools and dashboard), M3 (local ph
     - `pnpm bench` stops at once on a taken run id.
     - The goodbye test uses a 2 s call.
     - `RETENTION_SCHEDULE=true` runs retention daily in the gateway under a Postgres advisory lock.
+- **load-m6, the committed capacity result.** Vijay's `pnpm load` run at `a48b5cd` on Apple M2 (8 cores, 8 GB) reached a capacity of 150 concurrent calls with fake providers: the 200-call step failed on turn latency p95 (936 ms against a 709 ms limit). It measures the gateway alone, not provider rate limits or real telephony. `MAX_CONCURRENT_CALLS` stays 20. See [BENCHMARKS.md](BENCHMARKS.md) and the ADR 0011 outcome section.
 - **Shared recordings package.** Gateway and web use `@parley/recordings`. The tunnel restricts any request with `cf-connecting-ip` to the two Twilio paths regardless of Host.
 
 **Fake vs real:**
@@ -337,7 +338,7 @@ Known limits:
 - **Open risk, latency:** real-06 turn latency p50 is 2256 ms (n = 42), above the section 3 target, and the templated path is the slowest by path (p50 2397 ms, n = 31; model answer after a tool 1680 ms, n = 4; no tool 1842 ms, n = 7). M5 and M6 change nothing here.
 - **Open risk, dashboard access:** the dashboard is no longer public; it needs a login. Users are created only with `pnpm user:create` (no sign-up, invitations or password reset). If an operator forgets the app role password or the owner URL leaks, RLS no longer protects the data: the owner role bypasses it.
 - **`/talk` without `TALK_TOKEN_SECRET`:** a development gateway runs every browser session as the demo tenant (with a startup warning); production refuses them.
-- **Capacity is a safety cap:** `MAX_CONCURRENT_CALLS` defaults to 20 until a committed load report backs a number, and the load test measures the gateway with fake providers, not provider rate limits.
+- **Capacity is a safety cap:** `MAX_CONCURRENT_CALLS` defaults to 20. The committed load-m6 result (150 concurrent calls on Apple M2, fake providers) measures the gateway alone, not provider rate limits, so the cap was left unchanged.
 - **No real transfer has been made:** the Twilio telephony control is unit-tested only. Voicemail notifications (email or SMS) do not exist; owners see voicemails in the dashboard.
 - **Definer functions:** the role that runs migrations must be a superuser or have BYPASSRLS, or the login and phone lookups find nothing (ADR 0010).
 - **Retention schedule** is off by default (`RETENTION_SCHEDULE=false`); a deployment turns it on in one gateway or more (the lock makes that safe). The audit log has no retention limit.
