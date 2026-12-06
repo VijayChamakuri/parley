@@ -119,3 +119,5 @@ All of it shows on `/calls` and `/bookings`, offline and at no cost.
 - **Cancel or reschedule** need a new tool and a status change; the exclusion constraint already ignores cancelled bookings.
 - **Moving the outcome rule** into application code would lose the "database's own rows" property; keep it in SQL.
 - **Multi-tenant dashboards** (M5) need auth to choose the tenant; the query layer is already tenant-scoped.
+
+The booking exclusion constraint allows one confirmed booking per overlapping time slot per tenant. This models a one-chair shop. Multi-staff availability and per-staff capacity are future work.
