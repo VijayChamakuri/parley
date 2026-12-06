@@ -51,4 +51,44 @@ describe("Anthropic request", () => {
       effort: "low",
     });
   });
+
+  it("maps tool use and tool results, and sends provider content back verbatim", () => {
+    const raw = [
+      { type: "thinking", thinking: "", signature: "sig" },
+      { type: "tool_use", id: "toolu_1", name: "a", input: { x: "1" } },
+    ];
+    const params = buildAnthropicParams(OPTIONS, {
+      system: "s",
+      tools: [{ name: "a", description: "d", inputSchema: { type: "object" } }],
+      toolChoice: "none",
+      messages: [
+        { role: "user", content: "hi" },
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "toolu_1", name: "a", input: { x: "1" } }],
+          providerContent: raw,
+        },
+        {
+          role: "user",
+          content: [
+            { type: "tool_result", toolUseId: "toolu_1", content: '{"ok":false}', isError: true },
+            { type: "text", text: "and also" },
+          ],
+        },
+      ],
+      signal,
+    });
+    expect(params.tool_choice).toEqual({ type: "none" });
+    expect(params.messages).toEqual([
+      { role: "user", content: "hi" },
+      { role: "assistant", content: raw },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "toolu_1", content: '{"ok":false}', is_error: true },
+          { type: "text", text: "and also" },
+        ],
+      },
+    ]);
+  });
 });

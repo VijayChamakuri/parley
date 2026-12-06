@@ -3,6 +3,8 @@ import { type AppDeps, buildApp } from "../src/app";
 import { loadConfig } from "../src/config";
 import { createLogger } from "../src/logger";
 import { FakeAsr, FakeLlm, FakeTts } from "../src/providers/fake";
+import { FakeSms } from "../src/providers/sms/fake";
+import { MemoryBookingStore } from "../src/tools/booking-store";
 import { MemoryTurnStore } from "../src/turn-store";
 
 /** App with fake providers and an in-memory turn store unless overridden. */
@@ -25,6 +27,8 @@ export async function makeApp(
         llm: new FakeLlm(),
         tts: new FakeTts({ msPerChar: 5 }),
       }),
+      bookings: new MemoryBookingStore(),
+      sms: new FakeSms(),
       options: { playbackTailMs: 0 },
       ...sessions,
       store,

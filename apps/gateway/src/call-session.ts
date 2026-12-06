@@ -19,9 +19,16 @@ import {
 } from "@parley/shared";
 import type { FastifyBaseLogger } from "fastify";
 import { DEFAULT_OUTBOUND, OutboundAudio, type OutboundOptions, type Transport } from "./outbound";
-import { DEMO_SYSTEM_PROMPT } from "./prompt";
+import {
+  buildSystemContext,
+  buildSystemPrompt,
+  DEMO_SYSTEM_PROMPT,
+  TOOL_FILLER_LINE,
+} from "./prompt";
+import type { SmsProvider } from "./providers/sms/types";
 import type {
   AsrStream,
+  LlmContentBlock,
   LlmMessage,
   Providers,
   TranscriptEvent,
@@ -29,6 +36,8 @@ import type {
 } from "./providers/types";
 import { SentenceSplitter } from "./sentences";
 import { StateMachine } from "./state-machine";
+import type { BookingStore } from "./tools/booking-store";
+import { runTool, type ToolContext, toolDefinitions } from "./tools/toolbox";
 import type { CallStatus, TurnStore } from "./turn-store";
 
 // One live call. Owns the state machine, the provider streams and the outbound
@@ -58,8 +67,18 @@ export interface CallSessionOptions {
    * Default 1500.
    */
   bargeInOnsetWindowMs?: number;
+  /**
+   * Booking tools. Without them (or without hours and services for the
+   * tenant) the agent has no tools and uses the plain demo prompt.
+   */
+  tools?: { bookings: BookingStore; sms: SmsProvider };
+  /** Speak TOOL_FILLER_LINE if a tool round runs this long with no agent audio; 0 disables. */
+  toolFillerMs?: number;
   now?: () => number;
 }
+
+/** Tool rounds per agent turn; the round after the last must answer in words. */
+export const MAX_TOOL_ROUNDS = 4;
 
 /** Without a first-word offset, caller words must arrive this long after playback start. */
 const NO_OFFSET_GRACE_MS = 300;
@@ -89,6 +108,17 @@ interface AgentTurn {
   ttsDone: boolean;
   audioMsSent: number;
   finishTimer: NodeJS.Timeout | null;
+  /** Index of this turn's user message in history, once pushed. */
+  userMessageIndex: number | null;
+  /** Text of the LLM round still streaming (not yet in history). */
+  roundText: string;
+  roundOpen: boolean;
+  /** A sentence of the reply has gone to TTS (so no filler is needed). */
+  replySpoken: boolean;
+  fillerTimer: NodeJS.Timeout | null;
+  fillerSpoken: boolean;
+  tToolStart: number | null;
+  tToolEnd: number | null;
 }
 
 /** Per-frame receipt times, to map ASR audio offsets onto the gateway clock. */
@@ -118,9 +148,17 @@ export class CallSession {
   private readonly receipts: FrameReceipt[] = [];
   private readonly pending = new Set<Promise<unknown>>();
   private ended = false;
+  private toolCtx: ToolContext | null = null;
+  private systemPrompt: string;
+  /**
+   * Tool results still being produced by an interrupted turn. They are added
+   * to history before the next user message, so every tool call has a result.
+   */
+  private toolWork: Promise<void> = Promise.resolve();
 
   constructor(private readonly o: CallSessionOptions) {
     this.now = o.now ?? Date.now;
+    this.systemPrompt = o.systemPrompt ?? DEMO_SYSTEM_PROMPT;
     this.sm = new StateMachine("listening", (state) => this.send({ type: "state", state }));
     this.outbound = new OutboundAudio(
       o.transport,
@@ -157,6 +195,28 @@ export class CallSession {
         tts: providers.tts.name,
       },
     });
+    if (this.ended) return;
+    if (this.o.tools) {
+      const tenant = await this.o.tools.bookings
+        .getTenant(this.o.tenantId)
+        .catch((error: Error) => {
+          this.o.log.warn(
+            { err: error.message },
+            "could not load tenant; continuing without tools",
+          );
+          return null;
+        });
+      if (tenant?.config) {
+        this.toolCtx = {
+          tenant: { ...tenant, config: tenant.config },
+          callId: this.callId,
+          bookings: this.o.tools.bookings,
+          sms: this.o.tools.sms,
+          now: () => new Date(this.now()),
+        };
+        this.systemPrompt = this.o.systemPrompt ?? buildSystemPrompt(this.toolCtx.tenant);
+      }
+    }
     if (this.ended) return;
     this.asr = providers.asr.start({
       onSpeechStarted: (e) => this.onSpeechStarted(e.audioOffsetMs),
@@ -200,8 +260,9 @@ export class CallSession {
     this.o.log.info({ callId: this.callId, status }, "call ended");
   }
 
-  /** Wait for pending persistence writes. */
+  /** Wait for pending persistence writes and tool work. */
   async idle(): Promise<void> {
+    await this.toolWork;
     while (this.pending.size > 0) await Promise.allSettled([...this.pending]);
   }
 
@@ -276,11 +337,21 @@ export class CallSession {
     } else if (turn) {
       // Still thinking: the caller kept talking. Drop the pending answer and
       // answer once, to everything they said since the last agent reply.
-      const earlier = turn.callerText;
+      // If the dropped turn already ran tool rounds, its words stay in the
+      // history (with those rounds) and only the new words are answered.
       this.stopTurn(turn, "superseded");
       const last = this.history.at(-1);
-      if (last?.role === "user" && last.content === earlier) this.history.pop();
-      this.held.unshift({ text: earlier, eotTrigger: turn.eotTrigger, speechEnd, asrFinal });
+      const ownMessageIsLast =
+        turn.userMessageIndex === this.history.length - 1 && last?.content === turn.callerText;
+      if (turn.userMessageIndex === null || ownMessageIsLast) {
+        if (ownMessageIsLast) this.history.pop();
+        this.held.unshift({
+          text: turn.callerText,
+          eotTrigger: turn.eotTrigger,
+          speechEnd,
+          asrFinal,
+        });
+      }
     }
 
     this.recordCallerTurn(said, trigger);
@@ -352,6 +423,9 @@ export class CallSession {
       endReason: null,
       eotTrigger,
       bargeInSource: null,
+      tToolStart: null,
+      tToolEnd: null,
+      fillerSpoken: false,
       tBargeInStart: null,
       tPlaybackStop: null,
     });
@@ -375,7 +449,6 @@ export class CallSession {
     speechEnd: number,
     asrFinal: number,
   ): void {
-    this.history.push({ role: "user", content: answer });
     this.bargeInCandidate = null;
 
     const turn: AgentTurn = {
@@ -390,6 +463,14 @@ export class CallSession {
       ttsDone: false,
       audioMsSent: 0,
       finishTimer: null,
+      userMessageIndex: null,
+      roundText: "",
+      roundOpen: false,
+      replySpoken: false,
+      fillerTimer: null,
+      fillerSpoken: false,
+      tToolStart: null,
+      tToolEnd: null,
     };
     this.current = turn;
     this.sm.to("thinking");
@@ -405,30 +486,152 @@ export class CallSession {
     void this.runLlm(turn);
   }
 
+  /** Add a user message, merging into a trailing user message of tool results. */
+  private pushUser(content: string | LlmContentBlock[]): number {
+    const last = this.history.at(-1);
+    if (last?.role === "user" && Array.isArray(last.content)) {
+      const extra: LlmContentBlock[] =
+        typeof content === "string" ? [{ type: "text", text: content }] : content;
+      this.history[this.history.length - 1] = {
+        role: "user",
+        content: [...last.content, ...extra],
+      };
+    } else {
+      this.history.push({ role: "user", content });
+    }
+    return this.history.length - 1;
+  }
+
+  /**
+   * The LLM side of a turn: up to MAX_TOOL_ROUNDS rounds of tool use, then a
+   * spoken answer. Text from every round goes to TTS sentence by sentence.
+   */
   private async runLlm(turn: AgentTurn): Promise<void> {
     const splitter = new SentenceSplitter();
+    const signal = turn.abort.signal;
     try {
-      const stream = this.o.providers.llm.stream({
-        system: this.o.systemPrompt ?? DEMO_SYSTEM_PROMPT,
-        messages: [...this.history],
-        signal: turn.abort.signal,
-      });
-      for await (const delta of stream) {
-        if (turn.abort.signal.aborted) return;
-        if (turn.timings.t_llm_first_token === null) turn.timings.t_llm_first_token = this.now();
-        turn.text += delta;
-        this.send({ type: "agent.text", turnIdx: turn.idx, delta });
-        for (const sentence of splitter.push(delta)) turn.tts?.push(sentence);
+      // Results from an interrupted turn's tools must precede the new words.
+      await this.toolWork;
+      if (signal.aborted) return;
+      turn.userMessageIndex = this.pushUser(turn.callerText);
+
+      for (let round = 0; ; round++) {
+        const calls: { id: string; name: string; input: unknown }[] = [];
+        let end: { stopReason: string; message: LlmMessage } | null = null;
+        turn.roundText = "";
+        turn.roundOpen = true;
+        const stream = this.o.providers.llm.stream({
+          system: this.systemPrompt,
+          ...(this.toolCtx
+            ? {
+                systemContext: buildSystemContext(this.toolCtx.tenant, new Date(this.now())),
+                tools: toolDefinitions(),
+                toolChoice: round >= MAX_TOOL_ROUNDS ? ("none" as const) : ("auto" as const),
+              }
+            : {}),
+          messages: [...this.history],
+          signal,
+        });
+        for await (const event of stream) {
+          if (signal.aborted) return;
+          if (turn.timings.t_llm_first_token === null) turn.timings.t_llm_first_token = this.now();
+          if (event.type === "text") {
+            turn.text += event.text;
+            turn.roundText += event.text;
+            this.send({ type: "agent.text", turnIdx: turn.idx, delta: event.text });
+            for (const sentence of splitter.push(event.text)) this.speak(turn, sentence);
+          } else if (event.type === "tool_use") {
+            calls.push(event);
+          } else if (event.type === "end") {
+            end = event;
+          }
+        }
+        if (signal.aborted) return;
+        turn.roundOpen = false;
+        const message = end?.message;
+        const empty =
+          !message ||
+          (Array.isArray(message.content) ? message.content.length === 0 : !message.content);
+        if (message && !empty) this.history.push(message);
+        if (end?.stopReason !== "tool_use" || calls.length === 0 || !this.toolCtx) break;
+
+        // Anything said so far in this round is spoken before the tools run.
+        const said = splitter.flush();
+        if (said) this.speak(turn, said);
+        const work = this.runTools(turn, calls);
+        this.toolWork = work.then((results) => {
+          this.pushUser(results);
+        });
+        await this.toolWork;
+        if (signal.aborted) return;
       }
-      if (turn.abort.signal.aborted) return;
+
       const rest = splitter.flush();
-      if (rest) turn.tts?.push(rest);
+      if (rest) this.speak(turn, rest);
+      this.clearFiller(turn);
       turn.llmDone = true;
       turn.tts?.finish();
     } catch (error) {
-      if (turn.abort.signal.aborted) return;
+      if (signal.aborted) return;
       this.turnFailed(turn, "llm", error as Error);
     }
+  }
+
+  /** Run one round's tool calls in order. Always resolves, even after barge-in. */
+  private async runTools(
+    turn: AgentTurn,
+    calls: { id: string; name: string; input: unknown }[],
+  ): Promise<LlmContentBlock[]> {
+    const ctx = this.toolCtx;
+    if (turn.tToolStart === null) turn.tToolStart = this.now();
+    this.armFiller(turn);
+    const results: LlmContentBlock[] = [];
+    for (const call of calls) {
+      const r = ctx
+        ? await runTool(ctx, call.name, call.input)
+        : { content: JSON.stringify({ error: "tools_unavailable" }), isError: true, ok: false };
+      results.push({
+        type: "tool_result",
+        toolUseId: call.id,
+        content: r.content,
+        isError: r.isError || undefined,
+      });
+      this.o.log.info({ turnIdx: turn.idx, tool: call.name, ok: r.ok }, "tool call");
+      this.send({ type: "tool.call", turnIdx: turn.idx, name: call.name, ok: r.ok });
+    }
+    turn.tToolEnd = this.now();
+    return results;
+  }
+
+  /** Send a sentence of the reply to TTS. */
+  private speak(turn: AgentTurn, sentence: string): void {
+    if (turn !== this.current || turn.abort.signal.aborted) return;
+    turn.replySpoken = true;
+    this.clearFiller(turn);
+    turn.tts?.push(sentence);
+  }
+
+  /**
+   * While a tool round runs with nothing said yet, speak one short filler line
+   * after toolFillerMs, at most once per turn.
+   */
+  private armFiller(turn: AgentTurn): void {
+    const ms = this.o.toolFillerMs ?? 0;
+    if (ms <= 0 || turn.fillerSpoken || turn.fillerTimer || turn.replySpoken) return;
+    if (turn.timings.t_playback_start !== null) return;
+    turn.fillerTimer = setTimeout(() => {
+      turn.fillerTimer = null;
+      if (turn !== this.current || turn.abort.signal.aborted || turn.replySpoken) return;
+      if (turn.timings.t_playback_start !== null) return;
+      turn.fillerSpoken = true;
+      this.send({ type: "agent.text", turnIdx: turn.idx, delta: `${TOOL_FILLER_LINE} ` });
+      turn.tts?.push(TOOL_FILLER_LINE);
+    }, ms);
+  }
+
+  private clearFiller(turn: AgentTurn): void {
+    if (turn.fillerTimer) clearTimeout(turn.fillerTimer);
+    turn.fillerTimer = null;
   }
 
   private onTtsAudio(turn: AgentTurn, pcm: Uint8Array): void {
@@ -475,7 +678,7 @@ export class CallSession {
   private completeTurn(turn: AgentTurn): void {
     if (turn !== this.current) return;
     this.current = null;
-    if (turn.text.trim()) this.history.push({ role: "assistant", content: turn.text.trim() });
+    this.clearFiller(turn);
     this.recordAgentTurn(turn, "completed", null, null, null);
     this.sm.to("listening");
     this.answerHeld();
@@ -498,6 +701,7 @@ export class CallSession {
     this.current = null;
     this.bargeInCandidate = null;
     if (turn.finishTimer) clearTimeout(turn.finishTimer);
+    this.clearFiller(turn);
     turn.abort.abort();
     turn.tts?.cancel();
     this.outbound.clear();
@@ -508,9 +712,10 @@ export class CallSession {
       this.send({ type: "playback.stop", turnIdx: turn.idx, reason: "barge_in" });
       playbackStop = this.now();
     }
-    // The caller heard part of the reply, so it belongs in the history.
-    if (audible && turn.text.trim()) {
-      this.history.push({ role: "assistant", content: turn.text.trim() });
+    // The caller heard part of the round that was still streaming, so it
+    // belongs in the history. Finished rounds are already there.
+    if (audible && turn.roundOpen && turn.roundText.trim()) {
+      this.history.push({ role: "assistant", content: turn.roundText.trim() });
     }
     const isBargeIn = reason === "barge_in";
     this.recordAgentTurn(
@@ -568,13 +773,17 @@ export class CallSession {
       stages: waterfallStages(turn.timings),
       bargeInLatencyMs,
       bargeInSource,
-      toolMs: null,
-      fillerSpoken: false,
+      toolMs:
+        turn.tToolStart !== null && turn.tToolEnd !== null ? turn.tToolEnd - turn.tToolStart : null,
+      fillerSpoken: turn.fillerSpoken,
     });
     this.saveTurn({
       idx: turn.idx,
       role: "agent",
-      text: turn.text.trim(),
+      text: (turn.fillerSpoken ? `${TOOL_FILLER_LINE} ${turn.text}` : turn.text).trim(),
+      tToolStart: turn.tToolStart,
+      tToolEnd: turn.tToolEnd,
+      fillerSpoken: turn.fillerSpoken,
       timings: turn.timings,
       interrupted,
       endReason,

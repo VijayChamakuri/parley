@@ -42,9 +42,20 @@ export interface AsrProvider {
 
 // ---- LLM ------------------------------------------------------------------
 
+export type LlmContentBlock =
+  | { type: "text"; text: string }
+  | { type: "tool_use"; id: string; name: string; input: unknown }
+  | { type: "tool_result"; toolUseId: string; content: string; isError?: boolean };
+
 export interface LlmMessage {
   role: "user" | "assistant";
-  content: string;
+  content: string | LlmContentBlock[];
+  /**
+   * The provider's own content blocks for an assistant message it produced
+   * (for example Anthropic thinking blocks), sent back unchanged on later
+   * requests. Other providers ignore it.
+   */
+  providerContent?: unknown;
 }
 
 /** A tool the LLM may call. inputSchema is JSON Schema for the input object. */
@@ -60,16 +71,28 @@ export interface LlmRequest {
   /** Per-turn context (for example the current date and time); never cached. */
   systemContext?: string;
   tools?: LlmToolDefinition[];
+  /** "none" forbids tool calls (used after the last allowed tool round). Default "auto". */
+  toolChoice?: "auto" | "none";
   messages: LlmMessage[];
   /** Aborting must stop the stream promptly and release the request. */
   signal: AbortSignal;
 }
 
+export type LlmStopReason = "end_turn" | "tool_use" | "max_tokens" | "refusal" | "other";
+
+/** One request is one round: text and tool calls stream, then exactly one end event. */
+export type LlmEvent =
+  | { type: "text"; text: string }
+  /** A tool call has started streaming (its input is not complete yet). */
+  | { type: "tool_use_start"; name: string }
+  | { type: "tool_use"; id: string; name: string; input: unknown }
+  | { type: "end"; stopReason: LlmStopReason; message: LlmMessage };
+
 export interface LlmProvider {
   readonly name: string;
   readonly model: string | null;
-  /** Yields text deltas. Throws (or returns) once the signal is aborted. */
-  stream(request: LlmRequest): AsyncIterable<string>;
+  /** Streams one round. Throws (or returns) once the signal is aborted. */
+  stream(request: LlmRequest): AsyncIterable<LlmEvent>;
 }
 
 // ---- TTS ------------------------------------------------------------------
