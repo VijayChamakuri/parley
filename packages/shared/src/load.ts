@@ -76,5 +76,10 @@ export const loadReportSchema = z.object({
     concurrent_calls: z.number().int().nullable(),
     rule: z.string(),
   }),
+  /**
+   * True when the last step passed: the plan ran out before the gateway did,
+   * so capacity is at least concurrent_calls, not a measured ceiling.
+   */
+  capacity_is_lower_bound: z.boolean(),
 });
 export type LoadReport = z.infer<typeof loadReportSchema>;

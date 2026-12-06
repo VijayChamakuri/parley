@@ -212,7 +212,7 @@ This starts a bench gateway with fake providers on port 18789 and drives synthet
 - event-loop lag, CPU and memory per step;
 - your machine and the commit.
 
-Capacity is the highest step with no failed call, p95 within 250 ms of the 1-call step, and event-loop lag p99 at most 50 ms ([ADR 0011](docs/adr/0011-pilot-hardening.md)).
+Capacity is the highest step with no failed call, p95 within 250 ms of the 1-call step, and event-loop lag p99 at most 50 ms ([ADR 0011](docs/adr/0011-pilot-hardening.md)). If every step passes, the result is a lower bound: the JSON sets `capacity_is_lower_bound: true` and `BENCHMARKS.md` says "at least N concurrent calls". Add higher steps (`--steps 1,50,100,150,200`) to find the actual limit.
 
 It measures the gateway alone, not provider rate limits or real telephony. A run id that already has a results file is refused before anything starts. `--steps 1,5,10` and `--turns 2` shorten the run. Commit the JSON from your own machine, then run `pnpm bench:md` to fill the capacity section of [BENCHMARKS.md](BENCHMARKS.md).
 

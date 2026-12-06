@@ -143,6 +143,8 @@ A second signal exits at once with status 1.
 
 **Capacity** is the highest step that passes, with every lower step passing. CPU and memory are recorded but not thresholds: they depend on the machine.
 
+**When every step passes,** the plan ran out before the gateway did. The JSON then sets `capacity_is_lower_bound: true`, and `BENCHMARKS.md` says "at least N concurrent calls" on the named machine. That is a lower bound, not a measured ceiling; a plan with higher steps is needed to find the limit. When a step fails, `capacity_is_lower_bound` is false and N is the measured capacity.
+
 **What it measures.** The gateway alone, on one machine, with fake ASR, LLM and TTS. It says nothing about provider rate limits, provider latency, network or real telephony. A real pilot's limit will be the lower of this and the providers' concurrency limits. The JSON's `measures` field says the same.
 
 **Where the numbers go.**

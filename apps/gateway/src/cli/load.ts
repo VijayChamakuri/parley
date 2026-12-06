@@ -289,7 +289,7 @@ async function load(): Promise<number> {
       // Past the first failing step the answer is known; stop adding load.
       if (!last?.passed) break;
     }
-    const { steps: judged, capacity } = judge(measured);
+    const { steps: judged, capacity, lowerBound } = judge(measured);
     const report: LoadReport = loadReportSchema.parse({
       schema: LOAD_SCHEMA,
       run_id: runId,
@@ -307,13 +307,17 @@ async function load(): Promise<number> {
       },
       steps: judged,
       capacity: { concurrent_calls: capacity, rule: CAPACITY_RULE },
+      capacity_is_lower_bound: lowerBound,
     });
     const [file] = runFiles(REPO_ROOT, "load", runId);
     if (!file) throw new Error("no results path");
     writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
     console.log(`Wrote ${file}`);
+    const machineName = `${report.machine.cpu_model} (${report.machine.cpu_cores} cores)`;
     console.log(
-      `Capacity: ${capacity ?? "none"} concurrent calls on ${report.machine.cpu_model} (${report.machine.cpu_cores} cores), fake providers.`,
+      lowerBound
+        ? `Capacity: at least ${capacity} concurrent calls on ${machineName}, fake providers. Every step passed; add higher steps to find the limit.`
+        : `Capacity: ${capacity ?? "none"} concurrent calls on ${machineName}, fake providers.`,
     );
     return 0;
   } catch (error) {
