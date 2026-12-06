@@ -8,11 +8,21 @@ from typing import cast
 import pytest
 from websockets.asyncio.client import ClientConnection
 
-from parley_sim.audio import FRAME_BYTES, SILENCE, load_caller_audio
+from parley_sim.audio import (
+    FRAME_BYTES,
+    RATE,
+    SILENCE,
+    SILENT_RMS,
+    babble_voice_files,
+    insert_pause,
+    load_caller_audio,
+    read_clip,
+    trim_clip,
+)
 from parley_sim.client import GREETING_MARK, FramePacer, MediaCall, Playback
 from parley_sim.mulaw import decode_sample, encode_sample
 from parley_sim.noise import background, mix_with_noise, rms
-from parley_sim.scenarios import SCENARIOS_DIR, load_scenarios, validate
+from parley_sim.scenarios import AUDIO_DIR, SCENARIOS_DIR, load_scenarios, validate
 from parley_sim.token import stream_token
 
 
@@ -126,3 +136,45 @@ def test_fake_socket_anchors_double_barge_in_to_each_new_response():
         assert playback.played(lambda name: name == "turn-3-reply")
 
     asyncio.run(check())
+
+
+def _split_point(original: list[int], paused: list[int], ms: int) -> int:
+    gap = RATE * ms // 1000
+    for i in range(len(original) + 1):
+        if paused[:i] == original[:i] and paused[i + gap :] == original[i:]:
+            return i
+    raise AssertionError("pause not found")
+
+
+def test_mid_pause_splits_inside_silence():
+    # Regression (ADR 0008): the old rule split 15-pause-time inside "Fri-day".
+    paused = [
+        (sid, turn)
+        for sid, s in load_scenarios().items()
+        for turn in enumerate(s["caller_turns"], start=1)
+        if "pause_mid_ms" in turn[1]
+    ]
+    assert any(sid == "15-pause-time" for sid, _ in paused)
+    for sid, (i, turn) in paused:
+        clip = trim_clip(read_clip(AUDIO_DIR / f"{sid}-{i}.wav"))
+        at = _split_point(clip, insert_pause(clip, turn["pause_mid_ms"]), turn["pause_mid_ms"])
+        before, after = clip[at - FRAME_BYTES : at], clip[at : at + FRAME_BYTES]
+        assert rms(before) < SILENT_RMS and rms(after) < SILENT_RMS, sid
+
+
+def test_babble_voices_recite_no_digits():
+    # Regression (ADR 0008): a babble voice read "317-555-0101" over the
+    # caller's phone number in 19-babble-noise.
+    texts = {
+        f"{sid}-{i}.wav": turn["text"]
+        for sid, s in load_scenarios().items()
+        for i, turn in enumerate(s["caller_turns"], start=1)
+    }
+    for sid, s in load_scenarios().items():
+        if s["noise"]["type"] != "babble":
+            continue
+        files = babble_voice_files(sid)
+        assert len(files) >= 2
+        for file in files:
+            assert not file.name.startswith(f"{sid}-")
+            assert not any(c.isdigit() for c in texts[file.name]), file.name

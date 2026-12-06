@@ -99,6 +99,19 @@ describe("config", () => {
     expect(cfg.DEEPGRAM_MODEL).toBe("nova-3");
   });
 
+  it("parses TEMPLATED_AVAILABILITY as a boolean that defaults to true", () => {
+    expect(loadConfig({ DATABASE_URL: DB }).TEMPLATED_AVAILABILITY).toBe(true);
+    expect(
+      loadConfig({ DATABASE_URL: DB, TEMPLATED_AVAILABILITY: "false" }).TEMPLATED_AVAILABILITY,
+    ).toBe(false);
+    expect(
+      loadConfig({ DATABASE_URL: DB, TEMPLATED_AVAILABILITY: "true" }).TEMPLATED_AVAILABILITY,
+    ).toBe(true);
+    expect(() => loadConfig({ DATABASE_URL: DB, TEMPLATED_AVAILABILITY: "maybe" })).toThrow(
+      /TEMPLATED_AVAILABILITY/,
+    );
+  });
+
   it("parses END_OF_TURN_SILENCE_MS with a 500 ms default", () => {
     expect(loadConfig({ DATABASE_URL: DB }).END_OF_TURN_SILENCE_MS).toBe(500);
     expect(

@@ -51,6 +51,21 @@ const benchmarkSchema = z.object({
       })
       .optional(),
     turn_latency_by_tool: z.object({ tool: metric, no_tool: metric }).optional(),
+    /** Added with ADR 0008; absent from earlier reports. */
+    turn_latency_by_path: z
+      .object({ templated: metric, model_with_tool: metric, no_tool: metric })
+      .optional(),
+    /** Added with ADR 0008; absent from earlier reports. */
+    cache: z
+      .object({
+        requests: z.number().int().nonnegative(),
+        requests_with_cache_read: z.number().int().nonnegative(),
+        request_hit_rate: z.number().min(0).max(1).nullable(),
+        input_tokens: z.number().int().nonnegative(),
+        cache_read_input_tokens: z.number().int().nonnegative(),
+        token_hit_rate: z.number().min(0).max(1).nullable(),
+      })
+      .optional(),
     task_success: z.object({
       n: z.number().int().nonnegative(),
       passed: z.number().int().nonnegative(),
@@ -90,6 +105,22 @@ export function readCommittedBenchmarks(root: string): Benchmark[] {
     if (report.mode === "real") reports.push(report);
   }
   return reports;
+}
+
+export const PATHS = [
+  ["templated", "Turn latency, templated answer"],
+  ["model_with_tool", "Turn latency, model answer after a tool"],
+  ["no_tool", "Turn latency, no tool"],
+] as const;
+
+const percent = (rate: number) => `${Math.round(rate * 100)}%`;
+
+/** "k of n requests read from cache (x%), y% of input tokens", or a note when unreported. */
+export function cacheLine(cache: NonNullable<Benchmark["summary"]["cache"]>): string {
+  if (cache.request_hit_rate === null) return "no request reported token usage";
+  const tokens =
+    cache.token_hit_rate === null ? "" : `, ${percent(cache.token_hit_rate)} of input tokens`;
+  return `${cache.requests_with_cache_read} of ${cache.requests} requests read from cache (${percent(cache.request_hit_rate)})${tokens}`;
 }
 
 export const WATERFALL_STAGES = [
@@ -169,6 +200,15 @@ export function renderBenchmarkMarkdown(reports: readonly Benchmark[]): string {
       lines.push(
         latency("Turn latency with tools", summary.turn_latency_by_tool.tool),
         latency("Turn latency without tools", summary.turn_latency_by_tool.no_tool),
+      );
+    }
+    if (summary.turn_latency_by_path) {
+      for (const [key, label] of PATHS)
+        lines.push(latency(label, summary.turn_latency_by_path[key]));
+    }
+    if (summary.cache) {
+      lines.push(
+        `| Prompt cache | — | — | ${cacheLine(summary.cache)} | ${summary.cache.requests} | ${commands} |`,
       );
     }
     if (summary.waterfall_detail) {

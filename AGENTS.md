@@ -86,7 +86,7 @@ The TypeScript type for these fields is `TurnTimings` in `packages/shared`. The 
 
 ## 5. Current state
 
-Every PR updates this section. Last updated by the Deepgram Aura TTS change (ADR 0007).
+Every PR updates this section. Last updated by latency round 2 (ADR 0008).
 
 M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
 
@@ -103,6 +103,7 @@ M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
 - **M4 real-mode follow-up.** The scorer recognizes alternate-slot questions with a concrete day or time. Availability returns an explicit result for a requested start. Deepgram holds likely incomplete scheduling and contact fragments across pauses. Agent turns that finish without a spoken reply record a provider error.
 - **M4.5 latency round.** ADR 0006 adds per-turn timestamps for the turn decision, model dispatch, first text and TTS release, plus separate tool model and execution times. Benchmark reports group latency by tool usage. Deepgram uses the shorter acoustic endpoint with the continuation guard, and TTS can start on the first substantial clause. Cartesia opens at call start and Anthropic's client is shared across calls. Real-mode verification is pending the owner's real-04 run.
 - **Deepgram Aura voice (ADR 0007).** The month's Cartesia credits are used up, so real mode now speaks with Deepgram Aura (`TTS_PROVIDER=deepgram`, default voice `aura-2-thalia-en`), paid from existing Deepgram credits. Cartesia stays available with `TTS_PROVIDER=cartesia`. Each call records its TTS name and model, and benchmark reports and `BENCHMARKS.md` name each run's TTS. Aura runs are a new baseline: their TTS stage is not comparable with real-02 or real-03 (Cartesia).
+- **Latency round 2 (ADR 0008).** Vijay approved this before M5. The diagnosis of real-04's two failures led to simulator fixes. 15-pause-time's inserted pause had split "Friday", so pauses now go inside a silent run. 19-babble-noise's background voice recited a competing phone number, so babble now uses only lines without digits. The prompt also says to ask for a missing day. With `TEMPLATED_AVAILABILITY` (default true), the gateway speaks a templated answer for an unambiguous availability result, or for a booking whose confirmation text was sent, and skips the next model round. Each Anthropic request also caches the conversation with a breakpoint on its last message. Turns record their answer path and per-request token usage. Benchmark reports add turn latency by path and the cache hit rate. Real-mode verification needs a new committed real run.
 - **Shared recordings package.** Gateway and web use `@parley/recordings`. The tunnel restricts any request with `cf-connecting-ip` to the two Twilio paths regardless of Host.
 
 **Fake vs real:**
@@ -160,23 +161,25 @@ What exists:
       - text from every round is spoken as it streams, with a space kept between rounds;
       - tool errors go back to the LLM as tool results;
       - barge-in during a tool round aborts the LLM; the running tool finishes, its result goes into the history but is not spoken, and the next turn waits for it;
-      - a filler line ("One moment, let me check that.") is spoken once if a tool runs `TOOL_FILLER_MS` (default 700) with nothing said. An availability request can start it immediately if the model already used that silence budget.
+      - a filler line ("One moment, let me check that.") is spoken once if a tool runs `TOOL_FILLER_MS` (default 700) with nothing said. An availability request can start it immediately if the model already used that silence budget;
+      - templated answers (ADR 0008, `TEMPLATED_AVAILABILITY`): a templated reply replaces the next model round in two cases. One is a lone `check_availability` with a requested time that is free, or taken with alternatives, before the caller has given a phone number. The other is a successful text for a booking this call made. The reply goes into the history as the assistant's answer. While a lone availability check runs, the filler waits for the result, and an answer is never released within 300 ms of the filler.
     - **End reasons:** `completed`, `barge_in` (the only `interrupted = true`), `superseded`, `provider_error`, `call_ended`.
     - **Storage:** a `turns` row per caller and agent turn (with tool timings and the filler flag) and a `turn.timings` message after each agent turn. When the call ends the store sets `calls.outcome` in SQL: `booked` if the call has a confirmed booking, else `error` if it failed, else `abandoned` if the caller never completed a turn, else `no_booking`.
   - **`tools/`:**
     - `availability.ts`: pure slot math from hours, slot length, duration, busy intervals and now.
     - `booking-store.ts`: `PgBookingStore` relies on the idempotency key and the exclusion constraint, mapping `23P01` to `slot_taken`; `MemoryBookingStore` follows the same rules for fast tests.
+    - `templated-answers.ts`: the phrasing and conditions for templated answers (ADR 0008).
     - `toolbox.ts`: the three tools. Each validates its input with the shared schema and runs scoped to the session's tenant. Idempotency key: `call_id:service:start`. Failures come back as results: `slot_taken`, `outside_hours`, `invalid_phone`, `unknown_service`, `in_the_past`, `booking_not_found`. SMS is sent at most once per booking.
   - **`providers/`:**
     - `types.ts`: interfaces. The LLM streams one round of events (text, `tool_use_start`, `tool_use`, `end` with the full assistant message). `LlmMessage.providerContent` carries raw provider blocks back unchanged.
     - `fake.ts`: deterministic fakes. The fake LLM has a scripted tool mode and `bookingDemoScript` for fake mode.
-    - `deepgram.ts`, `anthropic.ts`, `deepgram-tts.ts` (Aura, the default voice), `cartesia.ts`: the real providers. Both TTS providers open their socket at call start, reconnect on the next send after a close, ignore events from a replaced socket, and fail only the turns in flight on a lost one. `buildAnthropicParams` puts `cache_control` on the stable system block and the last tool, keeps per-turn date and time in an uncached system block, and maps tool results.
+    - `deepgram.ts`, `anthropic.ts`, `deepgram-tts.ts` (Aura, the default voice), `cartesia.ts`: the real providers. Both TTS providers open their socket at call start, reconnect on the next send after a close, ignore events from a replaced socket, and fail only the turns in flight on a lost one. `buildAnthropicParams` puts `cache_control` on the stable system block, the last tool and the last message (ADR 0008), keeps per-turn date and time in an uncached system block, and maps tool results. Each request's token usage, including cache reads, is stored in `latency_details.llm_usage`.
     - `sms/`: `FakeSms`, and `TwilioSms` (REST with `fetch`, never used in tests).
     - `router.ts`: picks voice providers and SMS from config.
   - **`prompt.ts`:** `buildSystemPrompt(tenant)` covers services, hours, the booking procedure (check, ask for name and mobile, book, text, read back) and speaking rules. `buildSystemContext` adds the current local date, weekday and time. `DEMO_SYSTEM_PROMPT` stays for sessions without tools.
   - **Config (Zod):**
     - `PARLEY_PROVIDERS=real` requires `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` and `DEEPGRAM_API_KEY`, plus `CARTESIA_API_KEY` and `CARTESIA_VOICE_ID` when `TTS_PROVIDER=cartesia`; `PARLEY_SMS=twilio` requires `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_PHONE_NUMBER`. Both fail fast, naming each missing variable, never values.
-    - Tunables: `END_OF_TURN_SILENCE_MS`, `BARGE_IN_MIN_WORDS`, `BARGE_IN_ONSET_WINDOW_MS`, `TOOL_FILLER_MS`.
+    - Tunables: `END_OF_TURN_SILENCE_MS`, `BARGE_IN_MIN_WORDS`, `BARGE_IN_ONSET_WINDOW_MS`, `TOOL_FILLER_MS`, `TEMPLATED_AVAILABILITY` (default true).
     - Optional: `ANTHROPIC_EFFORT`, `DEEPGRAM_MODEL`, `TTS_PROVIDER` (default `deepgram`), `DEEPGRAM_TTS_MODEL` (default `aura-2-thalia-en`), `CARTESIA_MODEL`.
   - **Logging:** Pino with redaction. Tool calls are logged by name and ok, never inputs. No transcript text at info.
   - **`pnpm measure:m1`:**
@@ -223,7 +226,7 @@ What exists:
     - measurement of tool time.
   - **web, 8:** worklet resampling, dashboard formatting (time zone, durations, outcome labels, end-reason notes).
   - **sim, 7.**
-- **Docs:** `docs/adr/0001-stack.md`, `docs/adr/0002-voice-loop.md`, `docs/adr/0003-tools-and-bookings.md` (tools, idempotency and exclusion constraint, SMS fake by default, filler line, prompt caching, outcome, dashboard), `results/README.md`.
+- **Docs:** `docs/adr/0001-stack.md`, `docs/adr/0002-voice-loop.md`, `docs/adr/0003-tools-and-bookings.md` (tools, idempotency and exclusion constraint, SMS fake by default, filler line, prompt caching, outcome, dashboard), ADRs 0004 to 0008 (phone line, simulator and benchmarks, latency round, Deepgram Aura, latency round 2), `results/README.md`.
 
 How to use it:
 
@@ -256,7 +259,7 @@ Each milestone is one PR. The next starts when the previous merges.
 - **M2 Tools and dashboard:** calendar booking and SMS confirmation tools (fake by default), calls and turns persisted, Next.js transcript dashboard. Done when a booked appointment from a voice call appears in the dashboard.
 - **M3 Local phone media:** Twilio Media Streams, recording disclosure, gateway-side WAV recordings and dashboard playback. Done when `pnpm phone:sim` runs end to end on Deepgram, Haiku and Cartesia on Vijay’s Mac, with the resulting phone turn and recording in the dashboard. A real phone call and Fly.io deployment are out of scope. Real calls need a paid Twilio account.
 - **M4 Simulator and benchmarks:** 20 scripted caller scenarios with pauses, noise, and interruptions. CI scores all cases with fakes. `BENCHMARKS.md` and its SVGs are generated from committed real reports and show placeholders until a report is available.
-- **M4.5 Latency round:** Vijay approved this before M5. ADR 0006 describes the changes and the real-04 comparison against the committed real-03 baseline.
+- **M4.5 Latency round:** Vijay approved this before M5. ADR 0006 describes the changes and the real-04 comparison against the committed real-03 baseline. Latency round 2 (ADR 0008), also approved before M5, targets tool turns.
 - **M5 Multi-tenant and compliance:** auth, Postgres row-level security, isolation tests, PII redaction, audit log, retention and deletion, consent disclosure, Stripe.
 - **M6 Pilot hardening:** warm transfer, voicemail, load test with synthetic callers, reconnect and failure handling, OpenTelemetry dashboards, and deployment planning.
 

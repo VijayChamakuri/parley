@@ -1,5 +1,6 @@
 import {
   detailedWaterfallStages,
+  type LlmUsage,
   type Scenario,
   type TurnLatencyDetails,
   type TurnTimings,
@@ -79,15 +80,16 @@ export function scoreScenario(
 
   const turns = (observed?.turns ?? []).map((turn) => ({
     ...turn,
+    // ADR 0008: whether the reply came from the model or a template. Rows
+    // from before ADR 0008 carry no path; their replies all came from the model.
+    answer_path: turn.latency_details?.answer_path ?? null,
     turn_latency_ms: turnLatencyMs(turn),
     barge_in_latency_ms:
       turn.t_barge_in_start !== null && turn.t_playback_stop !== null
         ? turn.t_playback_stop - turn.t_barge_in_start
         : null,
-    tool_usage:
-      turn.t_tool_start != null || turn.latency_details?.tool_model_ms != null
-        ? ("tool" as const)
-        : ("no-tool" as const),
+    tool_usage: toolUsage(turn),
+    path: answerPath(turn),
     stages_ms: {
       ...waterfallStages(turn),
       ...detailedWaterfallStages(turn, turn.latency_details, turn.filler_spoken),
@@ -103,7 +105,38 @@ export function scoreScenario(
   };
 }
 
+function toolUsage(turn: AgentInput): "tool" | "no-tool" {
+  return turn.t_tool_start != null || turn.latency_details?.tool_model_ms != null
+    ? "tool"
+    : "no-tool";
+}
+
+/** templated, model after a tool, or no tool at all (ADR 0008). */
+function answerPath(turn: AgentInput): "templated" | "model_with_tool" | "no_tool" {
+  if (turn.latency_details?.answer_path === "templated") return "templated";
+  return toolUsage(turn) === "tool" ? "model_with_tool" : "no_tool";
+}
+
 export type ScenarioScore = ReturnType<typeof scoreScenario>;
+
+/**
+ * Prompt cache use across the run's LLM requests that reported usage
+ * (ADR 0008). Rates are null when no request reported usage.
+ */
+export function summarizeCache(usage: readonly LlmUsage[]) {
+  const sum = (pick: (u: LlmUsage) => number) => usage.reduce((total, u) => total + pick(u), 0);
+  const read = sum((u) => u.cache_read_input_tokens);
+  const input = read + sum((u) => u.input_tokens) + sum((u) => u.cache_creation_input_tokens);
+  const hits = usage.filter((u) => u.cache_read_input_tokens > 0).length;
+  return {
+    requests: usage.length,
+    requests_with_cache_read: hits,
+    request_hit_rate: usage.length ? hits / usage.length : null,
+    input_tokens: input,
+    cache_read_input_tokens: read,
+    token_hit_rate: input ? read / input : null,
+  };
+}
 
 export function summarizeScores(scores: readonly ScenarioScore[]) {
   const turns = scores.flatMap((score) => score.observed?.turns ?? []);
@@ -138,6 +171,14 @@ export function summarizeScores(scores: readonly ScenarioScore[]) {
       tool: metric((turn) => (turn.tool_usage === "tool" ? turn.turn_latency_ms : null)),
       no_tool: metric((turn) => (turn.tool_usage === "no-tool" ? turn.turn_latency_ms : null)),
     },
+    turn_latency_by_path: {
+      templated: metric((turn) => (turn.path === "templated" ? turn.turn_latency_ms : null)),
+      model_with_tool: metric((turn) =>
+        turn.path === "model_with_tool" ? turn.turn_latency_ms : null,
+      ),
+      no_tool: metric((turn) => (turn.path === "no_tool" ? turn.turn_latency_ms : null)),
+    },
+    cache: summarizeCache(turns.flatMap((turn) => turn.latency_details?.llm_usage ?? [])),
     task_success: {
       n: scores.length,
       passed,
