@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildAnthropicParams } from "../src/providers/anthropic";
+import type { LlmRequest } from "../src/providers/types";
+import { toolDefinitions } from "../src/tools/toolbox";
 
 // No network: only the request body the provider would send is checked.
 const OPTIONS = { apiKey: "unused", model: "test-model" };
@@ -42,6 +44,36 @@ describe("Anthropic request", () => {
         cache_control: { type: "ephemeral" },
       },
     ]);
+  });
+
+  it("reuses the cacheable system and tool prefix for an availability follow-up", () => {
+    const request: LlmRequest = {
+      system: "You are the receptionist.",
+      systemContext: "Today is Saturday.",
+      tools: toolDefinitions(),
+      toolChoice: "auto",
+      messages: [{ role: "user", content: "Is Tuesday at ten open?" }],
+      signal,
+    };
+    const first = buildAnthropicParams(OPTIONS, request);
+    const followUp = buildAnthropicParams(OPTIONS, {
+      ...request,
+      messages: [
+        ...request.messages,
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "lookup", name: "check_availability", input: {} }],
+        },
+        {
+          role: "user",
+          content: [{ type: "tool_result", toolUseId: "lookup", content: '{"ok":true}' }],
+        },
+      ],
+    });
+    expect(followUp.system).toEqual(first.system);
+    expect(followUp.tools).toEqual(first.tools);
+    expect(followUp.tool_choice).toEqual(first.tool_choice);
+    expect(followUp.messages).toHaveLength(3);
   });
 
   it("passes effort only when set", () => {

@@ -104,6 +104,7 @@ it("scores missing calls, transport errors, forbidden bookings, alternatives and
   ).toContain("barge_in_missing");
 });
 
+const summary = summarizeScores([scoreScenario(scenario, actual, simulation, "fake")]);
 const benchmark: Benchmark = {
   schema: "parley.m4.bench.v1",
   run_id: "fixture-real",
@@ -114,7 +115,12 @@ const benchmark: Benchmark = {
     simulator: "uv run parley-sim run --mode real --max-calls 1 --run-id fixture-real",
     report: "pnpm bench:report --run fixture-real",
   },
-  summary: summarizeScores([scoreScenario(scenario, actual, simulation, "fake")]),
+  summary: {
+    turn_latency_ms: summary.turn_latency_ms,
+    barge_in_latency_ms: summary.barge_in_latency_ms,
+    waterfall: summary.waterfall,
+    task_success: summary.task_success,
+  },
 };
 
 it("shows real-mode placeholders when only fake runs are available", () => {
@@ -168,6 +174,63 @@ it("uses only committed Git blobs, skipping unstaged, newly staged and fake repo
 
 it("renders the waterfall SVG", () => {
   expect(waterfallSvg(benchmark)).toMatchSnapshot();
+});
+
+it("reports measured stages and tool cohorts without counting a filler as model text", () => {
+  const turn = actual.turns[0];
+  if (!turn) throw new Error("missing turn fixture");
+  const details = {
+    t_end_of_turn: 225,
+    t_llm_request: 250,
+    t_llm_first_text: 600,
+    t_tts_text_release: 700,
+    tool_model_ms: null,
+    tool_execution_ms: null,
+  };
+  const score = scoreScenario(
+    scenario,
+    {
+      ...actual,
+      turns: [
+        { ...turn, latency_details: details },
+        {
+          ...turn,
+          idx: 3,
+          filler_spoken: true,
+          latency_details: {
+            ...details,
+            t_tts_text_release: 500,
+            tool_model_ms: 160,
+            tool_execution_ms: 60,
+          },
+        },
+      ],
+    },
+    simulation,
+    "fake",
+  );
+  expect(score.observed?.turns.map((t) => t.tool_usage)).toEqual(["no-tool", "tool"]);
+  const report = { ...benchmark, summary: summarizeScores([score]) };
+  expect(report.summary).toMatchObject({
+    waterfall_detail: {
+      speech_to_eot: { n: 2, p50: 125 },
+      eot_to_llm_request: { n: 2, p50: 25 },
+      llm_request_to_text: { n: 2, p50: 350 },
+      text_to_tts: { n: 1, p50: 100 },
+      tts_synthesis: { n: 2, p50: 100 },
+      tool_model: { n: 1, p50: 160 },
+      tool_execution: { n: 1, p50: 60 },
+      tool_total: { n: 1, p50: 220 },
+    },
+    turn_latency_by_tool: { tool: { n: 1 }, no_tool: { n: 1 } },
+  });
+  expect(renderBenchmarkMarkdown([report])).toContain("| Turn latency with tools | 800 ms |");
+  expect(renderBenchmarkMarkdown([report])).toContain(
+    "| First text to first TTS release | 100 ms |",
+  );
+  expect(waterfallSvg(report)).toContain("Tool bars start at zero");
+  expect(waterfallSvg(report)).toContain("Speech end to turn decision");
+  expect(waterfallSvg(report)).toContain("Total tool time");
 });
 
 it("keeps the HMAC format in sync with the Python fixture", () => {

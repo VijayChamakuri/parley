@@ -86,7 +86,7 @@ The TypeScript type for these fields is `TurnTimings` in `packages/shared`. The 
 
 ## 5. Current state
 
-Every PR updates this section. Last updated by the M4 real-mode follow-up.
+Every PR updates this section. Last updated by the M4.5 latency round.
 
 M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
 
@@ -101,6 +101,7 @@ M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
 - **M4 simulator.** Python replays the twenty scripted scenarios in `sim/scenarios` as 8 kHz mu-law over local Media Streams. The schema is shared through Zod and exported JSON Schema. Caller clips are checked in, and the simulator mixes white, pink, and babble backgrounds at runtime. It records frame, mark, clear, and caller turn events.
 - **M4 scoring.** Simulator calls use the `sim` channel and isolated copies of the demo tenant's business settings. The fake ASR uses the scripted lines and the fake LLM calls the actual tools. `pnpm bench:report` scores the persisted outcome, bookings, turn limits, and scenario checks. CI uploads the fake run and score JSON. `pnpm bench:md` uses committed real reports to generate the public table and local SVGs.
 - **M4 real-mode follow-up.** The scorer recognizes alternate-slot questions with a concrete day or time. Availability returns an explicit result for a requested start. Deepgram holds likely incomplete scheduling and contact fragments across pauses. Agent turns that finish without a spoken reply record a provider error.
+- **M4.5 latency round.** ADR 0006 adds per-turn timestamps for the turn decision, model dispatch, first text and TTS release, plus separate tool model and execution times. Benchmark reports group latency by tool usage. Deepgram uses the shorter acoustic endpoint with the continuation guard, and TTS can start on the first substantial clause. Cartesia opens at call start and Anthropic's client is shared across calls. Real-mode verification is pending the owner's real-04 run.
 - **Shared recordings package.** Gateway and web use `@parley/recordings`. The tunnel restricts any request with `cf-connecting-ip` to the two Twilio paths regardless of Host.
 
 **Fake vs real:**
@@ -127,7 +128,7 @@ What exists:
   - `business.ts`: `businessConfigSchema` (weekly open intervals, slot length, services with durations), `DEMO_BUSINESS_CONFIG` (Tuesday to Saturday 9 AM to 6 PM, 15-minute slots, haircut 30 min, beard trim 15 min, haircut and beard trim 45 min), `findService`.
   - `tools.ts`: Zod inputs for `check_availability`, `book_appointment`, `send_sms_confirmation`; booking failure reasons; `normalizePhone` (E.164; bare 10-digit numbers are US/Canada).
   - `time.ts`: time-zone helpers on `Intl`, with no date library: `zonedToUtc` (DST-safe), `localDate`, `localTime`, `weekdayOf`, `addDays`, `spokenTime`, `spokenDate`.
-- **`packages/db`:** Drizzle schema with six committed migrations.
+- **`packages/db`:** Drizzle schema with seven committed migrations.
   - `0000` to `0003` (M0, M1): `tenants`, `calls`, `turns`; the turn-to-call tenant FK; barge-in timestamps; `calls.providers`; `end_reason`, `eot_trigger` and `barge_in_source` with their CHECKs (`0003`'s is `NOT VALID` for pre-existing rows).
   - `0004` (M2):
     - `tenants.timezone` and `tenants.business_config`;
@@ -136,6 +137,7 @@ What exists:
     - `bookings`: composite FK `(call_id, tenant_id)` to calls; unique `(tenant_id, idempotency_key)`; E.164 phone CHECK; `end_at > start_at`; indexes on `tenant_id` and `start_at`; and the hand-added exclusion constraint `bookings_no_overlap` (btree_gist), so confirmed bookings of one tenant cannot overlap;
     - `sms_messages`: composite FK `(booking_id, tenant_id)` to bookings.
   - `0005` (M3): phone caller and unique provider call ID, plus the recordings table.
+  - `0006` (M4.5): nullable `turns.latency_details` for the finer benchmark waterfall.
   - Seed: the demo tenant (`00000000-0000-4000-8000-000000000001`, "Demo Barbershop", America/Indiana/Indianapolis, `DEMO_BUSINESS_CONFIG`). It is idempotent and keeps an existing config.
   - `@parley/db/dashboard`: tenant-scoped read queries (`listCalls`, `getCallDetail`, `listBookings`, `getTenantInfo`). Narrow subpaths `@parley/db/client` and `@parley/db/constants` serve the web app.
   - `@parley/db/testing`: throwaway databases for tests.
@@ -157,7 +159,7 @@ What exists:
       - text from every round is spoken as it streams, with a space kept between rounds;
       - tool errors go back to the LLM as tool results;
       - barge-in during a tool round aborts the LLM; the running tool finishes, its result goes into the history but is not spoken, and the next turn waits for it;
-      - a filler line ("One moment, let me check that.") is spoken once if a tool round runs `TOOL_FILLER_MS` (default 700) with nothing said.
+      - a filler line ("One moment, let me check that.") is spoken once if a tool runs `TOOL_FILLER_MS` (default 700) with nothing said. An availability request can start it immediately if the model already used that silence budget.
     - **End reasons:** `completed`, `barge_in` (the only `interrupted = true`), `superseded`, `provider_error`, `call_ended`.
     - **Storage:** a `turns` row per caller and agent turn (with tool timings and the filler flag) and a `turn.timings` message after each agent turn. When the call ends the store sets `calls.outcome` in SQL: `booked` if the call has a confirmed booking, else `error` if it failed, else `abandoned` if the caller never completed a turn, else `no_booking`.
   - **`tools/`:**
@@ -237,7 +239,7 @@ Known limits:
 - **Phone numbers:** bare 10-digit numbers are assumed to be US/Canada.
 - **Barge-in speed:** barge-in waits for `BARGE_IN_MIN_WORDS` confirmed words, so a real interruption stops playback roughly 0.3 to 0.5 s later than an onset-based one. The measured latency starts at the (windowed) speech onset. Background talk with clear words can still interrupt.
 - **Held answers** have turn latency that includes waiting for the previous agent turn.
-- **End-of-turn timing.** Deepgram uses 500 ms acoustic endpointing by default. An incomplete scheduling or contact fragment gets a 1.3-second continuation window. The heuristic can still miss a pause after an apparently complete thought.
+- **End-of-turn timing.** Deepgram uses 300 ms acoustic endpointing by default. An incomplete scheduling or contact fragment gets a 1.3-second continuation window. The heuristic can still miss a pause after an apparently complete thought.
 - **Echo:** echo cancellation is requested from the browser; without headphones the agent can interrupt itself, more so in fake mode.
 - **Reconnects:** a dropped Deepgram or Cartesia socket is a provider error; no reconnect yet (M6).
 - **No auth:** the dashboard shows the demo tenant and the simulator uses isolated demo tenants (M5).
@@ -253,6 +255,7 @@ Each milestone is one PR. The next starts when the previous merges.
 - **M2 Tools and dashboard:** calendar booking and SMS confirmation tools (fake by default), calls and turns persisted, Next.js transcript dashboard. Done when a booked appointment from a voice call appears in the dashboard.
 - **M3 Local phone media:** Twilio Media Streams, recording disclosure, gateway-side WAV recordings and dashboard playback. Done when `pnpm phone:sim` runs end to end on Deepgram, Haiku and Cartesia on Vijay’s Mac, with the resulting phone turn and recording in the dashboard. A real phone call and Fly.io deployment are out of scope. Real calls need a paid Twilio account.
 - **M4 Simulator and benchmarks:** 20 scripted caller scenarios with pauses, noise, and interruptions. CI scores all cases with fakes. `BENCHMARKS.md` and its SVGs are generated from committed real reports and show placeholders until a report is available.
+- **M4.5 Latency round:** Vijay approved this before M5. ADR 0006 describes the changes and the real-04 comparison against the committed real-03 baseline.
 - **M5 Multi-tenant and compliance:** auth, Postgres row-level security, isolation tests, PII redaction, audit log, retention and deletion, consent disclosure, Stripe.
 - **M6 Pilot hardening:** warm transfer, voicemail, load test with synthetic callers, reconnect and failure handling, OpenTelemetry dashboards, and deployment planning.
 

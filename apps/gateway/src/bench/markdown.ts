@@ -9,6 +9,20 @@ const metric = z.object({
   min: z.number().nullable().optional(),
   max: z.number().nullable().optional(),
 });
+export const DETAILED_WATERFALL_STAGES = [
+  ["speech_to_eot", "Speech end to turn decision"],
+  ["eot_to_llm_request", "Turn decision to LLM request"],
+  ["llm_request_to_text", "LLM request to first text"],
+  ["text_to_tts", "First text to first TTS release"],
+  ["tts_synthesis", "TTS release to first audio"],
+] as const;
+
+export const TOOL_STAGES = [
+  ["tool_model", "Tool model rounds"],
+  ["tool_execution", "Tool execution"],
+  ["tool_total", "Total tool time"],
+] as const;
+
 const benchmarkSchema = z.object({
   schema: z.literal("parley.m4.bench.v1"),
   run_id: benchmarkRunIdSchema,
@@ -20,6 +34,19 @@ const benchmarkSchema = z.object({
     turn_latency_ms: metric,
     barge_in_latency_ms: metric,
     waterfall: z.object({ asr: metric, llm: metric, tts: metric, transport: metric }),
+    waterfall_detail: z
+      .object({
+        speech_to_eot: metric,
+        eot_to_llm_request: metric,
+        llm_request_to_text: metric,
+        text_to_tts: metric,
+        tts_synthesis: metric,
+        tool_model: metric,
+        tool_execution: metric,
+        tool_total: metric,
+      })
+      .optional(),
+    turn_latency_by_tool: z.object({ tool: metric, no_tool: metric }).optional(),
     task_success: z.object({
       n: z.number().int().nonnegative(),
       passed: z.number().int().nonnegative(),
@@ -123,6 +150,22 @@ export function renderBenchmarkMarkdown(reports: readonly Benchmark[]): string {
     for (const [key, label] of WATERFALL_STAGES) {
       const stage = summary.waterfall[key];
       lines.push(`| ${label} | ${time(stage.p50)} | — | — | ${stage.n} | ${commands} |`);
+    }
+    if (summary.turn_latency_by_tool) {
+      lines.push(
+        latency("Turn latency with tools", summary.turn_latency_by_tool.tool),
+        latency("Turn latency without tools", summary.turn_latency_by_tool.no_tool),
+      );
+    }
+    if (summary.waterfall_detail) {
+      const detail = summary.waterfall_detail;
+      for (const [key, label] of [...DETAILED_WATERFALL_STAGES, ...TOOL_STAGES]) {
+        lines.push(latency(label, detail[key]));
+      }
+      lines.push(
+        "",
+        "Tool model time includes rounds that invoke tools. Tool execution is measured separately. These may overlap the response stages. Filler turns omit first text to TTS release because filler can precede model text.",
+      );
     }
     lines.push("");
   }
