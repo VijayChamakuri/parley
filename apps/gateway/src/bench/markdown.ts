@@ -30,6 +30,8 @@ const benchmarkSchema = z.object({
   git_sha: z.string().regex(/^[0-9a-f]{40,64}$/),
   commands: z.object({ simulator: z.string().min(1), report: z.string().min(1) }),
   method: z.literal("nearest-rank"),
+  /** Pinned calendar date (ADR 0009 amendment); absent or null when the run used the real date. */
+  calendar_date: z.string().nullable().optional(),
   /** Added with ADR 0007; absent from earlier reports. */
   providers: z
     .object({ asr: z.array(z.string()), llm: z.array(z.string()), tts: z.array(z.string()) })
@@ -163,6 +165,7 @@ export function renderBenchmarkMarkdown(reports: readonly Benchmark[]): string {
     "Percentiles use nearest rank. Each n counts observations with the required timestamps, or scenarios for task success.",
     "Turn latency measures caller speech end to the first agent frame sent. Barge-in measures caller speech onset to playback stop.",
     "Each run names its TTS provider. Runs with different TTS providers are separate baselines: their TTS stages and turn latency are not comparable (ADR 0007).",
+    "Runs pin the calendar date the agent sees (PARLEY_CALENDAR_DATE, default the Wednesday 2026-12-09), so day words and closed days resolve the same in every run. Latency timestamps use the real clock. Runs before the ADR 0009 amendment used the real date.",
     "",
   ];
   const real = reports.filter((run) => run.mode === "real");
@@ -187,6 +190,10 @@ export function renderBenchmarkMarkdown(reports: readonly Benchmark[]): string {
       `Source commit \`${run.git_sha}\`. [Results JSON](results/m4-bench-${run.run_id}.json) and [latency waterfall](docs/bench/waterfall-${run.run_id}.svg).`,
       "",
       ttsLine(run),
+      "",
+      run.calendar_date
+        ? `Calendar date pinned to ${run.calendar_date}.`
+        : "Calendar date not pinned: the run used the real date.",
       "",
       ...header,
     );

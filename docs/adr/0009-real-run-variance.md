@@ -229,3 +229,43 @@ real-06 runs the same 20 scenarios on Deepgram Aura with `LOG_ASR_SEGMENTS=true`
 - **Audit classes:** re-run the (a) to (g) audit on its transcripts;
 - **Failures:** check that 05-first-beard and 09-outside-hours pass, and read the ASR log lines for 15-pause-time;
 - **Report fields:** read time to answer by path, `offered_starts`, and barge-in stages from the report and the turns.
+
+## Amendment: interim recovery and bench date
+
+Added after the first real check of this round, on main at 9e0c861. 15-pause-time ran 3 times with `LOG_ASR_SEGMENTS=true`, and all 3 calls showed the same sequence:
+
+1. A `speech_final` final, "I'd like a haircut this coming Friday at", whose last word ends at 7.34 s.
+2. An interim, "ten in the morning.", with "ten" at 7.63 to 8.03 s.
+3. A `speech_final` final, "in the morning.", whose "in" starts at 7.87 s. "ten" is gone.
+
+The other two calls had the same gap: "ten" at 7.83 s with the final starting at 8.07 s, and "ten" at 7.13 s with the final starting at 7.37 s. The model never received a time. The detector from change 2 missed it, because "ten" appeared only in an interim after the first final, between that final's end and the next final's first word, a window it did not check.
+
+**Interim recovery** (`ASR_INTERIM_RECOVERY`, default true):
+- **When a final arrives,** the Deepgram stream takes words from the latest interim (since the previous final) that start at or after the previous final's last word end minus 0.05 s. The previous final's end is unset at stream start and after `UtteranceEnd`, and the bound is then 0. Each word must also start before the new final's first word, and the final must not already have it: no final word starts within 0.05 s of it, and no final word with the same text starts within 0.5 s.
+- **Those words go in front of the final's words and text,** in interim order, before `onFinal` and the end-of-turn gate see the final. No word is invented or reordered.
+- **Cap:** at most 3 words. If more qualify, none are recovered and the stream warns "asr words lost before final" with the count.
+- **Logs:** "asr recovered words" at info with the count only. The words go to debug only with `LOG_ASR_SEGMENTS=true`.
+- **Upper bound on the word's start, not its end.** The brief bounded the recovered word's end by the final's first word start plus 0.05 s. In the logged call 1, "ten" ends at 8.03 s in the interim, after the final's "in" starts at 7.87 s, because Deepgram re-times words between interim and final. An end bound would recover nothing in that call, so the bound is that the word starts before the final's first word.
+
+**Detector:**
+- **New window:** interim words between the previous final and the new final's first word. It warns "asr words lost before final" with a count when recovery is off or the words exceed the cap.
+- **Digits:** before comparing interim and final word counts, each run of spelled digits (zero to nine, oh) and numerals counts as one token on both sides. "three one seven five five five" against "317555", and "zero one one" against "0115.", no longer warn.
+
+**Bench date** (`PARLEY_CALENDAR_DATE`, with `PARLEY_BENCH`):
+- **The problem:** runs on different days resolve "this coming Friday", "tomorrow" and closed days differently, so the same scenario can test a different path on each run.
+- **What it does:** a pinned date makes the tools and the per-turn system context see that date at the current local wall-clock time in the tenant's time zone. The call session's clock and every latency timestamp stay real.
+- **Safety:** the gateway refuses `PARLEY_CALENDAR_DATE` at startup unless `PARLEY_BENCH=true`. A simulator call can pin its date with the `calendarDate` stream parameter, but only on a local call (no `cf-connecting-ip` header) to a gateway with `PARLEY_BENCH=true`. Any other call is refused. Production never sets `PARLEY_BENCH`.
+- **Defaults:** `pnpm bench`, `pnpm phone:sim` and `parley-sim run` pin Wednesday 2026-12-09 unless given `--calendar-date YYYY-MM-DD` or `--calendar-date today`. Both simulators check `/readyz` first and say when the gateway lacks `PARLEY_BENCH=true`.
+- **Recorded:** the simulator prints the date in its run header and writes `calendar_date` to its results JSON. `bench:report` copies it into the report, and `BENCHMARKS.md` notes that runs pin the date.
+- **New script:** `pnpm bench` starts a bench gateway on port 18788, replays the scenarios, scores them and stops the gateway. CI uses it.
+
+**Prompt:** rule 5 now says that when the caller names a day that is today or a day the shop is closed, the agent does not ask which day they meant. It checks that day, says the shop is closed, and offers a time on `next_open_date` in the same reply. The closed-day template already did this. The rule covers the model path when the template does not apply.
+
+**Tests:**
+- **Recovery:** the three logged sequences, replayed through the Deepgram stream. Only the times the logs give are exact; the other word times are filled in around them. Each final reaches the session as "ten in the morning.".
+- **No recovery:** when the final already covers the interim, for a word from before the previous final, past the cap (with a warning), and with the flag off (with a warning).
+- **Digit collapse:** the two cases above, plus a missing real word next to a numeral that still warns.
+- **Pinned date:** tools see it (the day before it is `in_the_past`), and so does the system context, while latency timestamps stay real. The config refuses it without `PARLEY_BENCH`, and media refuses a call that pins it.
+- **Sunday:** "this coming Sunday" said on a pinned Sunday gets a Tuesday time, on both the templated and the model path.
+
+**real-06:** in 15-pause-time, the "asr recovered words" count and the caller turn text. In the rest of the run, any "asr words lost before final" warnings.

@@ -86,7 +86,7 @@ The TypeScript type for these fields is `TurnTimings` in `packages/shared`. The 
 
 ## 5. Current state
 
-Every PR updates this section. Last updated by the real-run variance round (ADR 0009).
+Every PR updates this section. Last updated by the ASR word recovery and bench date amendment (ADR 0009).
 
 M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
 
@@ -118,6 +118,12 @@ M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
   - **ASR:** `LOG_ASR_SEGMENTS` logs ASR segments, and the stream warns when a word is lost between finals.
   - **Reports:** time to answer, overall and by path.
   - **Temperature:** `LLM_TEMPERATURE` was not added. The SDK's API version rejects sampling parameters on every model.
+- **ASR word recovery and bench date (ADR 0009 amendment).** A real check of 15-pause-time showed Deepgram dropping "ten" from the final after a pause, though the interim had it.
+  - **Recovery:** with `ASR_INTERIM_RECOVERY` (default true), up to 3 interim words between the previous final and the new final's first word go back in front of the final. More than 3 are left out, with a warning.
+  - **Detector:** it checks that window, and counts each run of digits as one token.
+  - **Bench date:** `PARLEY_CALENDAR_DATE` pins the date that tools and the system context see, and is allowed only with `PARLEY_BENCH=true`.
+  - **Defaults and `pnpm bench`:** `pnpm bench`, `pnpm phone:sim` and `parley-sim run` pin Wednesday 2026-12-09 by default. `pnpm bench` starts a bench gateway, replays and scores the scenarios.
+  - **Prompt:** a named day that is today or closed is checked rather than questioned, and a time on the next open day is offered in the same reply.
 - **Shared recordings package.** Gateway and web use `@parley/recordings`. The tunnel restricts any request with `cf-connecting-ip` to the two Twilio paths regardless of Host.
 
 **Fake vs real:**
@@ -203,8 +209,10 @@ What exists:
     - `PARLEY_PROVIDERS=real` requires `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` and `DEEPGRAM_API_KEY`, plus `CARTESIA_API_KEY` and `CARTESIA_VOICE_ID` when `TTS_PROVIDER=cartesia`; `PARLEY_SMS=twilio` requires `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_PHONE_NUMBER`. Both fail fast, naming each missing variable, never values.
     - Tunables: `END_OF_TURN_SILENCE_MS`, `BARGE_IN_MIN_WORDS`, `BARGE_IN_ONSET_WINDOW_MS`, `TOOL_FILLER_MS`, `TEMPLATED_AVAILABILITY` (default true).
     - Diagnostics: `LOG_ASR_SEGMENTS` (default false) logs every Deepgram result with its words and timings; it logs caller words, so use it only locally or with synthetic callers.
+    - ASR: `ASR_INTERIM_RECOVERY` (default true) puts back up to 3 interim words a Deepgram final dropped before its first word.
+    - Bench: `PARLEY_BENCH` (default false) marks a local benchmark gateway. `PARLEY_CALENDAR_DATE` (YYYY-MM-DD) pins the date that tools and the system context see, and is refused at startup without `PARLEY_BENCH=true`. Local simulator calls can pin a date per call only on a bench gateway. `/readyz` reports `bench` and `calendar_date`.
     - Optional: `ANTHROPIC_EFFORT`, `DEEPGRAM_MODEL`, `TTS_PROVIDER` (default `deepgram`), `DEEPGRAM_TTS_MODEL` (default `aura-2-thalia-en`), `CARTESIA_MODEL`.
-  - **Logging:** Pino with redaction. Tool calls are logged by name and ok, never inputs. No transcript text at info, except the opt-in `LOG_ASR_SEGMENTS`. The Deepgram stream warns with word counts when a word in an interim result is missing from every final.
+  - **Logging:** Pino with redaction. Tool calls are logged by name and ok, never inputs. No transcript text at info, except the opt-in `LOG_ASR_SEGMENTS`. The Deepgram stream warns with word counts when a word in an interim result is missing from every final, and logs "asr recovered words" with a count when it puts interim words back.
   - **`pnpm measure:m1`:**
     - As in M1, plus per-turn `t_tool_start`, `t_tool_end`, `tool_ms` and `filler_spoken`, and summary `tool_ms` and `filler_spoken_turns`.
     - M1 definitions are unchanged; tool time is reported beside the waterfall, not in it.
@@ -261,7 +269,8 @@ Known limits:
 - Real-provider runs use explicit opt-in and the owner’s approval for API usage. The M3 acceptance path is a simulated phone stream. Real PSTN calls and Fly.io deployment are out of scope. Real calls need a paid Twilio account. Section 7 stays placeholders until raw results JSON is committed.
 - **Caching:** Anthropic only caches prompt prefixes above a model-specific minimum length; a short prompt plus tools may not reach it. Each request's usage, including cache reads, is stored in `latency_details.llm_usage` (ADR 0008).
 - **Sampling:** the SDK sends API version `2026-10-21`, which rejects `temperature`, `top_p` and `top_k` on every model, so requests use the default sampling (ADR 0009).
-- **Lost ASR words:** a word Deepgram leaves out of every final cannot be recovered; the gateway logs a count when an interim had it (ADR 0009).
+- **Lost ASR words:** a word Deepgram never shows in an interim cannot be recovered. A word an interim had between two finals is put back, up to 3 words; otherwise the gateway logs a count (ADR 0009).
+- **Pinned bench date:** fake and real simulator runs pin 2026-12-09 by default, so their gateway needs `PARLEY_BENCH=true` (`pnpm bench` sets it), or pass `--calendar-date today`.
 - **What `t_playback_start` covers:** the gateway sending the first agent frame (section 3). It excludes network transit and the 80 ms browser jitter buffer. On a filler turn it is the filler's first frame.
 - **Tool time** falls inside the waterfall's llm or tts stage; `tool_ms` is reported beside it.
 - **No cancel or reschedule tools;** the agent says the shop will help. No booking edits in the dashboard (read-only).

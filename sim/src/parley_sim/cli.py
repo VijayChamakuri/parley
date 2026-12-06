@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import datetime
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -19,6 +21,10 @@ from parley_sim.scenarios import ROOT, RUN_ID, load_scenarios
 
 DEFAULT_GATEWAY_URL = "http://localhost:8788"
 GATEWAY_SERVICE = "parley-gateway"
+# Runs pin the calendar date the agent sees (a Wednesday), so day words and
+# closed days resolve the same in every run. Matches DEFAULT_BENCH_CALENDAR_DATE.
+DEFAULT_CALENDAR_DATE = "2026-12-09"
+CALENDAR_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def gateway_url() -> str:
@@ -49,6 +55,39 @@ def check_health(base_url: str, timeout: float = 3.0) -> tuple[bool, str]:
     if payload.get("status") != "ok":
         return False, f"{url} reported status {payload.get('status')!r}"
     return True, f"{url} ok"
+
+
+def calendar_date(value: str | None) -> str | None:
+    """The pinned date to send: --calendar-date, else PARLEY_CALENDAR_DATE, else the
+    default. "today" sends none, so the gateway uses the real date."""
+    chosen = value or config_value("PARLEY_CALENDAR_DATE") or DEFAULT_CALENDAR_DATE
+    if chosen == "today":
+        return None
+    if CALENDAR_DATE.fullmatch(chosen) is None:
+        raise ValueError("--calendar-date must be YYYY-MM-DD or today")
+    try:
+        datetime.date.fromisoformat(chosen)
+    except ValueError:
+        raise ValueError("--calendar-date must be a real date") from None
+    return chosen
+
+
+def check_bench_gateway(port: int, pinned: str | None, timeout: float = 3.0) -> None:
+    """A pinned date needs a gateway started with PARLEY_BENCH=true; say so up front."""
+    if pinned is None:
+        return
+    url = f"http://localhost:{port}/readyz"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as err:
+        raise ValueError(f"{url} is not ready: {getattr(err, 'reason', err)}") from None
+    if not isinstance(payload, dict) or payload.get("bench") is not True:
+        raise ValueError(
+            f"The gateway on port {port} was not started with PARLEY_BENCH=true, so it "
+            f"refuses the pinned calendar date {pinned}. Restart it with PARLEY_BENCH=true, "
+            "or pass --calendar-date today to use the real date."
+        )
 
 
 def config_value(name: str, default: str = "") -> str:
@@ -89,12 +128,17 @@ async def simulate(args: argparse.Namespace, argv: list[str]) -> int:
         raise ValueError("GATEWAY_PORT must be a valid TCP port") from None
     if not 1 <= port <= 65535:
         raise ValueError("GATEWAY_PORT must be a valid TCP port")
+    pinned = calendar_date(args.calendar_date)
+    check_bench_gateway(port, pinned)
     destination = ROOT / "results" / f"m4-sim-{args.run_id}.json"
     if destination.exists():
         raise ValueError(f"{destination.name} already exists; choose a new --run-id")
     audio = load_caller_audio(cases)
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    command = shlex.join(["uv", "run", "parley-sim", *argv])
+    recorded = list(argv)
+    if pinned is not None and args.calendar_date is None:
+        recorded += ["--calendar-date", pinned]
+    command = shlex.join(["uv", "run", "parley-sim", *recorded])
     if port != 8788:
         command = f"GATEWAY_PORT={port} {command}"
     document = {
@@ -103,13 +147,24 @@ async def simulate(args: argparse.Namespace, argv: list[str]) -> int:
         "mode": args.mode,
         "git_sha": commit,
         "command": command,
+        "calendar_date": pinned,
         "scenario_ids": selected,
         "calls": [],
     }
+    print(
+        f"parley-sim run {args.run_id}: {len(cases)} scenarios, mode {args.mode}, "
+        f"calendar date {pinned or 'today (not pinned)'}",
+        flush=True,
+    )
     for scenario in cases:
         sid = scenario["id"]
         result = await run_call(
-            f"ws://localhost:{port}/twilio/media", secret, args.mode, scenario, audio[sid]
+            f"ws://localhost:{port}/twilio/media",
+            secret,
+            args.mode,
+            scenario,
+            audio[sid],
+            calendar_date=pinned,
         )
         document["calls"].append(result)
         print(f"{sid}  {result['error'] or 'media complete'}", flush=True)
@@ -131,6 +186,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--scenarios", default="all")
     run.add_argument("--max-calls", type=int)
     run.add_argument("--run-id", required=True)
+    run.add_argument(
+        "--calendar-date",
+        help=f"Pinned date the agent sees, YYYY-MM-DD, or today (default {DEFAULT_CALENDAR_DATE}).",
+    )
     return parser
 
 
