@@ -2,7 +2,10 @@ import type { Config } from "../config";
 import { AnthropicLlm } from "./anthropic";
 import { CartesiaTts } from "./cartesia";
 import { DeepgramAsr } from "./deepgram";
-import { FakeAsr, FakeLlm, FakeTts } from "./fake";
+import { BOOKING_DEMO_TRANSCRIPTS, bookingDemoScript, FakeAsr, FakeLlm, FakeTts } from "./fake";
+import { FakeSms } from "./sms/fake";
+import { TwilioSms } from "./sms/twilio";
+import type { SmsProvider } from "./sms/types";
 import type { LlmProvider, Providers } from "./types";
 
 // Parley's provider router: picks implementations from config.
@@ -40,10 +43,27 @@ export function createProviders(config: Config): Providers {
   }
   return {
     mode: "fake",
-    asr: new FakeAsr({ eotSilenceMs: config.END_OF_TURN_SILENCE_MS }),
-    llm: new FakeLlm(),
+    // Fake mode plays the booking demo: speak, and the fake ASR "hears" a
+    // caller booking a haircut; the fake LLM drives the real tools.
+    asr: new FakeAsr({
+      eotSilenceMs: config.END_OF_TURN_SILENCE_MS,
+      transcripts: BOOKING_DEMO_TRANSCRIPTS,
+    }),
+    llm: new FakeLlm({ script: bookingDemoScript }),
     tts: new FakeTts(),
   };
+}
+
+/** SMS is chosen separately from voice providers: real texts need PARLEY_SMS=twilio. */
+export function createSms(config: Config): SmsProvider {
+  if (config.PARLEY_SMS === "twilio") {
+    return new TwilioSms({
+      accountSid: required(config.TWILIO_ACCOUNT_SID, "TWILIO_ACCOUNT_SID"),
+      authToken: required(config.TWILIO_AUTH_TOKEN, "TWILIO_AUTH_TOKEN"),
+      from: required(config.TWILIO_PHONE_NUMBER, "TWILIO_PHONE_NUMBER"),
+    });
+  }
+  return new FakeSms();
 }
 
 // loadConfig already guarantees these in real mode; this keeps the types honest.

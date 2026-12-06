@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { type Db, eq, schema } from "@parley/db";
+import { type Db, eq, schema, sql } from "@parley/db";
 import type { BargeInSource, EndReason, EotTrigger, TurnTimings } from "@parley/shared";
 
 // Persistence for calls and turns. The Postgres store is used for real
 // sessions; the memory store backs tests.
 
 export type CallStatus = "in_progress" | "completed" | "failed";
+export type CallOutcome = "booked" | "no_booking" | "abandoned" | "error";
 
 export interface NewCall {
   tenantId: string;
@@ -29,6 +30,10 @@ export interface TurnRecord {
   eotTrigger: EotTrigger | null;
   /** What confirmed the barge-in. Set exactly when endReason is barge_in. */
   bargeInSource: BargeInSource | null;
+  /** First and last tool round (agent turns that used tools). */
+  tToolStart: number | null;
+  tToolEnd: number | null;
+  fillerSpoken: boolean;
   tBargeInStart: number | null;
   tPlaybackStop: number | null;
 }
@@ -36,6 +41,11 @@ export interface TurnRecord {
 export interface TurnStore {
   createCall(call: NewCall): Promise<string>;
   saveTurn(turn: TurnRecord): Promise<void>;
+  /**
+   * Mark the call ended and set its outcome: booked if it has a confirmed
+   * booking, else error if it failed, else abandoned if the caller never
+   * completed a turn, else no_booking.
+   */
   endCall(callId: string, status: CallStatus): Promise<void>;
 }
 
@@ -69,21 +79,33 @@ export class PgTurnStore implements TurnStore {
       tLlmFirstToken: toDate(turn.timings?.t_llm_first_token),
       tTtsFirstByte: toDate(turn.timings?.t_tts_first_byte),
       tPlaybackStart: toDate(turn.timings?.t_playback_start),
+      tToolStart: toDate(turn.tToolStart),
+      tToolEnd: toDate(turn.tToolEnd),
+      fillerSpoken: turn.fillerSpoken,
       tBargeInStart: toDate(turn.tBargeInStart),
       tPlaybackStop: toDate(turn.tPlaybackStop),
     });
   }
 
   async endCall(callId: string, status: CallStatus): Promise<void> {
-    await this.db
-      .update(schema.calls)
-      .set({ status, endedAt: new Date() })
-      .where(eq(schema.calls.id, callId));
+    const c = schema.calls;
+    // The outcome comes from the database's own rows, so a booking made by a
+    // retried request still counts.
+    const outcome = sql`case
+      when exists (select 1 from ${schema.bookings} b
+                   where b.call_id = ${c.id} and b.tenant_id = ${c.tenantId} and b.status = 'confirmed')
+        then 'booked'
+      when ${status} = 'failed' then 'error'
+      when not exists (select 1 from ${schema.turns} t
+                       where t.call_id = ${c.id} and t.tenant_id = ${c.tenantId} and t.role = 'caller')
+        then 'abandoned'
+      else 'no_booking' end::call_outcome`;
+    await this.db.update(c).set({ status, endedAt: new Date(), outcome }).where(eq(c.id, callId));
   }
 }
 
 export class MemoryTurnStore implements TurnStore {
-  readonly calls = new Map<string, NewCall & { status: CallStatus }>();
+  readonly calls = new Map<string, NewCall & { status: CallStatus; outcome?: CallOutcome }>();
   readonly turns: TurnRecord[] = [];
 
   async createCall(call: NewCall): Promise<string> {
@@ -96,8 +118,19 @@ export class MemoryTurnStore implements TurnStore {
     this.turns.push(turn);
   }
 
+  /** Call ids the test says have a confirmed booking (no bookings table here). */
+  readonly bookedCalls = new Set<string>();
+
   async endCall(callId: string, status: CallStatus): Promise<void> {
     const call = this.calls.get(callId);
-    if (call) call.status = status;
+    if (!call) return;
+    call.status = status;
+    call.outcome = this.bookedCalls.has(callId)
+      ? "booked"
+      : status === "failed"
+        ? "error"
+        : this.turns.some((t) => t.callId === callId && t.role === "caller")
+          ? "no_booking"
+          : "abandoned";
   }
 }

@@ -5,9 +5,11 @@ import Fastify, { type FastifyBaseLogger, type FastifyInstance, LogController } 
 import type { Logger } from "pino";
 import { CallSession, type CallSessionOptions } from "./call-session";
 import type { Config } from "./config";
-import { createProviders } from "./providers/router";
+import { createProviders, createSms } from "./providers/router";
+import type { SmsProvider } from "./providers/sms/types";
 import type { Providers } from "./providers/types";
 import { type CallSessionFactory, handleSession } from "./session";
+import { type BookingStore, PgBookingStore } from "./tools/booking-store";
 import { PgTurnStore, type TurnStore } from "./turn-store";
 
 // Health probes are polled constantly (the web status page, orchestrators),
@@ -27,6 +29,8 @@ export interface AppDeps {
   sessions?: {
     providers?: () => Providers;
     store?: TurnStore;
+    bookings?: BookingStore;
+    sms?: SmsProvider;
     options?: Partial<Omit<CallSessionOptions, "providers" | "store" | "transport" | "log">>;
   };
 }
@@ -67,6 +71,8 @@ export async function buildApp({
   });
 
   const store = sessions.store ?? new PgTurnStore(createDb(sql));
+  const bookings = sessions.bookings ?? new PgBookingStore(createDb(sql));
+  const sms = sessions.sms ?? createSms(config);
   const makeSession: CallSessionFactory = (transport, log) =>
     new CallSession({
       // M1 has no auth: every browser session belongs to the demo tenant.
@@ -76,6 +82,9 @@ export async function buildApp({
       transport,
       log,
       bargeInMinWords: config.BARGE_IN_MIN_WORDS,
+      bargeInOnsetWindowMs: config.BARGE_IN_ONSET_WINDOW_MS,
+      tools: { bookings, sms },
+      toolFillerMs: config.TOOL_FILLER_MS,
       ...sessions.options,
     });
 

@@ -1,6 +1,7 @@
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
+import { DEMO_BUSINESS_CONFIG, DEMO_TIME_ZONE } from "@parley/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDb, DEMO_TENANT_ID, MIGRATIONS_FOLDER, runMigrations, type Sql, seed } from "../src";
 import { createTempDatabase } from "../src/testing";
@@ -28,7 +29,13 @@ describe("database", () => {
     const rows = await sql<{ table_name: string }[]>`
       select table_name from information_schema.tables
       where table_schema = 'public' order by table_name`;
-    expect(rows.map((r) => r.table_name)).toEqual(["calls", "tenants", "turns"]);
+    expect(rows.map((r) => r.table_name)).toEqual([
+      "bookings",
+      "calls",
+      "sms_messages",
+      "tenants",
+      "turns",
+    ]);
 
     const timingColumns = await sql<{ column_name: string; datetime_precision: number }[]>`
       select column_name, datetime_precision from information_schema.columns
@@ -41,6 +48,8 @@ describe("database", () => {
       { column_name: "t_playback_start", datetime_precision: 3 },
       { column_name: "t_barge_in_start", datetime_precision: 3 },
       { column_name: "t_playback_stop", datetime_precision: 3 },
+      { column_name: "t_tool_start", datetime_precision: 3 },
+      { column_name: "t_tool_end", datetime_precision: 3 },
     ]);
   });
 
@@ -52,8 +61,11 @@ describe("database", () => {
     const db = createDb(sql);
     await seed(db);
     await seed(db);
-    const rows = await sql<{ id: string }[]>`select id from tenants`;
-    expect(rows).toEqual([{ id: DEMO_TENANT_ID }]);
+    const rows = await sql<{ id: string; timezone: string; business_config: unknown }[]>`
+      select id, timezone, business_config from tenants`;
+    expect(rows).toEqual([
+      { id: DEMO_TENANT_ID, timezone: DEMO_TIME_ZONE, business_config: DEMO_BUSINESS_CONFIG },
+    ]);
   });
 
   it("rejects a turn whose tenant differs from its call's tenant", async () => {
@@ -125,7 +137,8 @@ describe("migration 0003 on a database with 0002 data", () => {
       journal.entries = journal.entries.filter((e: { idx: number }) => e.idx <= 2);
       writeFileSync(journalPath, JSON.stringify(journal));
       await runMigrations(db, dir);
-      await seed(createDb(db));
+      // The schema as of 0002 (today's seed writes later columns).
+      await db`insert into tenants (id, name) values (${DEMO_TENANT_ID}, 'Demo Barbershop')`;
 
       const [call] = await db<{ id: string }[]>`
         insert into calls (tenant_id, channel) values (${DEMO_TENANT_ID}, 'browser') returning id`;

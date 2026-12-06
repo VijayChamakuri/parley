@@ -35,7 +35,7 @@ Parley must run alongside other local Docker stacks, so it never binds the commo
 | Service                   | Host port    |
 | ------------------------- | ------------ |
 | Postgres                  | 5433         |
-| Gateway                   | 8787         |
+| Gateway                   | 8788         |
 | Web                       | 3100         |
 | Redis (reserved)          | 6380         |
 | OTel collector (reserved) | 14317, 14318 |
@@ -49,4 +49,4 @@ Postgres binds only to 127.0.0.1. The gateway binds to 127.0.0.1 by default (`GA
 
 - Two language toolchains (Node and Python) in CI and on the Mac; both are installed without Homebrew (corepack and uv).
 - Provider SDK choices stay in TypeScript; anything the simulator needs is reached over the gateway's network API.
-- Known conflict: on the owner's Mac another stack already publishes 8787. See AGENTS.md section 5.
+- Gateway port: the default moved from 8787 to 8788 during M2, because another Docker stack on the owner's Mac already publishes 8787. `GATEWAY_PORT` still overrides it (with `NEXT_PUBLIC_GATEWAY_URL` and `PARLEY_GATEWAY_URL` pointing at the same port).

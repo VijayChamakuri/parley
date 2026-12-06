@@ -42,6 +42,9 @@ interface Row {
   t_llm_first_token: Date | null;
   t_tts_first_byte: Date | null;
   t_playback_start: Date | null;
+  t_tool_start: Date | null;
+  t_tool_end: Date | null;
+  filler_spoken: boolean;
   t_barge_in_start: Date | null;
   t_playback_stop: Date | null;
 }
@@ -53,7 +56,8 @@ export async function collectM1Results(sql: Sql, options: M1Options) {
     select t.call_id, c.started_at as call_started_at, c.providers, t.idx, t.interrupted,
            t.end_reason, t.eot_trigger, t.barge_in_source,
            t.t_speech_end, t.t_asr_final, t.t_llm_first_token, t.t_tts_first_byte,
-           t.t_playback_start, t.t_barge_in_start, t.t_playback_stop
+           t.t_playback_start, t.t_tool_start, t.t_tool_end, t.filler_spoken,
+           t.t_barge_in_start, t.t_playback_stop
     from turns t
     join calls c on c.id = t.call_id and c.tenant_id = t.tenant_id
     where c.channel = 'browser'
@@ -70,6 +74,8 @@ export async function collectM1Results(sql: Sql, options: M1Options) {
       t_tts_first_byte: ms(r.t_tts_first_byte),
       t_playback_start: ms(r.t_playback_start),
     };
+    const toolStart = ms(r.t_tool_start);
+    const toolEnd = ms(r.t_tool_end);
     const bargeStart = ms(r.t_barge_in_start);
     const stop = ms(r.t_playback_stop);
     return {
@@ -85,10 +91,15 @@ export async function collectM1Results(sql: Sql, options: M1Options) {
       t_playback_stop: stop,
       turn_latency_ms: turnLatencyMs(timings),
       stages_ms: waterfallStages(timings),
+      t_tool_start: toolStart,
+      t_tool_end: toolEnd,
+      tool_ms: toolStart !== null && toolEnd !== null ? toolEnd - toolStart : null,
+      filler_spoken: r.filler_spoken,
       barge_in_latency_ms: bargeStart !== null && stop !== null ? stop - bargeStart : null,
     };
   });
 
+  const toolTimes = turns.flatMap((t) => (t.tool_ms === null ? [] : [t.tool_ms]));
   const latencies = turns.flatMap((t) => (t.turn_latency_ms === null ? [] : [t.turn_latency_ms]));
   const bargeIns = turns.flatMap((t) =>
     t.barge_in_latency_ms === null ? [] : [t.barge_in_latency_ms],
@@ -150,6 +161,10 @@ export async function collectM1Results(sql: Sql, options: M1Options) {
       percentile: "Nearest rank over turns that have the value.",
       end_reason:
         "Why the agent turn ended: completed, barge_in (caller spoke over agent audio; the only case with interrupted = true), superseded (caller ended another turn before any agent audio), provider_error, call_ended. unknown = stored before end_reason existed.",
+      tool_ms:
+        "t_tool_end - t_tool_start: from the first tool round's start to the last one's end in an agent turn. Reported beside the waterfall, not part of it: tool time falls inside the llm or tts stage. Null when no tool ran.",
+      filler_spoken:
+        "True if the turn spoke the one-moment filler line while a tool ran. Then t_tts_first_byte and t_playback_start are the filler's, so turn latency measures time to the filler.",
       barge_in_source:
         "What confirmed a barge_in: partial, final or end_of_turn (caller words, at least BARGE_IN_MIN_WORDS, starting after agent playback began). by_barge_in_source counts barge_in turns only; unknown = barge_in rows stored before the column existed.",
       eot_trigger:
@@ -168,6 +183,8 @@ export async function collectM1Results(sql: Sql, options: M1Options) {
       ),
       turn_latency_ms: summarize(latencies),
       turn_latency_ms_by_eot_trigger: latencyByTrigger,
+      tool_ms: summarize(toolTimes),
+      filler_spoken_turns: turns.filter((t) => t.filler_spoken).length,
       barge_in_latency_ms: summarize(bargeIns),
     },
     turns,

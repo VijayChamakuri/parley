@@ -1,9 +1,12 @@
-import { AUDIO_SAMPLE_RATE, type EotTrigger, pcmBytesToInt16 } from "@parley/shared";
+import { AUDIO_SAMPLE_RATE, type EotTrigger, pcmBytesToInt16, spokenTime } from "@parley/shared";
 import { EndOfTurnGate, type Schedule } from "./end-of-turn";
 import type {
   AsrEvents,
   AsrProvider,
   AsrStream,
+  LlmContentBlock,
+  LlmEvent,
+  LlmMessage,
   LlmProvider,
   LlmRequest,
   TtsEvents,
@@ -239,7 +242,7 @@ function rms(samples: Int16Array): number {
   return Math.sqrt(sum / samples.length);
 }
 
-// ---- LLM: scripted replies, word by word ----------------------------------
+// ---- LLM: scripted replies and tool calls, word by word -------------------
 
 export const DEFAULT_FAKE_REPLIES = [
   "Thanks for calling Demo Barbershop. This is the test voice. How can I help you today?",
@@ -247,9 +250,20 @@ export const DEFAULT_FAKE_REPLIES = [
   "You're welcome. Have a great day!",
 ];
 
+/** What the fake says and calls in one round. */
+export interface FakeLlmStep {
+  text?: string;
+  toolCalls?: { name: string; input: unknown }[];
+}
+
 export interface FakeLlmOptions {
-  /** Reply for the nth call (0-based). Defaults to cycling DEFAULT_FAKE_REPLIES. */
+  /** Reply for the nth request (0-based). Defaults to cycling DEFAULT_FAKE_REPLIES. */
   reply?: (callIndex: number, request: LlmRequest) => string;
+  /**
+   * Scripted mode: decide text and tool calls from the request (for example
+   * the last tool result). Takes precedence over `reply`.
+   */
+  script?: (request: LlmRequest, callIndex: number) => FakeLlmStep;
   firstTokenDelayMs?: number;
   tokenDelayMs?: number;
 }
@@ -259,24 +273,176 @@ export class FakeLlm implements LlmProvider {
   readonly model = "fake-llm";
   /** Every request seen, so tests can check signals and history. */
   readonly requests: LlmRequest[] = [];
+  private toolIds = 0;
 
   constructor(private readonly options: FakeLlmOptions = {}) {}
 
-  async *stream(request: LlmRequest): AsyncIterable<string> {
+  async *stream(request: LlmRequest): AsyncIterable<LlmEvent> {
     const index = this.requests.length;
-    this.requests.push(request);
-    const text =
-      this.options.reply?.(index, request) ??
-      DEFAULT_FAKE_REPLIES[index % DEFAULT_FAKE_REPLIES.length] ??
-      "";
+    this.requests.push({ ...request, messages: [...request.messages] });
+    const step: FakeLlmStep = this.options.script
+      ? this.options.script(request, index)
+      : {
+          text:
+            this.options.reply?.(index, request) ??
+            DEFAULT_FAKE_REPLIES[index % DEFAULT_FAKE_REPLIES.length] ??
+            "",
+        };
+    const toolCalls = request.toolChoice === "none" ? [] : (step.toolCalls ?? []);
+
     await sleep(this.options.firstTokenDelayMs ?? 30, request.signal);
     // Split into word tokens that keep their trailing whitespace.
-    for (const token of text.match(/\S+\s*/g) ?? []) {
+    for (const token of step.text?.match(/\S+\s*/g) ?? []) {
       if (request.signal.aborted) throw abortError();
-      yield token;
+      yield { type: "text", text: token };
       await sleep(this.options.tokenDelayMs ?? 10, request.signal);
     }
+    const blocks: LlmContentBlock[] = step.text ? [{ type: "text", text: step.text }] : [];
+    for (const call of toolCalls) {
+      if (request.signal.aborted) throw abortError();
+      const id = `toolu_fake_${++this.toolIds}`;
+      yield { type: "tool_use_start", name: call.name };
+      yield { type: "tool_use", id, name: call.name, input: call.input };
+      blocks.push({ type: "tool_use", id, name: call.name, input: call.input });
+    }
+    yield {
+      type: "end",
+      stopReason: toolCalls.length > 0 ? "tool_use" : "end_turn",
+      message: { role: "assistant", content: toolCalls.length > 0 ? blocks : (step.text ?? "") },
+    };
   }
+}
+
+// ---- Booking demo script ------------------------------------------------
+//
+// Fake mode's default conversation: a caller books a haircut for Saturday at
+// 10. The script reads the last message (caller words or tool results) and
+// drives the real tool loop, so check_availability, book_appointment and
+// send_sms_confirmation all run against the real stores.
+
+export const BOOKING_DEMO_TRANSCRIPTS = [
+  "Hi, I'd like to book a haircut on Saturday at 10.",
+  "My name is Sam Lee and my number is 317 555 0100.",
+  "No, that's all. Thanks!",
+];
+
+/** Tool results in the last message, with the tool name each answers. */
+function lastToolResults(
+  messages: LlmMessage[],
+): { name: string; result: Record<string, unknown> }[] {
+  const names = new Map<string, string>();
+  for (const m of messages) {
+    if (m.role === "assistant" && Array.isArray(m.content)) {
+      for (const b of m.content) if (b.type === "tool_use") names.set(b.id, b.name);
+    }
+  }
+  const last = messages.at(-1);
+  if (last?.role !== "user" || !Array.isArray(last.content)) return [];
+  return last.content.flatMap((b) =>
+    b.type === "tool_result"
+      ? [
+          {
+            name: names.get(b.toolUseId) ?? "",
+            result: JSON.parse(b.content) as Record<string, unknown>,
+          },
+        ]
+      : [],
+  );
+}
+
+function lastUserText(messages: LlmMessage[]): string {
+  const last = messages.at(-1);
+  if (last?.role !== "user") return "";
+  if (typeof last.content === "string") return last.content;
+  return last.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join(" ");
+}
+
+/** The first Saturday strictly after the "today" date in the system context. */
+function nextSaturday(request: LlmRequest): string {
+  const today = /(\d{4}-\d{2}-\d{2}) \(today\)/.exec(request.systemContext ?? "")?.[1];
+  const [y, m, d] = (today ?? new Date().toISOString().slice(0, 10)).split("-").map(Number);
+  const t = new Date(Date.UTC(y ?? 0, (m ?? 1) - 1, d ?? 1));
+  do t.setUTCDate(t.getUTCDate() + 1);
+  while (t.getUTCDay() !== 6);
+  return t.toISOString().slice(0, 10);
+}
+
+/** The most recent successful book_appointment result in the history. */
+function lastBooking(messages: LlmMessage[]): Record<string, unknown> | undefined {
+  for (let i = messages.length; i > 0; i--) {
+    const found = lastToolResults(messages.slice(0, i)).find(
+      (r) => r.name === "book_appointment" && r.result.ok,
+    );
+    if (found) return found.result;
+  }
+  return undefined;
+}
+
+export function bookingDemoScript(request: LlmRequest): FakeLlmStep {
+  const results = lastToolResults(request.messages);
+  const latest = results.at(-1);
+  if (latest) {
+    const r = latest.result;
+    switch (latest.name) {
+      case "check_availability": {
+        const free = (r.free_starts as string[] | undefined) ?? [];
+        if (free.includes("10:00")) {
+          return {
+            text: `Good news, ${r.day} at 10 AM is open for a haircut. Can I get your name and a mobile number for the confirmation text?`,
+          };
+        }
+        return {
+          text: free.length
+            ? `Sorry, 10 AM is taken that day. The first opening is ${spokenTime(free[0] ?? "")}. Would that work?`
+            : "Sorry, there are no openings that day. Would another day work?",
+        };
+      }
+      case "book_appointment":
+        if (r.ok) {
+          return {
+            toolCalls: [{ name: "send_sms_confirmation", input: { booking_id: r.booking_id } }],
+          };
+        }
+        return { text: "Sorry, I could not book that time. Would another time work?" };
+      case "send_sms_confirmation": {
+        const b = lastBooking(request.messages);
+        return {
+          text: b
+            ? `You're all set, ${b.customer_name}: a ${b.service} on ${b.day} at ${b.time}. I've sent a confirmation text to your phone. Anything else?`
+            : "I've sent the confirmation text. Anything else?",
+        };
+      }
+    }
+  }
+
+  const said = lastUserText(request.messages);
+  const phone = /(\+?\d[\d\s().-]{8,}\d)/.exec(said)?.[1];
+  const name = /my name is ([A-Za-z]+(?: [A-Za-z]+)?)/i.exec(said)?.[1];
+  if (phone && name) {
+    return {
+      toolCalls: [
+        {
+          name: "book_appointment",
+          input: {
+            service: "haircut",
+            start: `${nextSaturday(request)}T10:00`,
+            customer_name: name,
+            customer_phone: phone,
+          },
+        },
+      ],
+    };
+  }
+  if (/haircut/i.test(said)) {
+    return {
+      text: "Let me check Saturday for you.",
+      toolCalls: [
+        { name: "check_availability", input: { service: "haircut", date: nextSaturday(request) } },
+      ],
+    };
+  }
+  if (/thanks|that's all/i.test(said)) return { text: "You're welcome. Have a great day!" };
+  return { text: "Thanks for calling Demo Barbershop. How can I help you today?" };
 }
 
 // ---- TTS: a quiet tone whose length follows the text ----------------------

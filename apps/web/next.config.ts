@@ -10,8 +10,10 @@ if (existsSync(rootEnv)) process.loadEnvFile(rootEnv);
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
-  // Workspace package that ships TypeScript source.
-  transpilePackages: ["@parley/shared"],
+  // Workspace packages that ship TypeScript source.
+  transpilePackages: ["@parley/shared", "@parley/db"],
+  // The Postgres driver runs on the server only; keep it out of the bundle.
+  serverExternalPackages: ["postgres"],
   // The repo-root AGENTS.md is the only agent guide; stop next dev writing one here.
   agentRules: false,
   experimental: { agentUpgrade: false },

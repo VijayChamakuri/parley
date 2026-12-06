@@ -168,3 +168,53 @@ describe("barge-in needs confirmed words", () => {
     await pause(10);
   });
 });
+
+describe("barge-in onset window", () => {
+  /** Feed one 20 ms frame per 20 ms of (skewed) clock; returns the clock at the first frame. */
+  function feedTimed(r: Rig, ms: number, amplitude: number, clock: { skew: number }) {
+    let first = 0;
+    for (let t = 0; t < ms; t += 20) {
+      clock.skew += 20;
+      if (t === 0) first = Date.now() + clock.skew;
+      r.session.handleAudio(frame(amplitude));
+    }
+    return first;
+  }
+
+  it("ignores a SpeechStarted candidate older than the window", async () => {
+    const clock = { skew: 0 };
+    rig = await makeRig({
+      ...LONG_VOICE,
+      session: { now: () => Date.now() + clock.skew, bargeInOnsetWindowMs: 1500 },
+    });
+    const r = rig;
+    callerTurn(r.session);
+    await waitFor(() => r.session.state === "speaking");
+    feedTimed(r, 40, 4000, clock); // a breath: candidate onset
+    feedTimed(r, 400, 0, clock);
+    clock.skew += 3000; // three seconds later the caller really talks
+    const wordsAt = feedTimed(r, 400, 4000, clock);
+    await r.session.idle();
+    const agent = r.store.turns.find((t) => t.role === "agent");
+    expect(agent?.endReason).toBe("barge_in");
+    expect(Math.abs((agent?.tBargeInStart ?? 0) - wordsAt)).toBeLessThanOrEqual(5);
+  });
+
+  it("uses a SpeechStarted candidate inside the window", async () => {
+    const clock = { skew: 0 };
+    rig = await makeRig({
+      ...LONG_VOICE,
+      session: { now: () => Date.now() + clock.skew, bargeInOnsetWindowMs: 1500 },
+    });
+    const r = rig;
+    callerTurn(r.session);
+    await waitFor(() => r.session.state === "speaking");
+    const breathAt = feedTimed(r, 40, 4000, clock); // onset
+    feedTimed(r, 400, 0, clock); // 0.4 s later the words start
+    feedTimed(r, 400, 4000, clock);
+    await r.session.idle();
+    const agent = r.store.turns.find((t) => t.role === "agent");
+    expect(agent?.endReason).toBe("barge_in");
+    expect(Math.abs((agent?.tBargeInStart ?? 0) - breathAt)).toBeLessThanOrEqual(5);
+  });
+});

@@ -1,3 +1,14 @@
+import {
+  type BusinessConfig,
+  localDate,
+  localTime,
+  spokenTime,
+  WEEKDAY_NAMES,
+  WEEKDAYS,
+  weekdayOf,
+} from "@parley/shared";
+import type { TenantProfile } from "./tools/booking-store";
+
 // System prompt for the M1 demo receptionist. Everything the model writes is
 // spoken aloud, so the prompt asks for short plain sentences.
 
@@ -15,3 +26,55 @@ What you can do in this demo:
 - Greet callers, answer simple questions and take down appointment requests: the service, the preferred day and time, and the caller's name.
 - You cannot book or confirm appointments yourself yet. Say that someone from the shop will confirm.
 - You do not know the shop's prices, hours or address. If asked, say you will have someone call back with that.`;
+
+/** Spoken once per turn if a tool runs long with nothing said yet. */
+export const TOOL_FILLER_LINE = "One moment, let me check that.";
+
+/**
+ * The stable system prompt for a tenant with hours and services. It changes
+ * only when the business config does, so it is cached across turns.
+ */
+export function buildSystemPrompt(tenant: TenantProfile & { config: BusinessConfig }): string {
+  const { config } = tenant;
+  const services = config.services
+    .map((s) => `- ${s.name} (${s.durationMinutes} minutes)`)
+    .join("\n");
+  const hours = WEEKDAYS.map((d) => {
+    const intervals = config.weeklyHours[d];
+    const text = intervals.length
+      ? intervals.map((i) => `${spokenTime(i.open)} to ${spokenTime(i.close)}`).join(", ")
+      : "closed";
+    return `- ${WEEKDAY_NAMES[d]}: ${text}`;
+  }).join("\n");
+
+  return `You are the receptionist answering the phone for ${tenant.name}. You are talking with a caller on a live voice line.
+
+How to speak:
+- Reply in one or two short sentences, the way a friendly receptionist talks on the phone.
+- Everything you write is read aloud by a speech engine. Use plain words only: no markdown, lists, emojis, symbols or URLs. Say times like "10 AM" and dates like "Saturday, December 12".
+- Ask one question at a time.
+- If the caller interrupts you, drop what you were saying and respond to what they just said.
+
+Services:
+${services}
+
+Opening hours (local time):
+${hours}
+
+Booking an appointment:
+1. Work out the service and the local date the caller wants. Resolve words like "tomorrow" or "Saturday" from the current date given below.
+2. Call check_availability for that service and date before offering or confirming any time. Never guess availability.
+3. Offer the requested time if it is free, otherwise the closest free times.
+4. Before booking, you need the caller's name and a mobile number for the text confirmation. If either is missing, ask for it.
+5. Call book_appointment with the service, the local start as YYYY-MM-DDTHH:MM, the name and the number.
+6. If booking succeeds, call send_sms_confirmation with the booking id, then read the booking back: service, day, time and name, and say a confirmation text is on its way.
+7. If a tool says the slot is taken, outside hours or the phone number is invalid, explain briefly and offer an alternative or ask again.
+
+You cannot cancel or move appointments yet; say someone from the shop will help with that. You do not know prices or the address; offer to have someone call back.`;
+}
+
+/** Per-turn context with the business's current local date and time. Not cached. */
+export function buildSystemContext(tenant: TenantProfile, now: Date): string {
+  const date = localDate(now, tenant.timeZone);
+  return `Right now at the business it is ${WEEKDAY_NAMES[weekdayOf(date)]}, ${date} (today), ${spokenTime(localTime(now, tenant.timeZone))} local time (${tenant.timeZone}).`;
+}
