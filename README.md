@@ -4,7 +4,9 @@ Parley is a real-time AI voice receptionist for small service businesses. It han
 
 ## Status
 
-**M3 adds local phone media and recordings.** `pnpm phone:sim` sends a short synthetic caller clip through the Twilio Media Streams WebSocket. The gateway plays a recording notice, answers using the same pipeline as the browser, and saves a stereo recording. Open the call under `/calls` to play it.
+**M4 adds scripted voice evaluations.** The Python simulator replays booking, availability, interruption, pause, noise, and hang-up scenarios over the local phone transport. CI scores the scenarios with fakes, and [BENCHMARKS.md](BENCHMARKS.md) is generated from committed real-mode reports.
+
+**Local phone media and recordings.** `pnpm phone:sim` sends a short synthetic caller clip through the Twilio Media Streams WebSocket. The gateway plays a recording notice, answers using the same pipeline as the browser, and saves a stereo recording. Open the call under `/calls` to play it.
 
 The browser booking demo is at `/talk`. The default voice and SMS providers are deterministic fakes for offline use and CI. Booking tools write to local Postgres. Real voice mode uses Deepgram, Anthropic, and Cartesia. See [AGENTS.md](AGENTS.md) for the current capabilities and roadmap.
 
@@ -122,14 +124,29 @@ pnpm phone:link
 
 4. Call the linked number and find the call and recording at `http://127.0.0.1:3100/calls`. Stop the quick tunnel after testing.
 
-## Simulator
+## Run the simulator
 
-```
+Start the gateway with `PARLEY_PROVIDERS=fake` and `PARLEY_SMS=fake`. Set `TWILIO_STREAM_TOKEN_SECRET` in the repo-root `.env` as described above. In another terminal, run:
+
+```zsh
 cd sim
-uv run pytest
-uv run parley-sim --version
-uv run parley-sim health
+uv sync
+uv run parley-sim run --mode fake --scenarios all --run-id local-fake
+cd ..
+pnpm bench:report --run local-fake
 ```
+
+The simulator writes `results/m4-sim-local-fake.json`, and the scorer joins recorded simulator CallSids to Postgres and writes `results/m4-bench-local-fake.json`. A nonpassing scenario makes scoring exit nonzero. Use a fresh run ID for each replay. Each call gets an isolated copy of the demo business data, with an occupied slot for the corresponding scenario.
+
+Real-provider runs use existing credits with approval. After setting `PARLEY_PROVIDERS=real` and restarting the gateway, run the simulator with `--mode real --max-calls N --run-id RUN_ID`. The hard cap is 40 and replays use committed caller WAVs in both modes. See the [simulator README](sim/README.md) for scenario selection and optional caller clip generation.
+
+To publish a real run, review and commit its JSON report before running:
+
+```zsh
+pnpm bench:md
+```
+
+This generates `BENCHMARKS.md` and a waterfall SVG for each committed real report. Fake runs stay local or in CI artifacts. See [ADR 0005](docs/adr/0005-simulator-and-benchmarks.md).
 
 ## Scripts
 
@@ -147,6 +164,9 @@ uv run parley-sim health
 | `pnpm measure:m3` | Export stored phone-channel timings |
 | `pnpm phone:sim` | Run a local Twilio media simulation with the speech fixture |
 | `pnpm phone:link` | Point an owned Twilio number at the configured webhook (paid account) |
+| `pnpm bench:report --run RUN_ID` | Score a saved simulator run against Postgres |
+| `pnpm bench:md` | Regenerate benchmarks and charts from committed real reports |
+| `pnpm sim:voices --dry-run` | Count caller TTS characters needed for missing WAVs |
 
 ## Ports
 
