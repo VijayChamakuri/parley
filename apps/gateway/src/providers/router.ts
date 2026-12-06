@@ -55,11 +55,10 @@ export function createProviders(config: Config, scenario?: Scenario): Providers 
       asr: new FakeAsr({
         transcripts: scenario.caller_turns.map((turn) => turn.text),
         partialEveryMs: 60,
-        // Let the scripted pause finish before emitting the scripted transcript.
-        endpointingMs: Math.max(
-          460,
-          ...scenario.caller_turns.map((turn) => (turn.pause_mid_ms ?? 0) + 300),
-        ),
+        // Recorded lines can have up to 1.1 s below the fake VAD threshold
+        // between words. Allow that gap plus any pause inserted by the simulator.
+        endpointingMs:
+          1200 + Math.max(...scenario.caller_turns.map((turn) => turn.pause_mid_ms ?? 0)),
       }),
       llm: new FakeLlm({ script: scenarioBookingScript, tokenDelayMs: 3 }),
       tts: new FakeTts({ msPerChar: 14, firstChunkDelayMs: 15 }),
