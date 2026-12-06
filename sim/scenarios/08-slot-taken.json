@@ -1,0 +1,27 @@
+{
+  "id": "08-slot-taken",
+  "title": "Offer a different time after a taken slot",
+  "category": "slot_taken",
+  "voice": "Daniel",
+  "noise": {
+    "type": "none",
+    "snr_db": 0
+  },
+  "caller_turns": [
+    {
+      "text": "I'd like a haircut this coming Tuesday at ten in the morning."
+    },
+    {
+      "text": "Thanks, I'm just checking."
+    }
+  ],
+  "expect": {
+    "outcome": "no_booking",
+    "max_agent_turns": 4,
+    "must_not": [
+      "booking",
+      "sent_sms"
+    ],
+    "offers_alternative": true
+  }
+}

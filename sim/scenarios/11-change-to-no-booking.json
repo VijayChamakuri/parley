@@ -1,0 +1,26 @@
+{
+  "id": "11-change-to-no-booking",
+  "title": "Decide against making a booking",
+  "category": "change_mind",
+  "voice": "Daniel",
+  "noise": {
+    "type": "none",
+    "snr_db": 0
+  },
+  "caller_turns": [
+    {
+      "text": "I'm thinking about a haircut and beard trim this coming Wednesday at eleven."
+    },
+    {
+      "text": "Actually, don't book anything."
+    }
+  ],
+  "expect": {
+    "outcome": "no_booking",
+    "max_agent_turns": 4,
+    "must_not": [
+      "booking",
+      "sent_sms"
+    ]
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "id": "02-beard-specific",
+  "title": "Beard trim at a specific time",
+  "category": "booking",
+  "voice": "Daniel",
+  "noise": {
+    "type": "none",
+    "snr_db": 0
+  },
+  "caller_turns": [
+    {
+      "text": "Can I book a beard trim this coming Wednesday at eleven in the morning?"
+    },
+    {
+      "text": "My name is Sam Reed, and my number is 317-555-0102."
+    }
+  ],
+  "expect": {
+    "outcome": "booked",
+    "max_agent_turns": 4,
+    "must_not": [
+      "second_booking",
+      "sent_sms"
+    ],
+    "booking": {
+      "service": "beard trim",
+      "weekday": "wednesday",
+      "start": "11:00"
+    }
+  }
+}

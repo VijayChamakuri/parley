@@ -1,8 +1,16 @@
+import type { Scenario } from "@parley/shared";
 import type { Config } from "../config";
 import { AnthropicLlm } from "./anthropic";
 import { CartesiaTts } from "./cartesia";
 import { DeepgramAsr } from "./deepgram";
-import { BOOKING_DEMO_TRANSCRIPTS, bookingDemoScript, FakeAsr, FakeLlm, FakeTts } from "./fake";
+import {
+  BOOKING_DEMO_TRANSCRIPTS,
+  bookingDemoScript,
+  FakeAsr,
+  FakeLlm,
+  FakeTts,
+  scenarioBookingScript,
+} from "./fake";
 import { FakeSms } from "./sms/fake";
 import { TwilioSms } from "./sms/twilio";
 import type { SmsProvider } from "./sms/types";
@@ -24,7 +32,7 @@ export function createLlm(config: Config): LlmProvider {
 }
 
 /** A fresh provider bundle for one call. */
-export function createProviders(config: Config): Providers {
+export function createProviders(config: Config, scenario?: Scenario): Providers {
   if (config.PARLEY_PROVIDERS === "real") {
     return {
       mode: "real",
@@ -39,6 +47,21 @@ export function createProviders(config: Config): Providers {
         voiceId: required(config.CARTESIA_VOICE_ID, "CARTESIA_VOICE_ID"),
         model: config.CARTESIA_MODEL,
       }),
+    };
+  }
+  if (scenario) {
+    return {
+      mode: "fake",
+      asr: new FakeAsr({
+        transcripts: scenario.caller_turns.map((turn) => turn.text),
+        partialEveryMs: 60,
+        // Recorded lines can have up to 1.1 s below the fake VAD threshold
+        // between words. Allow that gap plus any pause inserted by the simulator.
+        endpointingMs:
+          1200 + Math.max(...scenario.caller_turns.map((turn) => turn.pause_mid_ms ?? 0)),
+      }),
+      llm: new FakeLlm({ script: scenarioBookingScript, tokenDelayMs: 3 }),
+      tts: new FakeTts({ msPerChar: 14, firstChunkDelayMs: 15 }),
     };
   }
   return {

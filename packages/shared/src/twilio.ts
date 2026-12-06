@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { MULAW_SAMPLE_RATE } from "./audio";
+import { providerModeSchema } from "./providers";
+import { scenarioIdSchema } from "./scenario";
 
 export const TWILIO_VOICE_PATH = "/twilio/voice";
 export const TWILIO_MEDIA_PATH = "/twilio/media";
@@ -35,6 +37,9 @@ export const twilioIncomingSchema = z.discriminatedUnion("event", [
       customParameters: z.object({
         callSid: twilioCallSidSchema,
         token: z.string().min(1).max(200),
+        scenario: scenarioIdSchema.optional(),
+        simMode: providerModeSchema.optional(),
+        fixture: z.literal("slot_taken").optional(),
         callerPhone: z
           .string()
           .regex(/^\+[1-9]\d{7,14}$/)

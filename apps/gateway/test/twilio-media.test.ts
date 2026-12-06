@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createDb, createSql, DEMO_TENANT_ID, runMigrations, type Sql, seed } from "@parley/db";
 import { getRecording, listCalls } from "@parley/db/dashboard";
 import { createTempDatabase } from "@parley/db/testing";
+import { LocalRecordingStore } from "@parley/recordings";
 import {
   MULAW_FRAME_BYTES,
   PHONE_DISCLOSURE,
@@ -22,7 +23,6 @@ import { loadConfig } from "../src/config";
 import { createLogger } from "../src/logger";
 import { collectM1Results, resultsFileName } from "../src/measure/m1";
 import { FakeAsr, FakeLlm, FakeTts } from "../src/providers/fake";
-import { LocalRecordingStore } from "../src/recordings/local";
 import { createStreamToken } from "../src/telephony/stream-token";
 import { waitFor } from "./voice-helpers";
 

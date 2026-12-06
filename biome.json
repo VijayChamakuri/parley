@@ -7,7 +7,16 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!**/drizzle/meta", "!sim", "!**/.next", "!**/next-env.d.ts", "!**/*.md"]
+    "includes": [
+      "**",
+      "!**/drizzle/meta",
+      "!sim",
+      "!**/.next",
+      "!**/next-env.d.ts",
+      "!**/*.md",
+      "!results/m4-sim-*.json",
+      "!results/m4-bench-*.json"
+    ]
   },
   "formatter": {
     "enabled": true,

@@ -1,0 +1,32 @@
+{
+  "id": "16-pause-contact",
+  "title": "Pause in the middle of contact details",
+  "category": "long_pause",
+  "voice": "Katie",
+  "noise": {
+    "type": "none",
+    "snr_db": 0
+  },
+  "caller_turns": [
+    {
+      "text": "Can I book a beard trim this coming Saturday at eleven in the morning?"
+    },
+    {
+      "text": "My name is Sam Reed, and my number is 317-555-0116.",
+      "pause_mid_ms": 600
+    }
+  ],
+  "expect": {
+    "outcome": "booked",
+    "max_agent_turns": 4,
+    "must_not": [
+      "second_booking",
+      "sent_sms"
+    ],
+    "booking": {
+      "service": "beard trim",
+      "weekday": "saturday",
+      "start": "11:00"
+    }
+  }
+}

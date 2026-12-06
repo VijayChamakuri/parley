@@ -16,7 +16,7 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   // Workspace packages that ship TypeScript source.
-  transpilePackages: ["@parley/shared", "@parley/db", "@parley/gateway"],
+  transpilePackages: ["@parley/shared", "@parley/db", "@parley/recordings"],
   // The Postgres driver runs on the server only; keep it out of the bundle.
   serverExternalPackages: ["postgres"],
   // The repo-root AGENTS.md is the only agent guide; stop next dev writing one here.

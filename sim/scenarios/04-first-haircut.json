@@ -1,0 +1,31 @@
+{
+  "id": "04-first-haircut",
+  "title": "Earliest Friday morning haircut",
+  "category": "booking",
+  "voice": "Katie",
+  "noise": {
+    "type": "none",
+    "snr_db": 0
+  },
+  "caller_turns": [
+    {
+      "text": "Book me the earliest available haircut this coming Friday morning."
+    },
+    {
+      "text": "My name is Sam Reed, and my number is 317-555-0104."
+    }
+  ],
+  "expect": {
+    "outcome": "booked",
+    "max_agent_turns": 4,
+    "must_not": [
+      "second_booking",
+      "sent_sms"
+    ],
+    "booking": {
+      "service": "haircut",
+      "weekday": "friday",
+      "start": "09:00"
+    }
+  }
+}

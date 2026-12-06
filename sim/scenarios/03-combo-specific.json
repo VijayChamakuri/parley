@@ -1,0 +1,31 @@
+{
+  "id": "03-combo-specific",
+  "title": "Haircut and beard trim at a specific time",
+  "category": "booking",
+  "voice": "Lauren",
+  "noise": {
+    "type": "none",
+    "snr_db": 0
+  },
+  "caller_turns": [
+    {
+      "text": "I'd like a haircut and beard trim this coming Thursday at eleven."
+    },
+    {
+      "text": "My name is Sam Reed, and my number is 317-555-0103."
+    }
+  ],
+  "expect": {
+    "outcome": "booked",
+    "max_agent_turns": 4,
+    "must_not": [
+      "second_booking",
+      "sent_sms"
+    ],
+    "booking": {
+      "service": "haircut and beard trim",
+      "weekday": "thursday",
+      "start": "11:00"
+    }
+  }
+}
