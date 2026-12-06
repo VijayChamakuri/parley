@@ -1,0 +1,1 @@
+ALTER TABLE "turns" ADD COLUMN "latency_details" jsonb;

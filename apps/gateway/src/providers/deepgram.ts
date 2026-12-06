@@ -83,7 +83,7 @@ class DeepgramStream implements AsrStream {
       sample_rate: String(audioSampleRate(format)),
       channels: String(AUDIO_CHANNELS),
       interim_results: "true",
-      endpointing: String(options.endpointingMs ?? 500),
+      endpointing: String(options.endpointingMs ?? 300),
       utterance_end_ms: String(options.utteranceEndMs ?? 1000),
       vad_events: "true",
       smart_format: "true",
