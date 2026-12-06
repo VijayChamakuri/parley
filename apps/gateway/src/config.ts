@@ -1,5 +1,5 @@
 import { recordingS3Config } from "@parley/recordings";
-import { providerModeSchema, twilioAccountSidSchema } from "@parley/shared";
+import { calendarDateSchema, providerModeSchema, twilioAccountSidSchema } from "@parley/shared";
 import { z } from "zod";
 
 /** Variables that must be set when PARLEY_PROVIDERS=real. Fake mode needs none. */
@@ -59,6 +59,17 @@ const configSchema = z
      * amendment). At most 3 words; only words the interim actually had.
      */
     ASR_INTERIM_RECOVERY: z.stringbool().default(true),
+    /**
+     * Marks a local benchmark gateway. Required for PARLEY_CALENDAR_DATE and
+     * for simulator calls that pin a calendar date, so a production gateway
+     * never runs on a fake date.
+     */
+    PARLEY_BENCH: z.stringbool().default(false),
+    /**
+     * Pinned calendar date (YYYY-MM-DD) that tools and the system context see,
+     * at the current local time. Latency timestamps stay real.
+     */
+    PARLEY_CALENDAR_DATE: calendarDateSchema.optional(),
     /** fake (default) records texts in sms_messages only; twilio sends real, paid texts. */
     PARLEY_SMS: z.enum(["fake", "twilio"]).default("fake"),
     PUBLIC_BASE_URL: z.string().optional(),
@@ -121,6 +132,13 @@ const configSchema = z
     }
     if (cfg.PARLEY_SMS === "twilio") {
       requireAll(TWILIO_VARS, "is required when PARLEY_SMS=twilio");
+    }
+    if (cfg.PARLEY_CALENDAR_DATE && !cfg.PARLEY_BENCH) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["PARLEY_CALENDAR_DATE"],
+        message: "is only allowed when PARLEY_BENCH=true",
+      });
     }
   });
 
