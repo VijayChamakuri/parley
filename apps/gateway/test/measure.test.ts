@@ -72,9 +72,9 @@ describe("collectM1Results", () => {
         endReason,
         eotTrigger,
         bargeInSource: endReason === "barge_in" ? "final" : null,
-        tToolStart: null,
-        tToolEnd: null,
-        fillerSpoken: false,
+        tToolStart: endReason === "completed" && mode === "real" ? base + 320 : null,
+        tToolEnd: endReason === "completed" && mode === "real" ? base + 470 : null,
+        fillerSpoken: endReason === "completed" && mode === "real",
         tBargeInStart: bargeIn === null ? null : base + 2000,
         tPlaybackStop: bargeIn === null ? null : base + 2000 + bargeIn,
       });
@@ -136,6 +136,16 @@ describe("collectM1Results", () => {
       utterance_end: { n: 1, p50: 2000 },
       unknown: { n: 1, p50: 1500 },
     });
+    expect(r.summary.tool_ms).toEqual({ n: 1, p50: 150, p95: 150, min: 150, max: 150 });
+    expect(r.summary.filler_spoken_turns).toBe(1);
+    expect(r.turns.map((t) => [t.tool_ms, t.filler_spoken])).toEqual([
+      [150, true],
+      [null, false],
+      [null, false],
+      [null, false],
+    ]);
+    // The M1 waterfall is unchanged by tool timings.
+    expect(r.turns[0]?.stages_ms).toEqual({ asrMs: 100, llmMs: 200, ttsMs: 350, transportMs: 50 });
     expect(r.summary.by_barge_in_source).toEqual({
       partial: 0,
       final: 1,
