@@ -8,6 +8,30 @@ Fake-mode success is a regression check. Its outputs are available as CI artifac
 Percentiles use nearest rank. Each n counts observations with the required timestamps, or scenarios for task success.
 Turn latency measures caller speech end to the first agent frame sent. Barge-in measures caller speech onset to playback stop.
 
-| Mode | Turn p50 / p95 | Barge-in p50 / p95 | Task success | Commands |
-| --- | --- | --- | --- | --- |
-| Real | [ms] / [ms] (n=[n]) | [ms] / [ms] (n=[n]) | [passed]/[total] (n=[n]) | [commands] |
+## Real run real-02
+
+Source commit `b7df91a86b73286f7f11c6ef57db279085aa15c8`. [Results JSON](results/m4-bench-real-02.json) and [latency waterfall](docs/bench/waterfall-real-02.svg).
+
+| Metric | p50 | p95 | Result | n | Commands |
+| --- | ---: | ---: | --- | ---: | --- |
+| Turn latency | 2590 ms | 3497 ms | — | 42 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-02 `<br>` pnpm bench:report --run real-02 ` |
+| Barge-in latency | 1220 ms | 2433 ms | — | 4 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-02 `<br>` pnpm bench:report --run real-02 ` |
+| Task success | — | — | 16/20 | 20 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-02 `<br>` pnpm bench:report --run real-02 ` |
+| ASR finalization | 615 ms | — | — | 47 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-02 `<br>` pnpm bench:report --run real-02 ` |
+| LLM first token | 995 ms | — | — | 42 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-02 `<br>` pnpm bench:report --run real-02 ` |
+| TTS first byte | 895 ms | — | — | 42 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-02 `<br>` pnpm bench:report --run real-02 ` |
+| Transport | 0 ms | — | — | 61 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-02 `<br>` pnpm bench:report --run real-02 ` |
+
+## Real run real-03
+
+Source commit `a8076ad7fb1edf621867991038378865b47d65ed`. [Results JSON](results/m4-bench-real-03.json) and [latency waterfall](docs/bench/waterfall-real-03.svg).
+
+| Metric | p50 | p95 | Result | n | Commands |
+| --- | ---: | ---: | --- | ---: | --- |
+| Turn latency | 2904 ms | 3849 ms | — | 41 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-03 `<br>` pnpm bench:report --run real-03 ` |
+| Barge-in latency | 1217 ms | 1238 ms | — | 3 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-03 `<br>` pnpm bench:report --run real-03 ` |
+| Task success | — | — | 18/20 | 20 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-03 `<br>` pnpm bench:report --run real-03 ` |
+| ASR finalization | 843 ms | — | — | 42 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-03 `<br>` pnpm bench:report --run real-03 ` |
+| LLM first token | 869 ms | — | — | 41 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-03 `<br>` pnpm bench:report --run real-03 ` |
+| TTS first byte | 1085 ms | — | — | 41 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-03 `<br>` pnpm bench:report --run real-03 ` |
+| Transport | 0 ms | — | — | 60 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-03 `<br>` pnpm bench:report --run real-03 ` |
