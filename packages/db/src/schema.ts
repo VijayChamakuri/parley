@@ -42,7 +42,23 @@ export interface CallProviders {
 export const callChannel = pgEnum("call_channel", ["browser", "phone", "sim"]);
 export const callStatus = pgEnum("call_status", ["in_progress", "completed", "failed"]);
 /** Set when the call ends: booked, no_booking, abandoned (no caller turn) or error. */
-export const callOutcome = pgEnum("call_outcome", ["booked", "no_booking", "abandoned", "error"]);
+export const callOutcome = pgEnum("call_outcome", [
+  "booked",
+  "no_booking",
+  "abandoned",
+  "error",
+  // M6: handed to a person, or ended as a voicemail.
+  "transferred",
+  "voicemail",
+]);
+/** Why a call became a voicemail (M6, ADR 0011). */
+export const voicemailReason = pgEnum("voicemail_reason", [
+  "requested",
+  "no_transfer_number",
+  "over_capacity",
+  "draining",
+  "failure",
+]);
 export const bookingStatus = pgEnum("booking_status", ["confirmed", "cancelled"]);
 export const smsStatus = pgEnum("sms_status", ["sent", "failed"]);
 export const turnRole = pgEnum("turn_role", ["caller", "agent"]);
@@ -91,11 +107,16 @@ export const tenants = pgTable(
     plan: tenantPlan("plan").notNull().default("free"),
     stripeCustomerId: text("stripe_customer_id").unique(),
     subscriptionStatus: subscriptionStatus("subscription_status"),
+    /** Stripe `created` time of the last applied subscription event; older events are ignored (M6). */
+    subscriptionEventAt: timestamptz("subscription_event_at"),
+    /** Where transfer_to_human sends a caller (E.164); null means nobody, so voicemail (M6). */
+    transferPhone: text("transfer_phone"),
   },
   (t) => [
     check("tenants_retention_days_min", sql`${t.retentionDays} >= 1`),
     check("tenants_disclosure_text_not_blank", sql`btrim(${t.disclosureText}) <> ''`),
     check("tenants_phone_number_e164", sql`${t.phoneNumber} ~ '^\\+[1-9][0-9]{7,14}$'`),
+    check("tenants_transfer_phone_e164", sql`${t.transferPhone} ~ '^\\+[1-9][0-9]{7,14}$'`),
   ],
 );
 
@@ -117,12 +138,21 @@ export const calls = pgTable(
     callerPhone: text("caller_phone"),
     /** When the disclosure's audio finished playing (phone calls, M5). */
     disclosedAt: timestamptz("disclosed_at"),
+    /** M6: why the call became a voicemail (outcome voicemail). */
+    voicemailReason: voicemailReason("voicemail_reason"),
+    /** M6: last 4 digits of the transfer target (outcome transferred); never the full number. */
+    transferToLast4: text("transfer_to_last4"),
+    /** M6: the last provider stage that failed (asr, tts or llm), and how many failures. */
+    failureStage: text("failure_stage"),
+    failureCount: integer("failure_count").notNull().default(0),
   },
   (t) => [
     index("calls_tenant_id_idx").on(t.tenantId),
     // Target of the turns (call_id, tenant_id) foreign key.
     unique("calls_id_tenant_id_unique").on(t.id, t.tenantId),
     check("calls_caller_phone_e164", sql`${t.callerPhone} ~ '^\\+[1-9][0-9]{7,14}$'`),
+    check("calls_transfer_to_last4", sql`${t.transferToLast4} ~ '^[0-9]{4}$'`),
+    check("calls_failure_stage", sql`${t.failureStage} in ('asr', 'tts', 'llm')`),
   ],
 );
 
@@ -338,6 +368,7 @@ export const auditAction = pgEnum("audit_action", [
   "call_delete",
   "retention_purge",
   "billing_change",
+  "call_transfer",
 ]);
 
 export const auditLog = pgTable(
@@ -369,6 +400,8 @@ export const stripeEvents = pgTable(
       .references(() => tenants.id),
     type: text("type").notNull(),
     processedAt: timestamptz("processed_at").notNull().defaultNow(),
+    /** The event's own `created` time from Stripe (M6), for ordering. */
+    eventCreatedAt: timestamptz("event_created_at"),
   },
   (t) => [index("stripe_events_tenant_id_idx").on(t.tenantId)],
 );
