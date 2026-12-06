@@ -46,6 +46,8 @@ describe("ws message schema", () => {
       stages: { asrMs: 1, llmMs: 1, ttsMs: 1, transportMs: 1 },
       bargeInLatencyMs: null,
       bargeInSource: null,
+      toolMs: null,
+      fillerSpoken: false,
     },
     {
       type: "turn.timings",
@@ -64,7 +66,10 @@ describe("ws message schema", () => {
       stages: { asrMs: 1, llmMs: 1, ttsMs: 1, transportMs: 1 },
       bargeInLatencyMs: 400,
       bargeInSource: "partial",
+      toolMs: 120,
+      fillerSpoken: true,
     },
+    { type: "tool.call", turnIdx: 3, name: "book_appointment", ok: true },
   ];
 
   it.each(samples)("round-trips $type", (message) => {
@@ -113,6 +118,8 @@ describe("ws message schema", () => {
         stages: { asrMs: null, llmMs: null, ttsMs: null, transportMs: null },
         bargeInLatencyMs: null,
         bargeInSource: null,
+        toolMs: null,
+        fillerSpoken: false,
       },
     ],
   ])("rejects %s", (_label, value) => {

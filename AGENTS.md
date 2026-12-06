@@ -86,90 +86,152 @@ The TypeScript type for these fields is `TurnTimings` in `packages/shared`. The 
 
 ## 5. Current state
 
-Every PR updates this section. Last updated by M1, fix round 2 (barge-in needs confirmed words). Fix round 1 added the end-of-turn timer, kept answers while thinking, and added `end_reason`.
+Every PR updates this section. Last updated by M2 (tools and dashboard).
 
-M0 (foundation) and M1 (browser voice loop) are done. The voice loop runs in the browser at `/talk`: mic to the gateway, streaming ASR, LLM, streaming TTS back, end-of-turn detection, barge-in that cancels work, a per-turn latency overlay, and the five timestamps stored per agent turn. With `PARLEY_PROVIDERS=fake` (the default) it runs fully offline at $0; `real` uses Deepgram, Anthropic and Cartesia.
+M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
+
+- **M1 voice loop** in the browser at `/talk`: mic to the gateway, streaming ASR, LLM, streaming TTS back, end-of-turn detection, confirmed-word barge-in, a per-turn latency overlay, and the five timestamps stored per agent turn.
+- **M2 tools:** the agent can check availability, book an appointment and text a confirmation through tools.
+- **M2 dashboard:** `/calls`, `/calls/CALL_ID` and `/bookings` show calls, transcripts, outcomes, bookings and texts.
+
+**Fake vs real:**
+
+| Piece | Default (fake, $0, used by tests and CI) | Real (opt-in) |
+| --- | --- | --- |
+| ASR, LLM, TTS | `PARLEY_PROVIDERS=fake`: energy-VAD ASR with scripted lines, scripted LLM (in fake mode the booking demo script, which drives the real tools), tone TTS | `PARLEY_PROVIDERS=real`: Deepgram, Anthropic (model from `ANTHROPIC_MODEL`), Cartesia |
+| SMS | `PARLEY_SMS=fake`: nothing is sent; the text is recorded in `sms_messages` | `PARLEY_SMS=twilio`: real, paid texts. Not used yet; needs the owner's written OK |
+| Bookings, availability, outcome | always real: Postgres | — |
+
+**Auth is deferred to M5.** Every browser session belongs to the demo tenant, and the dashboard always shows the demo tenant. Every query and tool is still filtered by `tenant_id`.
 
 What exists:
 
 - **Monorepo:** pnpm workspaces (pnpm 10 pinned via `packageManager`, Node 22 or newer), TypeScript strict, Biome for lint and format, Vitest for tests. Python 3.12 with uv, ruff and pytest for `sim/`. MIT license.
-- **`packages/shared`:** the only definition of the wire protocol, imported by gateway and browser.
-  - `messages.ts`: a Zod discriminated union. Client to server: `ping`, `session.start` (declares `pcm_s16le`, 16000 Hz, mono; nothing else is accepted), `session.end`, `playback.started`. Server to client: `pong`, `session.ready` (callId), `state`, `transcript.partial`, `transcript.final`, `agent.text` (deltas), `playback.stop` (barge-in), `turn.timings` (the five timestamps, turn latency, waterfall stages, barge-in latency, `endReason`, `eotTrigger`, `bargeInSource`), `error`.
-  - `EOT_TRIGGERS` (`speech_final`, `silence_timer`, `utterance_end`) `END_REASONS` (`completed`, `barge_in`, `superseded`, `provider_error`, `call_ended`) and `BARGE_IN_SOURCES` (`partial`, `final`, `end_of_turn`).
-  - `audio.ts`: binary frames. Byte 0 is the kind (`0x01` = audio), the rest is PCM s16le; payload at most 250 ms (8000 bytes) and a whole number of samples. `encodeAudioFrame`, `decodeAudioFrame` (never throws), `pcmBytesToInt16`.
-  - `timings.ts`: `TurnTimings`, `turnLatencyMs`, `waterfallStages`. Also provider name enums.
-- **`packages/db`:** Drizzle schema for `tenants`, `calls`, `turns`, with two committed migrations.
-  - `0001` adds a unique `(id, tenant_id)` on `calls` and a composite foreign key from `turns (call_id, tenant_id)`, so a turn cannot belong to another tenant's call (tested). It also adds `turns.t_barge_in_start` and `turns.t_playback_stop` (`timestamptz(3)`) and `calls.providers` (jsonb: mode, ASR, LLM, model, TTS).
-  - `0002` adds `turns.end_reason` (enum, agent turns) and `turns.eot_trigger` (enum, on the caller turn and copied onto the agent turn that answers it), plus a CHECK that `interrupted` is true exactly when `end_reason = 'barge_in'`. Rows written before `0002` have both columns NULL.
-  - `0003` adds `turns.barge_in_source` (enum `partial`, `final`, `end_of_turn`) and a CHECK that it is set exactly when `end_reason = 'barge_in'`. The CHECK is added `NOT VALID`, so `barge_in` rows from before `0003`, which have no source, stay. New rows are checked.
-  - Idempotent seed for the demo tenant (`00000000-0000-4000-8000-000000000001`, "Demo Barbershop").
-  - `@parley/db/testing` creates throwaway databases for tests.
-  - No `bookings` or `audit_log` tables yet. No row-level security.
+- **`packages/shared`:** the only definition of the wire protocol and tool inputs, imported by gateway and browser.
+  - `messages.ts`: a Zod discriminated union.
+    - Client to server: `ping`, `session.start` (declares `pcm_s16le`, 16000 Hz, mono; nothing else is accepted), `session.end`, `playback.started`.
+    - Server to client: `pong`, `session.ready`, `state`, `transcript.partial`, `transcript.final`, `agent.text`, `playback.stop`, `turn.timings`, `tool.call` (a tool ran, with ok or failed), `error`.
+    - `turn.timings` carries: the five timestamps, turn latency, waterfall stages, barge-in latency, `endReason`, `eotTrigger`, `bargeInSource`, `toolMs` and `fillerSpoken`.
+    - Enums: `EOT_TRIGGERS`, `END_REASONS`, `BARGE_IN_SOURCES`.
+  - `audio.ts`: binary frames. Byte 0 is the kind (`0x01` = audio), the rest is PCM s16le; payload at most 250 ms and a whole number of samples.
+  - `timings.ts`: `TurnTimings`, `turnLatencyMs`, `waterfallStages`; provider name enums.
+  - `business.ts`: `businessConfigSchema` (weekly open intervals, slot length, services with durations), `DEMO_BUSINESS_CONFIG` (Tuesday to Saturday 9 AM to 6 PM, 15-minute slots, haircut 30 min, beard trim 15 min, haircut and beard trim 45 min), `findService`.
+  - `tools.ts`: Zod inputs for `check_availability`, `book_appointment`, `send_sms_confirmation`; booking failure reasons; `normalizePhone` (E.164; bare 10-digit numbers are US/Canada).
+  - `time.ts`: time-zone helpers on `Intl`, with no date library: `zonedToUtc` (DST-safe), `localDate`, `localTime`, `weekdayOf`, `addDays`, `spokenTime`, `spokenDate`.
+- **`packages/db`:** Drizzle schema with five committed migrations.
+  - `0000` to `0003` (M0, M1): `tenants`, `calls`, `turns`; the turn-to-call tenant FK; barge-in timestamps; `calls.providers`; `end_reason`, `eot_trigger` and `barge_in_source` with their CHECKs (`0003`'s is `NOT VALID` for pre-existing rows).
+  - `0004` (M2):
+    - `tenants.timezone` and `tenants.business_config`;
+    - `calls.outcome` (`booked`, `no_booking`, `abandoned`, `error`);
+    - `turns.t_tool_start`, `turns.t_tool_end` and `turns.filler_spoken`;
+    - `bookings`: composite FK `(call_id, tenant_id)` to calls; unique `(tenant_id, idempotency_key)`; E.164 phone CHECK; `end_at > start_at`; indexes on `tenant_id` and `start_at`; and the hand-added exclusion constraint `bookings_no_overlap` (btree_gist), so confirmed bookings of one tenant cannot overlap;
+    - `sms_messages`: composite FK `(booking_id, tenant_id)` to bookings.
+  - Seed: the demo tenant (`00000000-0000-4000-8000-000000000001`, "Demo Barbershop", America/Indiana/Indianapolis, `DEMO_BUSINESS_CONFIG`). It is idempotent and keeps an existing config.
+  - `@parley/db/dashboard`: tenant-scoped read queries (`listCalls`, `getCallDetail`, `listBookings`, `getTenantInfo`). Narrow subpaths `@parley/db/client` and `@parley/db/constants` serve the web app.
+  - `@parley/db/testing`: throwaway databases for tests.
+  - Not yet: `audit_log`, row-level security.
 - **`apps/gateway`** (Fastify, `@fastify/websocket`, run from source with `tsx`):
-  - HTTP: `GET /healthz`, `GET /readyz` (as in M0, bodies name `"service":"parley-gateway"`).
-  - WebSocket `/v1/session` (`session.ts`): JSON validated with the shared schema; binary frames accepted only after `session.start`, only with kind `0x01`, only within the size limit; anything else gets an `error` and the socket stays open.
-  - `call-session.ts`: one per call. It creates the `calls` row (channel `browser`, demo tenant, providers), runs ASR, detects end of turn, and streams the LLM with an `AbortController`. TTS starts on the first complete sentence (`sentences.ts`), and agent audio is sent in 40 ms frames. Barge-in happens only once agent audio has been sent (`speaking`), and only on confirmed caller words. `SpeechStarted` never stops playback: it records a candidate onset (used as `t_barge_in_start` if a barge-in follows). A partial, final or end of turn interrupts only with at least `BARGE_IN_MIN_WORDS` words whose first word starts at or after `t_playback_start` (first-word offset mapped to the gateway clock; without an offset the event must arrive 300 ms after playback start). Words at an end of turn that do not qualify are stored as a caller turn and answered once the agent turn ends. A barge-in sends `playback.stop`, aborts the LLM, calls TTS `cancel()`, drops queued audio, stores the turn with `end_reason = barge_in` (the only case with `interrupted = true`) and its `barge_in_source`, and returns to `listening`. It stays in `speaking` until the estimated end of client playback, so late barge-in still works. While still `thinking` (no audio sent), speech onset and partials are ignored. Only a new end of turn with words cancels the pending answer (`superseded`), and the gateway then answers once to the caller's combined words since the last agent reply. Other end reasons: `completed`, `provider_error` (LLM or TTS failed), `call_ended` (the call ended mid-turn). It stores a `turns` row per caller and agent turn and sends `turn.timings` after each agent turn.
-  - `state-machine.ts`: pure; `listening`, `thinking`, `speaking`, `interrupted`, `ended` with an explicit transition table; illegal transitions throw.
-  - `outbound.ts`: bounded queue (750 frames) that only writes while the socket's `bufferedAmount` is under 64 KB; overflow frames are dropped and counted.
-  - `providers/end-of-turn.ts`: `EndOfTurnGate`, used by both ASRs. A final segment with text arms a silence timer (`END_OF_TURN_SILENCE_MS`); new words cancel it, and another final restarts it. `speech_final` ends the turn at once; `UtteranceEnd` is the last fallback. First trigger wins, once per utterance, and it is reported with the end-of-turn event.
-  - `providers/`: interfaces (`types.ts`; ASR partials and finals carry the first word's audio offset); deterministic fakes (`fake.ts`: energy-VAD ASR on audio time with scripted transcripts and all three end-of-turn triggers (endpointing, optional speech_final, silence timer, UtteranceEnd), stageable from tests, scripted word-by-word LLM, tone TTS, all with controllable timing); real Deepgram live ASR (`deepgram.ts`, raw WebSocket), Anthropic streaming via the official SDK (`anthropic.ts`), Cartesia WebSocket TTS (`cartesia.ts`); `router.ts` picks them from config.
-  - `prompt.ts`: short system prompt for the Demo Barbershop receptionist (short spoken sentences, no markdown, cannot book yet).
-  - Config (Zod): `PARLEY_PROVIDERS=real` requires `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `DEEPGRAM_API_KEY`, `CARTESIA_API_KEY`, `CARTESIA_VOICE_ID` and fails fast naming each missing one, never values. Optional: `ANTHROPIC_EFFORT`, `DEEPGRAM_MODEL` (default `nova-3`), `CARTESIA_MODEL` (default `sonic-3`). `END_OF_TURN_SILENCE_MS` (default 500, 0 disables, max 5000) and `BARGE_IN_MIN_WORDS` (default 2, 1 to 10) apply in both modes. Fake mode needs no keys.
-  - Logging: Pino with the M0 redaction. Audio and transcript text are never logged at info level.
-  - `pnpm measure:m1` (`src/cli/measure-m1.ts`): reads agent turns of browser calls from Postgres (real mode by default; `--mode fake|all`, `--since ISO_TIME`, `--out-dir DIR`). It writes `results/m1-browser-turns-YYYYMMDD-HHMM.json` (UTC) with raw per-turn timings plus `end_reason` and `eot_trigger`, nearest-rank p50/p95 turn latency overall and split by `eot_trigger`, counts by `end_reason`, by `eot_trigger` and by `barge_in_source` (barge-in turns only; `unknown` for rows from before the column), per-turn `barge_in_source`, barge-in latencies, providers and model, git commit, machine and the command. It writes nothing if there are no matching turns.
-- **`apps/web`:** Next.js App Router, React, Tailwind, port 3100.
-  - `/`: gateway status and a link to `/talk`.
-  - `/talk`: start and stop buttons, mic capture through an AudioWorklet (`public/worklets/pcm-capture.js`, any device rate down to 16 kHz s16le, 20 ms frames), agent playback through Web Audio with an 80 ms jitter buffer that `playback.stop` flushes at once, live state, transcript and a per-turn latency overlay (turn latency, the four waterfall stages, barge-in latency, the turn's end reason with the barge-in source, and its end-of-turn trigger). Only barge-in marks a transcript line as interrupted.
+  - HTTP: `GET /healthz`, `GET /readyz` (bodies name `"service":"parley-gateway"`).
+  - WebSocket `/v1/session` (`session.ts`): JSON validated with the shared schema; binary frames accepted only after `session.start`, only with kind `0x01`, only within the size limit.
+  - **`call-session.ts`**, one per call:
+    - **Call row:** creates the `calls` row and loads the tenant's hours and services. If the tenant has none, or loading fails, the call runs without tools.
+    - **Turn taking:** ASR, end of turn and TTS on the first complete sentence work as in M1.
+    - **Barge-in** (ADR 0002):
+      - only on confirmed words: at least `BARGE_IN_MIN_WORDS`, starting after `t_playback_start`;
+      - `SpeechStarted` only records a candidate onset;
+      - since M2, the candidate counts as `t_barge_in_start` only if it is at most `BARGE_IN_ONSET_WINDOW_MS` (default 1500) before the first confirmed word; otherwise the first-word time is used, and stale candidates are replaced.
+    - **Held words:** words that do not qualify at an end of turn are answered after the agent finishes.
+    - **Superseded turns:** a new end of turn while thinking supersedes the pending answer.
+    - **Tool loop** (ADR 0003):
+      - up to `MAX_TOOL_ROUNDS` (4) tool rounds per turn, then `tool_choice: none` forces a spoken answer;
+      - text from every round is spoken as it streams, with a space kept between rounds;
+      - tool errors go back to the LLM as tool results;
+      - barge-in during a tool round aborts the LLM; the running tool finishes, its result goes into the history but is not spoken, and the next turn waits for it;
+      - a filler line ("One moment, let me check that.") is spoken once if a tool round runs `TOOL_FILLER_MS` (default 700) with nothing said.
+    - **End reasons:** `completed`, `barge_in` (the only `interrupted = true`), `superseded`, `provider_error`, `call_ended`.
+    - **Storage:** a `turns` row per caller and agent turn (with tool timings and the filler flag) and a `turn.timings` message after each agent turn. When the call ends the store sets `calls.outcome` in SQL: `booked` if the call has a confirmed booking, else `error` if it failed, else `abandoned` if the caller never completed a turn, else `no_booking`.
+  - **`tools/`:**
+    - `availability.ts`: pure slot math from hours, slot length, duration, busy intervals and now.
+    - `booking-store.ts`: `PgBookingStore` relies on the idempotency key and the exclusion constraint, mapping `23P01` to `slot_taken`; `MemoryBookingStore` follows the same rules for fast tests.
+    - `toolbox.ts`: the three tools. Each validates its input with the shared schema and runs scoped to the session's tenant. Idempotency key: `call_id:service:start`. Failures come back as results: `slot_taken`, `outside_hours`, `invalid_phone`, `unknown_service`, `in_the_past`, `booking_not_found`. SMS is sent at most once per booking.
+  - **`providers/`:**
+    - `types.ts`: interfaces. The LLM streams one round of events (text, `tool_use_start`, `tool_use`, `end` with the full assistant message). `LlmMessage.providerContent` carries raw provider blocks back unchanged.
+    - `fake.ts`: deterministic fakes. The fake LLM has a scripted tool mode and `bookingDemoScript` for fake mode.
+    - `deepgram.ts`, `anthropic.ts`, `cartesia.ts`: the real providers. `buildAnthropicParams` puts `cache_control` on the stable system block and the last tool, keeps per-turn date and time in an uncached system block, and maps tool results.
+    - `sms/`: `FakeSms`, and `TwilioSms` (REST with `fetch`, never used in tests).
+    - `router.ts`: picks voice providers and SMS from config.
+  - **`prompt.ts`:** `buildSystemPrompt(tenant)` covers services, hours, the booking procedure (check, ask for name and mobile, book, text, read back) and speaking rules. `buildSystemContext` adds the current local date, weekday and time. `DEMO_SYSTEM_PROMPT` stays for sessions without tools.
+  - **Config (Zod):**
+    - `PARLEY_PROVIDERS=real` requires the five provider variables; `PARLEY_SMS=twilio` requires `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_PHONE_NUMBER`. Both fail fast, naming each missing variable, never values.
+    - Tunables: `END_OF_TURN_SILENCE_MS`, `BARGE_IN_MIN_WORDS`, `BARGE_IN_ONSET_WINDOW_MS`, `TOOL_FILLER_MS`.
+    - Optional: `ANTHROPIC_EFFORT`, `DEEPGRAM_MODEL`, `CARTESIA_MODEL`.
+  - **Logging:** Pino with redaction. Tool calls are logged by name and ok, never inputs. No transcript text at info.
+  - **`pnpm measure:m1`:**
+    - As in M1, plus per-turn `t_tool_start`, `t_tool_end`, `tool_ms` and `filler_spoken`, and summary `tool_ms` and `filler_spoken_turns`.
+    - M1 definitions are unchanged; tool time is reported beside the waterfall, not in it.
+    - It still works on M1 rows.
+- **`apps/web`** (Next.js App Router, React, Tailwind, port 3100):
+  - `/`: gateway status.
+  - `/talk`: the M1 voice demo, plus each tool call listed under the agent's line, and tool time and filler in the latency overlay.
+  - `/calls`: started time (tenant time zone), channel, duration, turn count, outcome.
+  - `/calls/CALL_ID`: transcript with interruption and end-reason marks, per-turn latency, tool time, barge-in latency, the call's bookings and texts. Fake texts are labelled "not actually sent".
+  - `/bookings`: upcoming (soonest first) and past (latest first) with status.
+  - Navigation links on every page. Dashboard pages are dynamic server components reading through `@parley/db/dashboard` for `DASHBOARD_TENANT_ID` (the demo tenant until M5). `lib/format.ts` holds the display helpers.
 - **`sim/`:** unchanged from M0 (`parley-sim --version`, `parley-sim health`).
 - **`infra/docker-compose.yml`:** compose project `parley`; `postgres:17` on 127.0.0.1:5433.
-- **CI:** Node job (frozen install, Biome, typecheck, migrate, seed, Vitest against a `postgres:17` service) and Python job (uv sync, ruff, pytest). Every action is pinned to a release commit SHA. `PARLEY_PROVIDERS=fake`, no secrets. The gateway's Vitest config also forces fake mode and strips provider keys, so tests can never call a paid API.
-- **Tests (169):** all use fake providers.
-  - shared, 45: every message type round-trips, invalid messages rejected, audio frame round trip and rejections, waterfall math.
-  - db, 8: migrations on an empty database, seed idempotent, tenant-mismatch insert fails, `interrupted` must match `end_reason`, `barge_in_source` CHECK, and `0003` applied over existing `0002` rows.
-  - gateway, 105:
-    - state machine: every allowed transition, every illegal one rejected;
-    - a normal turn with ordered timestamps and latency equal to `t_playback_start - t_speech_end`;
-    - barge-in: `playback.stop` sent, LLM signal aborted, TTS cancelled, no audio after the stop, turn stored as `barge_in`, back to `listening`; also after an audio gap and during the playback tail;
-    - end of turn: each trigger (`speech_final`, silence timer, `UtteranceEnd`) ends the turn exactly once, and new speech cancels the timer (gate and fake ASR);
-    - speech while thinking: onset and partials do not abort the answer and audio still plays; a second end of turn gives exactly one answer from the combined caller text;
-    - barge-in needs confirmed words:
-      - `SpeechStarted` alone and a one-word partial do not interrupt;
-      - a two-word partial does, with `t_barge_in_start` at the speech onset;
-      - words that started before playback are answered afterwards;
-      - sources `partial`, `final` and `end_of_turn`;
-      - `BARGE_IN_MIN_WORDS=1`.
-    - `end_reason` for `completed`, `barge_in`, `superseded`, `provider_error` and `call_ended`, with `interrupted` only for `barge_in`;
-    - backpressure: stalled socket keeps the queue at its cap; slow TTS keeps it near empty;
-    - WebSocket binary rules and a full turn over a real socket;
-    - real-mode config errors;
-    - Postgres turn store;
-    - measurement stats and query, including counts by `end_reason` and `eot_trigger` and latency split by trigger;
-    - plus the M0 tests.
-  - web, 4: worklet resampling at 48, 44.1 and 16 kHz.
-  - sim, 7.
-- **Docs:** `docs/adr/0001-stack.md`, `docs/adr/0002-voice-loop.md` (audio format and framing, providers, end of turn and barge-in, how `t_playback_start` is measured), `results/README.md`.
+- **CI:**
+  - Node job: frozen install, Biome, typecheck, migrate, seed, Vitest against a `postgres:17` service.
+  - Python job: uv sync, ruff, pytest.
+  - Every action is pinned to a release commit SHA. `PARLEY_PROVIDERS=fake`, no secrets.
+  - The gateway's Vitest config forces `PARLEY_PROVIDERS=fake` and `PARLEY_SMS=fake` and strips provider and Twilio keys, so tests can never call a paid API or send a text.
+- **Tests (246):** all use fake providers.
+  - **shared, 70:** messages, audio frames, waterfall, business config, tool inputs and their JSON Schema, phone normalization, time zones across both DST changes.
+  - **db, 18:** migrations, seed (with config), tenant FKs, the end-reason and barge-in CHECKs, `0003` over existing rows, and bookings:
+    - overlap rejected by the exclusion constraint; back-to-back, cancelled and other-tenant bookings allowed;
+    - idempotency key, E.164 and end-after-start checks;
+    - cross-tenant call links rejected.
 
-How to talk to it:
+    Dashboard queries: tenant filter, ordering, durations, transcript timings, malformed ids.
+  - **gateway, 143.** M1: state machine, timestamps, barge-in, end of turn, speech while thinking, backpressure, WebSocket rules, config, store, measurement. M2:
+    - the onset window, both paths;
+    - `cache_control` on the system prompt and tools;
+    - tool-result mapping;
+    - availability: hours, slot length, duration, bookings, closed days, past times, DST;
+    - `book_appointment` against real Postgres: success, same key returns the same booking, `slot_taken` from the exclusion constraint, outside hours, invalid phone, unknown service, in the past;
+    - tenant scoping;
+    - SMS recording, failure and no double send; Twilio config and request shape with an injected `fetch`;
+    - a full booking call against real Postgres: outcome `booked`, one booking, one SMS;
+    - outcomes `abandoned`, `no_booking` and `error`;
+    - barge-in during a tool round;
+    - filler when slow, not when fast;
+    - the 4-round cap;
+    - tool errors as results;
+    - measurement of tool time.
+  - **web, 8:** worklet resampling, dashboard formatting (time zone, durations, outcome labels, end-reason notes).
+  - **sim, 7.**
+- **Docs:** `docs/adr/0001-stack.md`, `docs/adr/0002-voice-loop.md`, `docs/adr/0003-tools-and-bookings.md` (tools, idempotency and exclusion constraint, SMS fake by default, filler line, prompt caching, outcome, dashboard), `results/README.md`.
 
-- Fake mode (default, $0): `pnpm dev`, open `http://localhost:3100/talk`, press Start, allow the mic, speak, then pause. The fake ASR "hears" scripted lines whenever you speak, and the agent answers with a quiet tone and scripted text. Speak over it to see barge-in.
-- Real mode (paid): set `PARLEY_PROVIDERS=real` and the five variables in `.env`, restart `pnpm dev`, and talk at `/talk`. Use headphones. Then `pnpm measure:m1` writes a results file from the stored turns.
+How to use it:
+
+- **Fake mode** (default, $0): `pnpm dev`, open `http://localhost:3100/talk`, press Start, and say three things with a pause after each. The fake ASR "hears" a caller asking for a haircut on Saturday at 10, then giving a name and number, then saying goodbye. The fake agent checks availability, books, texts (recorded only) and reads the booking back. Then open `/calls` and `/bookings`. A second call asking for the same slot is told it is taken.
+- **Real mode** (paid): set `PARLEY_PROVIDERS=real` and the five provider variables in `.env`, restart `pnpm dev`, and talk at `/talk` with headphones; ask for an appointment in your own words. Texts stay fake unless `PARLEY_SMS=twilio`, which needs the owner's written OK. `pnpm measure:m1` writes a results file from stored real-mode turns.
 
 Known limits:
 
-- **No real-provider runs in this PR.** The real providers have not been run by an agent: no paid calls without a brief saying so. They follow the vendors' current docs and are type-checked, but their first live run is Vijay's real-mode verify step. No latency numbers exist yet; section 7 stays placeholders until `pnpm measure:m1` output from real sessions is committed.
-- **What `t_playback_start` covers:** it is when the gateway sends the first agent frame (section 3 definition). It excludes network transit and the browser's 80 ms jitter buffer. The client's `playback.started` report is accepted but not stored.
-- **Barge-in latency** starts at the onset the ASR reports. With Deepgram that excludes Deepgram's own detection delay.
-- **Echo:** echo cancellation is requested from the browser. Without headphones the agent's own voice can trigger barge-in, more so in fake mode, where any loud sound counts as speech.
-- **Barge-in speed:** barge-in waits for `BARGE_IN_MIN_WORDS` confirmed words. A real interruption therefore stops playback roughly 0.3 to 0.5 s later than an onset-based one; the measured barge-in latency still starts at the speech onset and includes this. Background talk with clear words can still interrupt.
-- **Held answers:** words held while the agent was speaking are answered after it finishes. That answer's turn latency includes the wait, because its timestamps are the caller's real ones.
-- **Short timer cuts:** `END_OF_TURN_SILENCE_MS=500` can end a turn while a slow speaker pauses mid-sentence. If that happens the caller's next words supersede the pending answer (before audio starts) or barge in (after), so nothing is lost, but the agent may start an answer it then drops.
-- **Reconnects:** a dropped Deepgram or Cartesia socket is reported as a provider error. There is no reconnect yet (M6).
-- **LLM or TTS failure:** stored as `end_reason = provider_error` with an `error` message to the client. There is no retry.
-- **No auth:** every browser session is the demo tenant (M5).
-- **Port 8787 conflict:** another local Docker stack on the owner's Mac also publishes 8787. Workaround: set `GATEWAY_PORT`, `NEXT_PUBLIC_GATEWAY_URL` and `PARLEY_GATEWAY_URL` in `.env` to a free port. Moving the default is Vijay's call.
-- `calls.status` values (`in_progress`, `completed`, `failed`) may change in M2.
-- The gateway has no production bundle (M3).
-- pnpm is pinned to 10 (pnpm 12 does not run under corepack 0.35). TypeScript is pinned to 5.9 (Next.js and drizzle-kit need the compiler API TypeScript 7 removed).
+- **No real-provider runs by an agent.** No paid calls have been made without a brief saying so. The Anthropic tool loop, prompt caching and Twilio follow the vendors' docs and are covered by request-shape tests, but not live. No latency or success numbers exist yet; section 7 stays placeholders until results JSON is committed.
+- **Caching:** Anthropic only caches prompt prefixes above a model-specific minimum length; a short prompt plus tools may not reach it. Whether caching happened shows in the API's usage fields, which are not stored yet.
+- **What `t_playback_start` covers:** the gateway sending the first agent frame (section 3). It excludes network transit and the 80 ms browser jitter buffer. On a filler turn it is the filler's first frame.
+- **Tool time** falls inside the waterfall's llm or tts stage; `tool_ms` is reported beside it.
+- **No cancel or reschedule tools;** the agent says the shop will help. No booking edits in the dashboard (read-only).
+- **Phone numbers:** bare 10-digit numbers are assumed to be US/Canada.
+- **Barge-in speed:** barge-in waits for `BARGE_IN_MIN_WORDS` confirmed words, so a real interruption stops playback roughly 0.3 to 0.5 s later than an onset-based one. The measured latency starts at the (windowed) speech onset. Background talk with clear words can still interrupt.
+- **Held answers** have turn latency that includes waiting for the previous agent turn.
+- **Short timer cuts:** `END_OF_TURN_SILENCE_MS=500` can cut a slow speaker; the next words supersede or barge in, so nothing is lost.
+- **Echo:** echo cancellation is requested from the browser; without headphones the agent can interrupt itself, more so in fake mode.
+- **Reconnects:** a dropped Deepgram or Cartesia socket is a provider error; no reconnect yet (M6).
+- **No auth:** every session and the dashboard use the demo tenant (M5).
+- Calls from before M2 have no outcome and show "Not recorded" on `/calls`.
+- The gateway has no production bundle (M3). pnpm is pinned to 10; TypeScript to 5.9.
 
 ## 6. Milestones
 
@@ -205,7 +267,7 @@ Never bind these default host ports: 5432, 3000, 6379, 9090, 3200, 4317, 4318. T
 | Service                   | Host port    |
 | ------------------------- | ------------ |
 | Postgres                  | 5433         |
-| Gateway                   | 8787         |
+| Gateway                   | 8788         |
 | Web                       | 3100         |
 | Redis (reserved)          | 6380         |
 | OTel collector (reserved) | 14317, 14318 |
@@ -243,3 +305,6 @@ pnpm dev
 - WebSocket messages: add the variant to the union in `packages/shared/src/messages.ts` first; the gateway rejects anything the schema does not accept. Binary frames use the format in `packages/shared/src/audio.ts`.
 - Providers: add a new one behind the interfaces in `apps/gateway/src/providers/types.ts`, with a deterministic fake for tests, and select it in `router.ts`. Tests and CI never call paid APIs.
 - Voice loop: open `http://localhost:3100/talk` with `pnpm dev` running. `pnpm measure:m1` turns stored real-mode browser turns into a results file.
+- Tools: add one in `apps/gateway/src/tools/toolbox.ts` with a Zod input schema in `packages/shared/src/tools.ts`. Keep it tenant-scoped, return failures as results (never throw), and make anything that writes idempotent.
+- Dashboard data: add tenant-scoped queries to `packages/db/src/dashboard.ts` with tests; the web app imports `@parley/db/dashboard`, `@parley/db/client` and `@parley/db/constants`, never the package root (it pulls in migration code).
+- Hand-written SQL in a migration (for example the exclusion constraint) is allowed only before the migration is applied anywhere; say so in the schema file.

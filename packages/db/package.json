@@ -5,7 +5,10 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./testing": "./src/testing.ts"
+    "./testing": "./src/testing.ts",
+    "./dashboard": "./src/dashboard.ts",
+    "./client": "./src/client.ts",
+    "./constants": "./src/constants.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -15,6 +18,7 @@
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
+    "@parley/shared": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "postgres": "^3.4.10"
   },

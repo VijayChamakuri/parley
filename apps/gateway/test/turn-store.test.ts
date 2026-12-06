@@ -40,6 +40,9 @@ describe("PgTurnStore", () => {
       endReason: null,
       eotTrigger: "silence_timer",
       bargeInSource: null,
+      tToolStart: null,
+      tToolEnd: null,
+      fillerSpoken: false,
       tBargeInStart: null,
       tPlaybackStop: null,
     });
@@ -60,6 +63,9 @@ describe("PgTurnStore", () => {
       endReason: "barge_in",
       eotTrigger: "silence_timer",
       bargeInSource: "partial",
+      tToolStart: null,
+      tToolEnd: null,
+      fillerSpoken: false,
       tBargeInStart: base + 900,
       tPlaybackStop: base + 950,
     });

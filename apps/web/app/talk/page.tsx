@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { TalkClient } from "./talk-client";
 
-const GATEWAY_URL = process.env.NEXT_PUBLIC_GATEWAY_URL ?? "http://localhost:8787";
+const GATEWAY_URL = process.env.NEXT_PUBLIC_GATEWAY_URL ?? "http://localhost:8788";
 
 export const metadata = { title: "Talk to Parley" };
 

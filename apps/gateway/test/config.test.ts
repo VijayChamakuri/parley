@@ -7,7 +7,7 @@ describe("config", () => {
   it("parses a minimal env with defaults", () => {
     expect(loadConfig({ DATABASE_URL: DB })).toMatchObject({
       DATABASE_URL: DB,
-      GATEWAY_PORT: 8787,
+      GATEWAY_PORT: 8788,
       WEB_PORT: 3100,
       PARLEY_PROVIDERS: "fake",
       PARLEY_ENV: "development",
@@ -98,5 +98,12 @@ describe("config", () => {
         /Invalid environment variable BARGE_IN_MIN_WORDS/,
       );
     }
+  });
+
+  it("parses BARGE_IN_ONSET_WINDOW_MS (default 1500, 0 to 5000)", () => {
+    expect(loadConfig({ DATABASE_URL: DB }).BARGE_IN_ONSET_WINDOW_MS).toBe(1500);
+    expect(() => loadConfig({ DATABASE_URL: DB, BARGE_IN_ONSET_WINDOW_MS: "6000" })).toThrow(
+      /BARGE_IN_ONSET_WINDOW_MS/,
+    );
   });
 });

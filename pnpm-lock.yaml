@@ -60,6 +60,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@parley/db':
+        specifier: workspace:*
+        version: link:../../packages/db
       '@parley/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -88,6 +91,9 @@ importers:
 
   packages/db:
     dependencies:
+      '@parley/shared':
+        specifier: workspace:*
+        version: link:../shared
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@opentelemetry/api@1.10.0)(postgres@3.4.10)
