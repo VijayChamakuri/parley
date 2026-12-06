@@ -1,10 +1,20 @@
-import { type Scenario, type TurnTimings, turnLatencyMs, waterfallStages } from "@parley/shared";
+import {
+  detailedWaterfallStages,
+  type Scenario,
+  type TurnLatencyDetails,
+  type TurnTimings,
+  turnLatencyMs,
+  waterfallStages,
+} from "@parley/shared";
 import { summarize } from "../measure/stats";
 import type { SimCall, SimResult } from "./sim-result";
 
 export interface AgentInput extends TurnTimings {
   idx: number;
   end_reason: string | null;
+  latency_details?: TurnLatencyDetails | null;
+  t_tool_start?: number | null;
+  filler_spoken?: boolean;
   t_barge_in_start: number | null;
   t_playback_stop: number | null;
 }
@@ -74,7 +84,14 @@ export function scoreScenario(
       turn.t_barge_in_start !== null && turn.t_playback_stop !== null
         ? turn.t_playback_stop - turn.t_barge_in_start
         : null,
-    stages_ms: waterfallStages(turn),
+    tool_usage:
+      turn.t_tool_start != null || turn.latency_details?.tool_model_ms != null
+        ? ("tool" as const)
+        : ("no-tool" as const),
+    stages_ms: {
+      ...waterfallStages(turn),
+      ...detailedWaterfallStages(turn, turn.latency_details, turn.filler_spoken),
+    },
   }));
   return {
     scenario_id: scenario.id,
@@ -106,6 +123,20 @@ export function summarizeScores(scores: readonly ScenarioScore[]) {
       llm: metric((turn) => turn.stages_ms.llmMs),
       tts: metric((turn) => turn.stages_ms.ttsMs),
       transport: metric((turn) => turn.stages_ms.transportMs),
+    },
+    waterfall_detail: {
+      speech_to_eot: metric((turn) => turn.stages_ms.speechToEotMs),
+      eot_to_llm_request: metric((turn) => turn.stages_ms.eotToLlmRequestMs),
+      llm_request_to_text: metric((turn) => turn.stages_ms.llmRequestToTextMs),
+      text_to_tts: metric((turn) => turn.stages_ms.textToTtsMs),
+      tts_synthesis: metric((turn) => turn.stages_ms.ttsSynthesisMs),
+      tool_model: metric((turn) => turn.stages_ms.toolModelMs),
+      tool_execution: metric((turn) => turn.stages_ms.toolExecutionMs),
+      tool_total: metric((turn) => turn.stages_ms.toolTotalMs),
+    },
+    turn_latency_by_tool: {
+      tool: metric((turn) => (turn.tool_usage === "tool" ? turn.turn_latency_ms : null)),
+      no_tool: metric((turn) => (turn.tool_usage === "no-tool" ? turn.turn_latency_ms : null)),
     },
     task_success: {
       n: scores.length,

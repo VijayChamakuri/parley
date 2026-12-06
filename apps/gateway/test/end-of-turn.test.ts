@@ -104,6 +104,8 @@ describe("Deepgram continuation window", () => {
     ["I'd like a haircut this coming", "Friday at ten in the morning."],
     ["I'd like a haircut and beard trim this coming Thursday", "at eleven."],
     ["My name is Sam Reed, and my number is 317.", "555-0103."],
+    ["My name is Sam Reed, and my number is 317.", "555-0114."],
+    ["Actually, a beard trim this coming Tuesday.", "At eleven in the morning."],
     ["Can you book me at", "eleven tomorrow?"],
     ["My number is", "317-555-0103."],
   ])("holds the incomplete fragment %s through a 1.2-second pause", (first, rest) => {

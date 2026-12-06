@@ -10,7 +10,7 @@ import { readScenario } from "./bench/scenarios";
 import { prepareSimulationTenant, simulationTenantId } from "./bench/sim-tenant";
 import { CallSession, type CallSessionOptions } from "./call-session";
 import { type Config, parseMediaConfig, parsePhoneConfig } from "./config";
-import { createProviders, createSms } from "./providers/router";
+import { createLlm, createProviders, createSms } from "./providers/router";
 import { FakeSms } from "./providers/sms/fake";
 import type { SmsProvider } from "./providers/sms/types";
 import type { Providers } from "./providers/types";
@@ -102,6 +102,8 @@ export async function buildApp({
       config,
     );
   const sms = sessions.sms ?? createSms(config);
+  const sharedLlm =
+    config.PARLEY_PROVIDERS === "real" && !sessions.providers ? createLlm(config) : undefined;
   const makeSession: CallSessionFactory = (transport, log, phone) => {
     const simulation = phone?.simulation;
     const scenario =
@@ -112,7 +114,7 @@ export async function buildApp({
       phone && simulation ? simulationTenantId(phone.providerCallId) : DEMO_TENANT_ID;
     return new CallSession({
       tenantId,
-      providers: sessions.providers?.() ?? createProviders(config, scenario),
+      providers: sessions.providers?.() ?? createProviders(config, scenario, sharedLlm),
       store,
       transport,
       log,

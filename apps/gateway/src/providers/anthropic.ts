@@ -35,7 +35,9 @@ export class AnthropicLlm implements LlmProvider {
   }
 
   async *stream(request: LlmRequest): AsyncIterable<LlmEvent> {
-    const stream = this.client.messages.stream(buildAnthropicParams(this.options, request), {
+    const params = buildAnthropicParams(this.options, request);
+    request.onRequestSent?.();
+    const stream = this.client.messages.stream(params, {
       signal: request.signal,
     });
     for await (const event of stream) {

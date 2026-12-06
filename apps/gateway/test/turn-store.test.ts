@@ -46,10 +46,19 @@ describe("PgTurnStore", () => {
       tBargeInStart: null,
       tPlaybackStop: null,
     });
+    const latencyDetails = {
+      t_end_of_turn: base + 199,
+      t_llm_request: base + 202,
+      t_llm_first_text: base + 303,
+      t_tts_text_release: base + 403,
+      tool_model_ms: 29,
+      tool_execution_ms: 31,
+    };
     await store.saveTurn({
       callId,
       tenantId: DEMO_TENANT_ID,
       idx: 1,
+      latencyDetails,
       role: "agent",
       text: "hi there",
       timings: {
@@ -81,7 +90,7 @@ describe("PgTurnStore", () => {
     expect(call?.ended_at).not.toBeNull();
 
     const turns = await sql`
-      select idx, role, interrupted, end_reason, eot_trigger, barge_in_source, t_speech_end, t_playback_start, t_barge_in_start, t_playback_stop
+      select idx, role, interrupted, end_reason, eot_trigger, barge_in_source, t_speech_end, t_playback_start, t_barge_in_start, t_playback_stop, latency_details
       from turns where call_id = ${callId} order by idx`;
     expect(
       turns.map((r) => [
@@ -96,6 +105,8 @@ describe("PgTurnStore", () => {
       [0, "caller", false, null, "silence_timer", null],
       [1, "agent", true, "barge_in", "silence_timer", "partial"],
     ]);
+    expect(turns[0]?.latency_details).toBeNull();
+    expect(turns[1]?.latency_details).toEqual(latencyDetails);
     expect(ms(turns[1]?.t_playback_start) - ms(turns[1]?.t_speech_end)).toBe(604);
     expect(ms(turns[1]?.t_playback_stop) - ms(turns[1]?.t_barge_in_start)).toBe(50);
   });
