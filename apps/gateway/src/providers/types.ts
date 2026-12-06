@@ -1,7 +1,7 @@
 // Provider interfaces for the voice pipeline. Each has a deterministic fake
 // (the default, $0) and a real implementation behind PARLEY_PROVIDERS=real.
 
-import type { EotTrigger } from "@parley/shared";
+import type { AudioFormat, EotTrigger } from "@parley/shared";
 
 // ---- ASR ------------------------------------------------------------------
 
@@ -30,14 +30,14 @@ export interface AsrEvents {
 }
 
 export interface AsrStream {
-  /** PCM s16le, 16 kHz mono. */
+  /** Mono audio in the call's format. */
   write(pcm: Uint8Array): void;
   close(): Promise<void>;
 }
 
 export interface AsrProvider {
   readonly name: string;
-  start(events: AsrEvents): AsrStream;
+  start(events: AsrEvents, format: AudioFormat): AsrStream;
 }
 
 // ---- LLM ------------------------------------------------------------------
@@ -98,7 +98,7 @@ export interface LlmProvider {
 // ---- TTS ------------------------------------------------------------------
 
 export interface TtsEvents {
-  /** PCM s16le, 16 kHz mono. */
+  /** Mono audio in the call's format. */
   onAudio(pcm: Uint8Array): void;
   /** All pushed text has been synthesized after finish(). */
   onDone(): void;
@@ -117,7 +117,7 @@ export interface TtsStream {
 export interface TtsProvider {
   readonly name: string;
   /** One stream per agent turn. */
-  start(events: TtsEvents): TtsStream;
+  start(events: TtsEvents, format: AudioFormat): TtsStream;
   close(): Promise<void>;
 }
 

@@ -3,16 +3,20 @@ import {
   AUDIO_CHANNELS,
   AUDIO_ENCODING,
   AUDIO_SAMPLE_RATE,
+  type AudioFormat,
+  audioDurationMs,
   type BargeInSource,
   BYTES_PER_SAMPLE,
   EMPTY_TURN_TIMINGS,
   type EndReason,
   type EotTrigger,
   type ErrorCode,
-  encodeAudioFrame,
-  pcmDurationMs,
+  MULAW_FRAME_BYTES,
+  MULAW_SILENCE,
+  PHONE_GREETING,
+  PHONE_RECORDING_NOTICE,
+  PHONE_TIMEOUT_GOODBYE,
   type ServerMessage,
-  serializeWsMessage,
   type TurnTimings,
   turnLatencyMs,
   waterfallStages,
@@ -74,6 +78,12 @@ export interface CallSessionOptions {
   tools?: { bookings: BookingStore; sms: SmsProvider };
   /** Speak TOOL_FILLER_LINE if a tool round runs this long with no agent audio; 0 disables. */
   toolFillerMs?: number;
+  phone?: {
+    providerCallId: string;
+    callerPhone: string | null;
+    finalizeRecording(callId: string): Promise<void>;
+    close(status: CallStatus): void;
+  };
   now?: () => number;
 }
 
@@ -99,7 +109,10 @@ interface AgentTurn {
   idx: number;
   /** Everything the caller said since the last agent reply; what this turn answers. */
   callerText: string;
-  eotTrigger: EotTrigger;
+  eotTrigger: EotTrigger | null;
+  fixed: "notice" | "greeting" | "goodbye" | null;
+  playbackMark: string | null;
+  remainder: Buffer;
   text: string;
   timings: TurnTimings;
   abort: AbortController;
@@ -130,6 +143,7 @@ const MAX_RECEIPTS = 1500; // 30 s of 20 ms frames
 
 export class CallSession {
   readonly sm: StateMachine;
+  readonly format: AudioFormat;
   callId: string | null = null;
 
   private readonly outbound: OutboundAudio;
@@ -148,6 +162,8 @@ export class CallSession {
   private readonly receipts: FrameReceipt[] = [];
   private readonly pending = new Set<Promise<unknown>>();
   private ended = false;
+  private callCreation: Promise<boolean> | null = null;
+  private ending: Promise<void> | null = null;
   private toolCtx: ToolContext | null = null;
   private systemPrompt: string;
   /**
@@ -158,6 +174,7 @@ export class CallSession {
 
   constructor(private readonly o: CallSessionOptions) {
     this.now = o.now ?? Date.now;
+    this.format = o.phone ? "mulaw8k" : "pcm16k";
     this.systemPrompt = o.systemPrompt ?? DEMO_SYSTEM_PROMPT;
     this.sm = new StateMachine("listening", (state) => this.send({ type: "state", state }));
     this.outbound = new OutboundAudio(
@@ -181,12 +198,11 @@ export class CallSession {
     };
   }
 
-  /** Create the call row, open ASR and tell the client we are ready. */
-  async start(): Promise<void> {
-    const { providers } = this.o;
-    this.callId = await this.o.store.createCall({
+  /** Create or claim the call row, open ASR and tell the client we are ready. */
+  async start(): Promise<boolean> {
+    const { providers, phone, store } = this.o;
+    const call = {
       tenantId: this.o.tenantId,
-      channel: "browser",
       providers: {
         mode: providers.mode,
         asr: providers.asr.name,
@@ -194,8 +210,23 @@ export class CallSession {
         llmModel: providers.llm.model,
         tts: providers.tts.name,
       },
-    });
-    if (this.ended) return;
+    };
+    this.callCreation = phone
+      ? store
+          .claimPhoneCall({
+            ...call,
+            providerCallId: phone.providerCallId,
+            callerPhone: phone.callerPhone,
+          })
+          .then(({ id, claimed }) => {
+            if (claimed) this.callId = id;
+            return claimed;
+          })
+      : store.createCall({ ...call, channel: "browser" }).then((id) => {
+          this.callId = id;
+          return true;
+        });
+    if (!(await this.callCreation) || this.ended || !this.callId) return false;
     if (this.o.tools) {
       const tenant = await this.o.tools.bookings
         .getTenant(this.o.tenantId)
@@ -217,14 +248,21 @@ export class CallSession {
         this.systemPrompt = this.o.systemPrompt ?? buildSystemPrompt(this.toolCtx.tenant);
       }
     }
-    if (this.ended) return;
-    this.asr = providers.asr.start({
-      onSpeechStarted: (e) => this.onSpeechStarted(e.audioOffsetMs),
-      onPartial: (e) => this.onPartial(e),
-      onFinal: (e) => this.onFinal(e),
-      onEndOfTurn: (e) => this.onEndOfTurn(e.speechEndAudioOffsetMs, e.trigger),
-      onError: (error) => this.providerError("asr", error),
-    });
+    if (this.ended) return false;
+    this.asr = providers.asr.start(
+      {
+        onSpeechStarted: (e) => this.onSpeechStarted(e.audioOffsetMs),
+        onPartial: (e) => this.onPartial(e),
+        onFinal: (e) => this.onFinal(e),
+        onEndOfTurn: (e) => this.onEndOfTurn(e.speechEndAudioOffsetMs, e.trigger),
+        onError: (error) => {
+          if (this.ended) return;
+          this.providerError("asr", error);
+          phone?.close("failed");
+        },
+      },
+      this.format,
+    );
     this.send({
       type: "session.ready",
       callId: this.callId,
@@ -232,13 +270,15 @@ export class CallSession {
     });
     this.send({ type: "state", state: this.sm.state });
     this.o.log.info({ callId: this.callId, providers: providers.mode }, "call started");
+    if (phone) this.startAgentTurn("", null, null, null, "notice");
+    return true;
   }
 
   /** Caller audio, already validated. */
-  handleAudio(pcm: Uint8Array): void {
-    if (!this.asr || this.ended) return;
-    this.audioMs += pcmDurationMs(pcm.byteLength);
-    this.receipts.push({ endMs: this.audioMs, receivedAt: this.now() });
+  handleAudio(pcm: Uint8Array, receivedAt = this.now()): void {
+    if (!this.asr || this.ended || this.current?.fixed === "goodbye") return;
+    this.audioMs += audioDurationMs(this.format, pcm.byteLength);
+    this.receipts.push({ endMs: this.audioMs, receivedAt });
     if (this.receipts.length > MAX_RECEIPTS) this.receipts.shift();
     this.asr.write(pcm);
   }
@@ -247,16 +287,51 @@ export class CallSession {
     this.o.log.debug({ turnIdx }, "client reported playback started");
   }
 
-  /** End the call. Safe to call more than once. */
-  async end(status: CallStatus = "completed"): Promise<void> {
-    if (this.ended) return;
+  /** Wait for the matching mark. Twilio also echoes cleared marks, which are stale. */
+  onPlaybackMark(name: string): void {
+    const turn = this.current;
+    if (!turn || turn.playbackMark !== name) return;
+    turn.playbackMark = null;
+    if (turn.fixed === "notice") {
+      turn.fixed = "greeting";
+      this.speakFixed(turn, PHONE_GREETING);
+    } else {
+      this.completeTurn(turn);
+    }
+  }
+
+  sayGoodbye(): void {
+    if (this.ended || !this.asr || this.current?.fixed === "goodbye") return;
+    if (this.current) {
+      this.stopTurn(this.current, "call_ended", null, null, true);
+      if (this.sm.state !== "listening") this.sm.to("listening");
+    }
+    this.held = [];
+    this.startAgentTurn("", null, null, null, "goodbye");
+  }
+
+  /** End the call. Concurrent callers await the same cleanup. */
+  end(status: CallStatus = "completed"): Promise<void> {
+    this.ending ??= this.finishCall(status);
+    return this.ending;
+  }
+
+  private async finishCall(status: CallStatus): Promise<void> {
     this.ended = true;
     if (this.current) this.stopTurn(this.current, "call_ended");
     this.outbound.clear();
     if (this.sm.state !== "ended") this.sm.to("ended");
     await Promise.allSettled([this.asr?.close(), this.o.providers.tts.close()]);
+    await this.callCreation?.catch(() => {});
     await this.idle();
-    if (this.callId) await this.track(this.o.store.endCall(this.callId, status));
+    if (!this.callId) return;
+    try {
+      await this.o.phone?.finalizeRecording(this.callId);
+    } catch {
+      status = "failed";
+      this.o.log.warn({ callId: this.callId }, "failed to save recording");
+    }
+    await this.o.store.endCall(this.callId, status);
     this.o.log.info({ callId: this.callId, status }, "call ended");
   }
 
@@ -327,7 +402,7 @@ export class CallSession {
         : Math.min(asrFinal, this.audioTimeToClock(speechEndAudioOffsetMs, "end"));
 
     const turn = this.current;
-    if (turn && this.agentAudible()) {
+    if (turn && (this.agentAudible() || turn.fixed)) {
       if (!this.tryBargeIn("end_of_turn", said, startOffset)) {
         // Not a confirmed interruption: let the agent finish, then answer.
         this.recordCallerTurn(said, trigger);
@@ -347,7 +422,7 @@ export class CallSession {
         if (ownMessageIsLast) this.history.pop();
         this.held.unshift({
           text: turn.callerText,
-          eotTrigger: turn.eotTrigger,
+          eotTrigger: turn.eotTrigger ?? trigger,
           speechEnd,
           asrFinal,
         });
@@ -366,6 +441,8 @@ export class CallSession {
     text: string,
     audioStartOffsetMs: number | undefined,
   ): boolean {
+    const turn = this.current;
+    if (!turn || turn.fixed === "notice" || turn.fixed === "goodbye") return false;
     const q = this.qualify(text, audioStartOffsetMs);
     if (!q.ok) {
       this.o.log.debug({ source, reason: q.reason, words: q.words }, "barge-in candidate ignored");
@@ -375,8 +452,6 @@ export class CallSession {
       audioStartOffsetMs === undefined
         ? this.now()
         : this.audioTimeToClock(audioStartOffsetMs, "start");
-    const turn = this.current;
-    if (!turn) return false;
     // Use the SpeechStarted onset only if it is shortly before the words;
     // an older one was a breath or noise earlier in the agent turn.
     const candidate = this.bargeInCandidate;
@@ -445,9 +520,10 @@ export class CallSession {
   /** `answer` is everything the agent replies to (caller rows are stored separately). */
   private startAgentTurn(
     answer: string,
-    eotTrigger: EotTrigger,
-    speechEnd: number,
-    asrFinal: number,
+    eotTrigger: EotTrigger | null,
+    speechEnd: number | null,
+    asrFinal: number | null,
+    fixed: AgentTurn["fixed"] = null,
   ): void {
     this.bargeInCandidate = null;
 
@@ -455,6 +531,9 @@ export class CallSession {
       idx: this.nextIdx++,
       callerText: answer,
       eotTrigger,
+      fixed,
+      playbackMark: null,
+      remainder: Buffer.alloc(0),
       text: "",
       timings: { ...EMPTY_TURN_TIMINGS, t_speech_end: speechEnd, t_asr_final: asrFinal },
       abort: new AbortController(),
@@ -475,15 +554,46 @@ export class CallSession {
     this.current = turn;
     this.sm.to("thinking");
 
-    turn.tts = this.o.providers.tts.start({
-      onAudio: (pcm) => this.onTtsAudio(turn, pcm),
-      onDone: () => {
-        turn.ttsDone = true;
-        this.maybeFinishTurn();
+    if (fixed) {
+      this.speakFixed(turn, fixed === "notice" ? PHONE_RECORDING_NOTICE : PHONE_TIMEOUT_GOODBYE);
+    } else {
+      turn.tts = this.openTts(turn);
+      void this.runLlm(turn);
+    }
+  }
+
+  private openTts(turn: AgentTurn): TtsStream {
+    return this.o.providers.tts.start(
+      {
+        onAudio: (pcm) => this.onTtsAudio(turn, pcm),
+        onDone: () => {
+          if (turn !== this.current) return;
+          if (turn.remainder.length) {
+            const frame = Buffer.alloc(MULAW_FRAME_BYTES, MULAW_SILENCE);
+            turn.remainder.copy(frame);
+            turn.remainder = Buffer.alloc(0);
+            this.enqueueAudio(turn, frame);
+          }
+          turn.ttsDone = true;
+          this.maybeFinishTurn();
+        },
+        onError: (error) => this.turnFailed(turn, "tts", error),
       },
-      onError: (error) => this.turnFailed(turn, "tts", error),
-    });
-    void this.runLlm(turn);
+      this.format,
+    );
+  }
+
+  private speakFixed(turn: AgentTurn, text: string): void {
+    turn.text = turn.text ? `${turn.text} ${text}` : text;
+    turn.ttsDone = false;
+    turn.llmDone = true;
+    try {
+      turn.tts = this.openTts(turn);
+      this.speak(turn, text);
+      turn.tts.finish();
+    } catch (error) {
+      this.turnFailed(turn, "tts", error as Error);
+    }
   }
 
   /** Add a user message, merging into a trailing user message of tool results. */
@@ -642,12 +752,24 @@ export class CallSession {
   private onTtsAudio(turn: AgentTurn, pcm: Uint8Array): void {
     if (turn !== this.current || turn.abort.signal.aborted) return;
     if (turn.timings.t_tts_first_byte === null) turn.timings.t_tts_first_byte = this.now();
-    const frameBytes = AGENT_FRAME_SAMPLES * BYTES_PER_SAMPLE;
-    for (let off = 0; off < pcm.byteLength; off += frameBytes) {
-      const frame = encodeAudioFrame(pcm.subarray(off, Math.min(off + frameBytes, pcm.byteLength)));
-      if (!this.outbound.enqueue(frame)) {
-        this.o.log.warn({ turnIdx: turn.idx }, "outbound audio queue full; dropping frame");
+    if (this.format === "mulaw8k") {
+      const bytes = Buffer.concat([turn.remainder, pcm]);
+      const end = bytes.length - (bytes.length % MULAW_FRAME_BYTES);
+      for (let off = 0; off < end; off += MULAW_FRAME_BYTES) {
+        this.enqueueAudio(turn, bytes.subarray(off, off + MULAW_FRAME_BYTES));
       }
+      turn.remainder = Buffer.from(bytes.subarray(end));
+    } else {
+      const frameBytes = AGENT_FRAME_SAMPLES * BYTES_PER_SAMPLE;
+      for (let off = 0; off < pcm.byteLength; off += frameBytes) {
+        this.enqueueAudio(turn, pcm.subarray(off, off + frameBytes));
+      }
+    }
+  }
+
+  private enqueueAudio(turn: AgentTurn, frame: Uint8Array): void {
+    if (!this.outbound.enqueue(frame)) {
+      this.o.log.warn({ turnIdx: turn.idx }, "outbound audio queue full; dropping frame");
     }
   }
 
@@ -660,14 +782,25 @@ export class CallSession {
       turn.timings.t_playback_start = this.now();
       this.sm.to("speaking");
     }
-    turn.audioMsSent += pcmDurationMs(frame.byteLength - 1);
+    turn.audioMsSent += audioDurationMs(this.format, frame.byteLength);
   }
 
   /** Once LLM, TTS and the outbound queue are all done, wait out playback, then finish. */
   private maybeFinishTurn(): void {
     const turn = this.current;
     if (!turn?.llmDone || !turn.ttsDone || this.outbound.queued > 0) return;
-    if (turn.finishTimer) return;
+    if (turn.finishTimer || turn.playbackMark) return;
+    if (this.o.transport.sendPlaybackMark) {
+      if (turn.fixed === "notice" && !turn.audioMsSent) {
+        this.turnFailed(turn, "tts", new Error("recording notice produced no audio"));
+        return;
+      }
+      if (this.o.transport.isOpen()) {
+        turn.playbackMark = `turn-${turn.idx}-${turn.fixed ?? "reply"}`;
+        this.o.transport.sendPlaybackMark(turn.playbackMark);
+      }
+      return;
+    }
     const start = turn.timings.t_playback_start;
     if (start === null) {
       this.completeTurn(turn);
@@ -686,7 +819,8 @@ export class CallSession {
     this.clearFiller(turn);
     this.recordAgentTurn(turn, "completed", null, null, null);
     this.sm.to("listening");
-    this.answerHeld();
+    if (turn.fixed === "goodbye") this.o.phone?.close("completed");
+    else this.answerHeld();
   }
 
   /**
@@ -702,21 +836,22 @@ export class CallSession {
     reason: EndReason,
     bargeInStart: number | null = null,
     bargeInSource: BargeInSource | null = null,
+    clearPlayback = false,
   ): void {
     this.current = null;
     this.bargeInCandidate = null;
     if (turn.finishTimer) clearTimeout(turn.finishTimer);
     this.clearFiller(turn);
-    turn.abort.abort();
-    turn.tts?.cancel();
     this.outbound.clear();
 
     const audible = turn.timings.t_playback_start !== null;
     let playbackStop: number | null = null;
-    if (audible && (reason === "barge_in" || reason === "provider_error")) {
+    if (audible && (clearPlayback || reason === "barge_in" || reason === "provider_error")) {
       this.send({ type: "playback.stop", turnIdx: turn.idx, reason: "barge_in" });
       playbackStop = this.now();
     }
+    turn.abort.abort();
+    turn.tts?.cancel();
     // The caller heard part of the round that was still streaming, so it
     // belongs in the history. Finished rounds are already there.
     if (audible && turn.roundOpen && turn.roundText.trim()) {
@@ -754,7 +889,8 @@ export class CallSession {
     if (turn !== this.current) return;
     this.providerError(stage, error);
     this.stopTurn(turn, "provider_error");
-    this.answerHeld();
+    if (turn.fixed === "notice" || turn.fixed === "goodbye") this.o.phone?.close("failed");
+    else this.answerHeld();
   }
 
   private recordAgentTurn(
@@ -840,6 +976,6 @@ export class CallSession {
   }
 
   private send(message: ServerMessage): void {
-    if (this.o.transport.isOpen()) this.o.transport.send(serializeWsMessage(message));
+    if (this.o.transport.isOpen()) this.o.transport.sendMessage(message);
   }
 }

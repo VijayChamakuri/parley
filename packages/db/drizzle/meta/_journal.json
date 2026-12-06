@@ -36,6 +36,13 @@
       "when": 1796515418860,
       "tag": "0004_tools_bookings_sms",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796517936335,
+      "tag": "0005_phone_and_recordings",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,7 @@
 import {
   decodeAudioFrame,
   type ErrorCode,
+  encodeAudioFrame,
   isClientMessage,
   parseWsMessage,
   type ServerMessage,
@@ -8,10 +9,14 @@ import {
 } from "@parley/shared";
 import type { FastifyBaseLogger } from "fastify";
 import type { WebSocket } from "ws";
-import type { CallSession } from "./call-session";
+import type { CallSession, CallSessionOptions } from "./call-session";
 import type { Transport } from "./outbound";
 
-export type CallSessionFactory = (transport: Transport, log: FastifyBaseLogger) => CallSession;
+export type CallSessionFactory = (
+  transport: Transport,
+  log: FastifyBaseLogger,
+  phone?: CallSessionOptions["phone"],
+) => CallSession;
 
 /**
  * One WebSocket connection on /v1/session.
@@ -27,12 +32,13 @@ export function handleSession(
   makeSession: CallSessionFactory,
 ): void {
   const transport: Transport = {
-    send: (data) => socket.send(data, { binary: typeof data !== "string" }),
+    sendMessage: (message) => socket.send(serializeWsMessage(message)),
+    sendAudio: (frame) => socket.send(encodeAudioFrame(frame), { binary: true }),
     bufferedAmount: () => socket.bufferedAmount,
     isOpen: () => socket.readyState === socket.OPEN,
   };
   const send = (message: ServerMessage) => {
-    if (transport.isOpen()) socket.send(serializeWsMessage(message));
+    if (transport.isOpen()) transport.sendMessage(message);
   };
   const sendError = (code: ErrorCode, message: string) => send({ type: "error", code, message });
 

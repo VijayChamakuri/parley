@@ -1,3 +1,5 @@
+import type { ServerMessage } from "@parley/shared";
+
 // Bounded outbound audio queue with socket backpressure.
 //
 // Frames go out only while the socket's bufferedAmount is below a high-water
@@ -5,7 +7,10 @@
 // reached new frames are dropped (and counted) rather than growing memory.
 
 export interface Transport {
-  send(data: string | Uint8Array): void;
+  sendMessage(message: ServerMessage): void;
+  sendAudio(frame: Uint8Array): void;
+  /** Phone playback uses a remote acknowledgement instead of a local estimate. */
+  sendPlaybackMark?(name: string): void;
   /** Bytes queued in the socket but not yet sent. */
   bufferedAmount(): number;
   isOpen(): boolean;
@@ -80,7 +85,7 @@ export class OutboundAudio {
         return;
       }
       const frame = this.queue.shift() as Uint8Array;
-      this.transport.send(frame);
+      this.transport.sendAudio(frame);
       this.sent += 1;
       this.onSent(frame);
     }

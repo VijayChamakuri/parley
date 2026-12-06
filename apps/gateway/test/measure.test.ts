@@ -27,7 +27,7 @@ describe("percentile (nearest rank)", () => {
 });
 
 it("names the results file in UTC", () => {
-  expect(resultsFileName(new Date(Date.UTC(2026, 0, 2, 3, 4)))).toBe(
+  expect(resultsFileName(new Date(Date.UTC(2026, 0, 2, 3, 4)), "browser")).toBe(
     "m1-browser-turns-20260102-0304.json",
   );
 });
@@ -112,7 +112,11 @@ describe("collectM1Results", () => {
   });
 
   it("reports real-mode browser turns with exact latencies", async () => {
-    const r = await collectM1Results(sql, { mode: "real", command: "pnpm measure:m1" });
+    const r = await collectM1Results(sql, {
+      mode: "real",
+      channel: "browser",
+      command: "pnpm measure:m1 --channel browser",
+    });
     expect(r.channel).toBe("browser");
     expect(r.summary).toMatchObject({ calls: 4, agent_turns: 4, interrupted_turns: 1 });
     expect(r.summary.turn_latency_ms).toEqual({ n: 4, p50: 900, p95: 2000, min: 700, max: 2000 });
@@ -162,7 +166,7 @@ describe("collectM1Results", () => {
     expect(r.summary.barge_in_latency_ms).toMatchObject({ n: 1, p50: 120, p95: 120 });
     expect(r.turns[0]?.stages_ms).toEqual({ asrMs: 100, llmMs: 200, ttsMs: 350, transportMs: 50 });
     expect(r.providers).toEqual([{ mode: "real", asr: "a", llm: "l", llmModel: "m", tts: "t" }]);
-    expect(r.command).toBe("pnpm measure:m1");
+    expect(r.command).toBe("pnpm measure:m1 --channel browser");
   });
 
   it("filters by provider mode", async () => {
@@ -175,7 +179,7 @@ describe("collectM1Results", () => {
   });
 
   it("writes the results file", async () => {
-    const r = await collectM1Results(sql, { mode: "real", command: "x" });
+    const r = await collectM1Results(sql, { mode: "real", channel: "browser", command: "x" });
     const dir = mkdtempSync(join(os.tmpdir(), "parley-results-"));
     const path = writeM1Results(dir, r, new Date(Date.UTC(2026, 11, 5, 9, 7)));
     expect(path).toBe(join(dir, "m1-browser-turns-20261205-0907.json"));
