@@ -8,6 +8,7 @@ describe("system prompt booking rules", () => {
     name: "Demo Barbershop",
     timeZone: "America/Indiana/Indianapolis",
     config: DEMO_BUSINESS_CONFIG,
+    disclosureText: "This call may be recorded.",
   });
 
   it("asks for a missing day instead of choosing one (ADR 0008, 15-pause-time)", () => {

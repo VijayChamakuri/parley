@@ -152,7 +152,7 @@ describe("empty env values count as unset (PARLEY_CALENDAR_DATE=, TWILIO_STREAM_
 
   it("the gateway config treats both as unset", () => {
     const config = loadConfig({
-      DATABASE_URL: "postgres://fixture@localhost:5433/parley",
+      DATABASE_URL_APP: "postgres://fixture@localhost:5433/parley",
       PARLEY_CALENDAR_DATE: "",
       TWILIO_STREAM_TOKEN_SECRET: "",
     });

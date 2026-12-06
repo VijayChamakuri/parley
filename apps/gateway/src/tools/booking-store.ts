@@ -1,11 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { and, type Db, eq, gt, lt, schema } from "@parley/db";
-import { type BusinessConfig, businessConfigSchema, DEMO_TIME_ZONE } from "@parley/shared";
+import { and, type Db, eq, gt, lt, schema, type Tx, withTenant } from "@parley/db";
+import {
+  type BusinessConfig,
+  businessConfigSchema,
+  DEMO_TIME_ZONE,
+  PHONE_RECORDING_NOTICE,
+} from "@parley/shared";
 
 // Bookings and SMS records, always scoped to one tenant. The Postgres store
 // relies on the database for correctness: the exclusion constraint rejects
 // overlapping confirmed bookings and the (tenant_id, idempotency_key) unique
-// index makes retries return the original booking.
+// index makes retries return the original booking. Every query runs in
+// withTenant (row-level security, ADR 0010).
 
 export interface TenantProfile {
   id: string;
@@ -13,6 +19,8 @@ export interface TenantProfile {
   timeZone: string;
   /** Null if the tenant has no valid hours and services yet. */
   config: BusinessConfig | null;
+  /** Played before the greeting on phone calls (tenants.disclosure_text). */
+  disclosureText: string;
 }
 
 export interface Booking {
@@ -78,10 +86,9 @@ export class PgBookingStore implements BookingStore {
   constructor(private readonly db: Db) {}
 
   async getTenant(tenantId: string): Promise<TenantProfile | null> {
-    const [row] = await this.db
-      .select()
-      .from(schema.tenants)
-      .where(eq(schema.tenants.id, tenantId));
+    const [row] = await withTenant(this.db, tenantId, (tx) =>
+      tx.select().from(schema.tenants).where(eq(schema.tenants.id, tenantId)),
+    );
     if (!row) return null;
     const config = businessConfigSchema.safeParse(row.businessConfig);
     return {
@@ -89,37 +96,46 @@ export class PgBookingStore implements BookingStore {
       name: row.name,
       timeZone: row.timezone,
       config: config.success ? config.data : null,
+      disclosureText: row.disclosureText,
     };
   }
 
   async confirmedBetween(tenantId: string, from: Date, to: Date): Promise<Booking[]> {
-    return this.db
-      .select(bookingColumns)
-      .from(schema.bookings)
-      .where(
-        and(
-          eq(schema.bookings.tenantId, tenantId),
-          eq(schema.bookings.status, "confirmed"),
-          lt(schema.bookings.startAt, to),
-          gt(schema.bookings.endAt, from),
+    return withTenant(this.db, tenantId, (tx) =>
+      tx
+        .select(bookingColumns)
+        .from(schema.bookings)
+        .where(
+          and(
+            eq(schema.bookings.tenantId, tenantId),
+            eq(schema.bookings.status, "confirmed"),
+            lt(schema.bookings.startAt, to),
+            gt(schema.bookings.endAt, from),
+          ),
         ),
-      );
+    );
   }
 
   async createBooking(b: NewBooking): Promise<CreateResult> {
-    const existing = await this.byKey(b.tenantId, b.idempotencyKey);
+    const existing = await withTenant(this.db, b.tenantId, (tx) =>
+      this.byKey(tx, b.tenantId, b.idempotencyKey),
+    );
     if (existing) return { kind: "existing", booking: existing };
     try {
-      const [row] = await this.db
-        .insert(schema.bookings)
-        .values({ ...b, status: "confirmed" })
-        .onConflictDoNothing({
-          target: [schema.bookings.tenantId, schema.bookings.idempotencyKey],
-        })
-        .returning(bookingColumns);
+      const [row] = await withTenant(this.db, b.tenantId, (tx) =>
+        tx
+          .insert(schema.bookings)
+          .values({ ...b, status: "confirmed" })
+          .onConflictDoNothing({
+            target: [schema.bookings.tenantId, schema.bookings.idempotencyKey],
+          })
+          .returning(bookingColumns),
+      );
       if (row) return { kind: "created", booking: row };
       // Lost a race with an identical request.
-      const raced = await this.byKey(b.tenantId, b.idempotencyKey);
+      const raced = await withTenant(this.db, b.tenantId, (tx) =>
+        this.byKey(tx, b.tenantId, b.idempotencyKey),
+      );
       if (raced) return { kind: "existing", booking: raced };
       throw new Error("booking insert returned nothing");
     } catch (error) {
@@ -129,34 +145,38 @@ export class PgBookingStore implements BookingStore {
   }
 
   async getBooking(tenantId: string, bookingId: string): Promise<Booking | null> {
-    const [row] = await this.db
-      .select(bookingColumns)
-      .from(schema.bookings)
-      .where(and(eq(schema.bookings.tenantId, tenantId), eq(schema.bookings.id, bookingId)));
+    const [row] = await withTenant(this.db, tenantId, (tx) =>
+      tx
+        .select(bookingColumns)
+        .from(schema.bookings)
+        .where(and(eq(schema.bookings.tenantId, tenantId), eq(schema.bookings.id, bookingId))),
+    );
     return row ?? null;
   }
 
   async smsSent(tenantId: string, bookingId: string): Promise<boolean> {
-    const rows = await this.db
-      .select({ id: schema.smsMessages.id })
-      .from(schema.smsMessages)
-      .where(
-        and(
-          eq(schema.smsMessages.tenantId, tenantId),
-          eq(schema.smsMessages.bookingId, bookingId),
-          eq(schema.smsMessages.status, "sent"),
-        ),
-      )
-      .limit(1);
+    const rows = await withTenant(this.db, tenantId, (tx) =>
+      tx
+        .select({ id: schema.smsMessages.id })
+        .from(schema.smsMessages)
+        .where(
+          and(
+            eq(schema.smsMessages.tenantId, tenantId),
+            eq(schema.smsMessages.bookingId, bookingId),
+            eq(schema.smsMessages.status, "sent"),
+          ),
+        )
+        .limit(1),
+    );
     return rows.length > 0;
   }
 
   async recordSms(sms: NewSms): Promise<void> {
-    await this.db.insert(schema.smsMessages).values(sms);
+    await withTenant(this.db, sms.tenantId, (tx) => tx.insert(schema.smsMessages).values(sms));
   }
 
-  private async byKey(tenantId: string, key: string): Promise<Booking | null> {
-    const [row] = await this.db
+  private async byKey(tx: Tx, tenantId: string, key: string): Promise<Booking | null> {
+    const [row] = await tx
       .select(bookingColumns)
       .from(schema.bookings)
       .where(and(eq(schema.bookings.tenantId, tenantId), eq(schema.bookings.idempotencyKey, key)));
@@ -215,5 +235,11 @@ export class MemoryBookingStore implements BookingStore {
 
 /** A tenant profile with the demo defaults, for tests. */
 export function demoTenant(id: string, config: BusinessConfig): TenantProfile {
-  return { id, name: "Demo Barbershop", timeZone: DEMO_TIME_ZONE, config };
+  return {
+    id,
+    name: "Demo Barbershop",
+    timeZone: DEMO_TIME_ZONE,
+    config,
+    disclosureText: PHONE_RECORDING_NOTICE,
+  };
 }
