@@ -2,6 +2,7 @@ import { createSql, loadRootEnv } from "@parley/db";
 import { buildApp } from "./app";
 import { ConfigError, loadConfig } from "./config";
 import { createLogger } from "./logger";
+import { Telemetry } from "./telemetry/otel";
 
 loadRootEnv();
 
@@ -18,7 +19,11 @@ try {
 
 const logger = createLogger(config.LOG_LEVEL);
 const sql = createSql(config.DATABASE_URL_APP);
-const app = await buildApp({ config, sql, logger });
+const telemetry = Telemetry.create(config);
+if (telemetry.enabled) {
+  logger.info({ endpoint: config.OTEL_EXPORTER_OTLP_ENDPOINT }, "OpenTelemetry export on");
+}
+const app = await buildApp({ config, sql, logger, telemetry });
 
 // Graceful drain (M6, ADR 0011): the first SIGTERM or SIGINT stops new calls
 // (readyz 503, phone calls to voicemail, browser sessions refused), lets
@@ -32,12 +37,14 @@ async function shutdown(signal: string) {
     process.exit(1);
   }
   draining = true;
+  telemetry.drainStarted();
   logger.info({ signal, drainTimeoutMs: config.DRAIN_TIMEOUT_MS }, "shutting down");
   try {
     const result = await app.lifecycle.drain(config.DRAIN_TIMEOUT_MS, app.log);
     logger.info(result, "drained");
     await app.close();
     await sql.end({ timeout: 5 });
+    await telemetry.shutdown();
   } catch (error) {
     logger.error({ err: (error as Error).message }, "drain failed");
     process.exit(1);
