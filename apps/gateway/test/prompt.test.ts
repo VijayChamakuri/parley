@@ -46,6 +46,15 @@ describe("system prompt booking rules", () => {
     );
   });
 
+  it("checks a named day that is today or closed instead of asking which day was meant", () => {
+    expect(prompt).toContain(
+      "If the caller names a day that is today or a day the shop is closed, do not ask which day they meant: call check_availability for the day they named.",
+    );
+    expect(prompt).toContain(
+      "Do both in the same reply; do not ask the caller to pick another day first.",
+    );
+  });
+
   it("only speaks times that came from a tool result", () => {
     expect(prompt).toContain("Only speak times that came from a tool result in this call.");
   });

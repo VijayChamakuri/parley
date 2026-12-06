@@ -228,7 +228,12 @@ class MediaCall:
 
 
 async def run_call(
-    url: str, secret: str, mode: str, scenario: dict[str, Any], lines: list[list[bytes]]
+    url: str,
+    secret: str,
+    mode: str,
+    scenario: dict[str, Any],
+    lines: list[list[bytes]],
+    calendar_date: str | None = None,
 ) -> dict[str, Any]:
     loop = asyncio.get_running_loop()
     playback = Playback(loop.time, loop.time())
@@ -247,6 +252,8 @@ async def run_call(
         params["scenario"] = scenario["id"]
     if scenario["category"] == "slot_taken":
         params["fixture"] = "slot_taken"
+    if calendar_date is not None:
+        params["calendarDate"] = calendar_date
 
     async def exchange(media: MediaCall) -> None:
         await media.send("connected", protocol="Call", version="1.0.0")

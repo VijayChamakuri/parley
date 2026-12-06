@@ -66,3 +66,32 @@ def test_health_rejects_other_service(capsys):
     ):
         assert cli.main(["health"]) == 1
     assert "not the Parley gateway" in capsys.readouterr().err
+
+
+def test_calendar_date_defaults_to_the_pinned_wednesday(monkeypatch):
+    monkeypatch.delenv("PARLEY_CALENDAR_DATE", raising=False)
+    monkeypatch.setattr(cli, "ROOT", cli.ROOT / "no-such-dir")
+    assert cli.calendar_date(None) == cli.DEFAULT_CALENDAR_DATE == "2026-12-09"
+    monkeypatch.setenv("PARLEY_CALENDAR_DATE", "2026-12-13")
+    assert cli.calendar_date(None) == "2026-12-13"
+    assert cli.calendar_date("2027-01-05") == "2027-01-05"
+    assert cli.calendar_date("today") is None
+    for bad in ("2026-13-01", "12/09/2026", "2026-02-30"):
+        with pytest.raises(ValueError):
+            cli.calendar_date(bad)
+
+
+def test_pinned_date_needs_a_bench_gateway():
+    bench = FakeResponse(b'{"service":"parley-gateway","status":"ok","bench":true}')
+    with mock.patch.object(cli.urllib.request, "urlopen", return_value=bench) as urlopen:
+        cli.check_bench_gateway(18788, "2026-12-09")
+    assert urlopen.call_args.args[0] == "http://localhost:18788/readyz"
+    plain = FakeResponse(b'{"service":"parley-gateway","status":"ok","bench":false}')
+    with (
+        mock.patch.object(cli.urllib.request, "urlopen", return_value=plain),
+        pytest.raises(ValueError, match="PARLEY_BENCH=true"),
+    ):
+        cli.check_bench_gateway(18788, "2026-12-09")
+    with mock.patch.object(cli.urllib.request, "urlopen") as urlopen:
+        cli.check_bench_gateway(18788, None)
+    urlopen.assert_not_called()

@@ -80,7 +80,7 @@ pnpm measure:m1 --channel browser
 
 That writes `results/m1-browser-turns-YYYYMMDD-HHMM.json` with the raw per-turn timings, p50 and p95 turn latency and barge-in latencies from your real-mode browser sessions.
 
-Tuning: `END_OF_TURN_SILENCE_MS` (default 500) sets how long the gateway waits for more words after a final transcript segment before it answers. Lower values answer sooner and can cut off a slow speaker. `0` disables the ordinary gateway timer. Deepgram uses 300 ms acoustic endpointing, and likely incomplete scheduling or contact fragments receive a separate 1.3-second continuation window. `BARGE_IN_MIN_WORDS` (default 2) is how many of your words it takes to interrupt the agent while it speaks. `BARGE_IN_ONSET_WINDOW_MS` (default 1500) limits how far before those words a detected speech onset still counts as the start of the interruption. `TOOL_FILLER_MS` (default 700) sets the tool filler delay. When the model uses that silence budget before requesting availability, the agent can say "One moment, let me check that" as soon as the request begins. A breath or click never interrupts it, and higher values mean fewer false interruptions but slower real ones. `TEMPLATED_AVAILABILITY` (default `true`) lets the agent answer an unambiguous availability result, or a confirmed booking with its text sent, with a fixed sentence instead of another model round. Set it to `false` to have the model word every reply ([ADR 0008](docs/adr/0008-latency-round-2.md)). `LOG_ASR_SEGMENTS` (default `false`) logs every speech recognition result with its words and timings, to find where a caller's word went missing. It logs what callers say, so use it only locally or with the simulator's synthetic callers ([ADR 0009](docs/adr/0009-real-run-variance.md)).
+Tuning: `END_OF_TURN_SILENCE_MS` (default 500) sets how long the gateway waits for more words after a final transcript segment before it answers. Lower values answer sooner and can cut off a slow speaker. `0` disables the ordinary gateway timer. Deepgram uses 300 ms acoustic endpointing, and likely incomplete scheduling or contact fragments receive a separate 1.3-second continuation window. `BARGE_IN_MIN_WORDS` (default 2) is how many of your words it takes to interrupt the agent while it speaks. `BARGE_IN_ONSET_WINDOW_MS` (default 1500) limits how far before those words a detected speech onset still counts as the start of the interruption. `TOOL_FILLER_MS` (default 700) sets the tool filler delay. When the model uses that silence budget before requesting availability, the agent can say "One moment, let me check that" as soon as the request begins. A breath or click never interrupts it, and higher values mean fewer false interruptions but slower real ones. `TEMPLATED_AVAILABILITY` (default `true`) lets the agent answer an unambiguous availability result, or a confirmed booking with its text sent, with a fixed sentence instead of another model round. Set it to `false` to have the model word every reply ([ADR 0008](docs/adr/0008-latency-round-2.md)). `LOG_ASR_SEGMENTS` (default `false`) logs every speech recognition result with its words and timings, to find where a caller's word went missing. It logs what callers say, so use it only locally or with the simulator's synthetic callers ([ADR 0009](docs/adr/0009-real-run-variance.md)). `ASR_INTERIM_RECOVERY` (default `true`) puts back up to 3 words that a Deepgram interim result had but the next final dropped, such as "ten" before "in the morning" after a pause. `PARLEY_BENCH` (default `false`) marks a local benchmark gateway. Only then is `PARLEY_CALENDAR_DATE` (YYYY-MM-DD) allowed: it pins the date the agent's tools and context see, while latency timings stay real. Never set either in production.
 
 Text messages stay fake (`PARLEY_SMS=fake`): they are stored and shown on the call page as "not actually sent". `PARLEY_SMS=twilio` sends real, paid texts and needs `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_PHONE_NUMBER`. Don't turn it on without the owner's written OK.
 
@@ -100,6 +100,8 @@ pnpm phone:sim
 open http://127.0.0.1:3100/calls
 pnpm measure:m3 --mode real
 ```
+
+`pnpm phone:sim` pins the calendar date to Wednesday 2026-12-09, so the gateway needs `PARLEY_BENCH=true` in `.env`. Pass `--calendar-date today` to use the real date instead.
 
 The simulator waits for the disclosure and greeting to play, streams `sim/audio/haircut-request.wav`, acknowledges playback marks, then prints the saved call's local URL. The clip was generated with macOS `say`. The call is listed as `phone`, with a masked synthetic caller number and an audio player on the call detail page. Use `--mode fake` for measurements after a fake run. Phone results go to `results/m3-phone-turns-TIMESTAMP.json`.
 
@@ -126,19 +128,29 @@ pnpm phone:link
 
 ## Run the simulator
 
-Start the gateway with `PARLEY_PROVIDERS=fake` and `PARLEY_SMS=fake`. Set `TWILIO_STREAM_TOKEN_SECRET` in the repo-root `.env` as described above. In another terminal, run:
+The quickest path is one command. It starts a bench gateway on port 18788 with `PARLEY_BENCH=true`, replays every scenario in fake mode, scores the run and stops the gateway:
 
 ```zsh
 cd sim
 uv sync
-uv run parley-sim run --mode fake --scenarios all --run-id local-fake
 cd ..
-pnpm bench:report --run local-fake
+pnpm bench --run-id local-fake
+```
+
+Runs pin the calendar date the agent sees to Wednesday 2026-12-09, so day words and closed days resolve the same on every run. Latency timings stay on the real clock. Use `--calendar-date YYYY-MM-DD` for another date or `--calendar-date today` for the real one. The date is printed and saved as `calendar_date` in both results files.
+
+To drive a gateway you started yourself, start it with `PARLEY_PROVIDERS=fake`, `PARLEY_SMS=fake` and `PARLEY_BENCH=true`. Set `TWILIO_STREAM_TOKEN_SECRET` in the repo-root `.env` as described above. In another terminal, run:
+
+```zsh
+cd sim
+uv run parley-sim run --mode fake --scenarios all --run-id local-fake-2
+cd ..
+pnpm bench:report --run local-fake-2
 ```
 
 The simulator writes `results/m4-sim-local-fake.json`, and the scorer joins recorded simulator CallSids to Postgres and writes `results/m4-bench-local-fake.json`. A nonpassing scenario makes scoring exit nonzero. Use a fresh run ID for each replay. Each call gets an isolated copy of the demo business data, with an occupied slot for the corresponding scenario.
 
-Real-provider runs use existing credits with approval. After setting `PARLEY_PROVIDERS=real` and restarting the gateway, run the simulator with `--mode real --max-calls N --run-id RUN_ID`. The hard cap is 40 and replays use committed caller WAVs in both modes. See the [simulator README](sim/README.md) for scenario selection and optional caller clip generation.
+Real-provider runs use existing credits with approval. After setting `PARLEY_PROVIDERS=real` and `PARLEY_BENCH=true` and restarting the gateway, run the simulator with `--mode real --max-calls N --run-id RUN_ID`. The hard cap is 40 and replays use committed caller WAVs in both modes. See the [simulator README](sim/README.md) for scenario selection and optional caller clip generation.
 
 The [latency round](docs/adr/0006-latency-round.md) adds stages for the turn decision, model dispatch, first text and TTS release. New reports include separate tool model and execution times and split turn latency by tool usage. Earlier reports still render with their original waterfall. [Latency round 2](docs/adr/0008-latency-round-2.md) tags each turn as a templated or model answer. Reports add turn latency by path (templated, model after a tool, no tool) and the prompt cache hit rate; older reports render without them. The [variance round](docs/adr/0009-real-run-variance.md) adds time to answer: from the end of the caller's speech to the first audio of the actual answer, not the filler or a "let me check" line. The report shows it overall and by path. It also scores "offered an alternative" from the tool-backed times the agent spoke, with the old wording match kept for older calls.
 
@@ -166,6 +178,7 @@ This generates `BENCHMARKS.md` and a waterfall SVG for each committed real repor
 | `pnpm measure:m3` | Export stored phone-channel timings |
 | `pnpm phone:sim` | Run a local Twilio media simulation with the speech fixture |
 | `pnpm phone:link` | Point an owned Twilio number at the configured webhook (paid account) |
+| `pnpm bench --run-id RUN_ID` | Start a bench gateway, replay all scenarios (fake by default) and score them |
 | `pnpm bench:report --run RUN_ID` | Score a saved simulator run against Postgres |
 | `pnpm bench:md` | Regenerate benchmarks and charts from committed real reports |
 | `pnpm sim:voices --dry-run` | Count caller TTS characters needed for missing WAVs |

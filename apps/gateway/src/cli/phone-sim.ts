@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
+import { parseArgs } from "node:util";
 import { createSql, DEMO_TENANT_ID, loadRootEnv, requireDatabaseUrl } from "@parley/db";
 import {
   MULAW_FRAME_BYTES,
@@ -12,6 +13,7 @@ import {
 } from "@parley/shared";
 import WebSocket from "ws";
 import { encodeMulaw } from "../audio/mulaw";
+import { requireBenchGateway, runCalendarDate } from "../bench/calendar";
 import { loadConfig, parseMediaConfig } from "../config";
 import { createStreamToken } from "../telephony/stream-token";
 
@@ -58,6 +60,10 @@ async function run(): Promise<void> {
       "Set TWILIO_STREAM_TOKEN_SECRET to at least 32 characters in the gateway and simulator",
     );
   const { GATEWAY_PORT } = loadConfig(process.env);
+  const { values } = parseArgs({ options: { "calendar-date": { type: "string" } } });
+  const calendarDate = runCalendarDate(values["calendar-date"], process.env);
+  await requireBenchGateway(GATEWAY_PORT, calendarDate);
+  console.log(`Calendar date: ${calendarDate ?? "today (not pinned)"}`);
   const audio = encodeMulaw(samplesFromWav(await readFile(FIXTURE)));
   const sid = (prefix: string) => prefix + randomBytes(16).toString("hex");
   const callSid = sid("CA");
@@ -185,6 +191,7 @@ async function run(): Promise<void> {
           callSid,
           callerPhone,
           token: createStreamToken(callSid, callerPhone, secret.data.TWILIO_STREAM_TOKEN_SECRET),
+          ...(calendarDate ? { calendarDate } : {}),
         },
         mediaFormat: { encoding: "audio/x-mulaw", sampleRate: MULAW_SAMPLE_RATE, channels: 1 },
       },

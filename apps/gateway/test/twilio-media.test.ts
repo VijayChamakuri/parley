@@ -95,6 +95,7 @@ async function connect(
   callSid = sid("CA"),
   autoMark = false,
   badToken = false,
+  extraParams: Record<string, string> = {},
 ) {
   const streamSid = sid("MZ");
   const ws = await server.injectWS(TWILIO_MEDIA_PATH, {
@@ -120,6 +121,7 @@ async function connect(
           callSid,
           callerPhone,
           token: badToken ? "invalid" : createStreamToken(callSid, callerPhone, secret),
+          ...extraParams,
         },
       },
     });
@@ -259,6 +261,15 @@ it("says goodbye at the maximum length and closes the stream", async () => {
 it("rejects an unauthorized start before creating a call", async () => {
   const server = await startApp();
   const client = await connect(server, sid("CA"), false, true);
+  expect((await client.closed)[0]).toBe(1008);
+  expect(await sql`select id from calls where provider_call_id = ${client.callSid}`).toHaveLength(
+    0,
+  );
+});
+
+it("refuses a pinned calendar date unless the gateway is a local bench gateway", async () => {
+  const server = await startApp();
+  const client = await connect(server, sid("CA"), false, false, { calendarDate: "2026-12-09" });
   expect((await client.closed)[0]).toBe(1008);
   expect(await sql`select id from calls where provider_call_id = ${client.callSid}`).toHaveLength(
     0,

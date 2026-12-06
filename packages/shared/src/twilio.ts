@@ -2,6 +2,7 @@ import { z } from "zod";
 import { MULAW_SAMPLE_RATE } from "./audio";
 import { providerModeSchema } from "./providers";
 import { scenarioIdSchema } from "./scenario";
+import { calendarDateSchema } from "./tools";
 
 export const TWILIO_VOICE_PATH = "/twilio/voice";
 export const TWILIO_MEDIA_PATH = "/twilio/media";
@@ -40,6 +41,8 @@ export const twilioIncomingSchema = z.discriminatedUnion("event", [
         scenario: scenarioIdSchema.optional(),
         simMode: providerModeSchema.optional(),
         fixture: z.literal("slot_taken").optional(),
+        /** Pinned calendar date for a local bench call; refused unless PARLEY_BENCH=true. */
+        calendarDate: calendarDateSchema.optional(),
         callerPhone: z
           .string()
           .regex(/^\+[1-9]\d{7,14}$/)
