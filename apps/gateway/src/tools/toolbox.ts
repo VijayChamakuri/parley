@@ -1,0 +1,227 @@
+import {
+  type BusinessConfig,
+  bookAppointmentInputSchema,
+  checkAvailabilityInputSchema,
+  findService,
+  localDate,
+  localTime,
+  normalizePhone,
+  sendSmsConfirmationInputSchema,
+  spokenDate,
+  spokenTime,
+  type ToolName,
+  WEEKDAY_NAMES,
+  weekdayOf,
+  zonedToUtc,
+} from "@parley/shared";
+import { z } from "zod";
+import type { SmsProvider } from "../providers/sms/types";
+import type { LlmToolDefinition } from "../providers/types";
+import { freeSlots, localDayBounds, withinHours } from "./availability";
+import type { BookingStore, TenantProfile } from "./booking-store";
+
+// The agent's tools. Every call is scoped to the session's tenant. Business
+// failures (slot taken, bad phone) come back as ok:false results the LLM can
+// explain; unexpected errors come back as error results. Nothing is thrown
+// into the call.
+
+export interface ToolContext {
+  tenant: TenantProfile & { config: BusinessConfig };
+  /** The current call; part of each booking's idempotency key. */
+  callId: string | null;
+  bookings: BookingStore;
+  sms: SmsProvider;
+  now: () => Date;
+}
+
+export interface ToolResult {
+  /** JSON sent back to the LLM as the tool result. */
+  content: string;
+  /** True for unexpected failures (bad input, internal error). */
+  isError: boolean;
+  /** False for business failures too; used for the live view and logs. */
+  ok: boolean;
+}
+
+/** At most this many free slots go back to the LLM; it says how many more exist. */
+const MAX_SLOTS = 12;
+
+const TOOLS = {
+  check_availability: {
+    schema: checkAvailabilityInputSchema,
+    description:
+      "List free start times for a service on one local date. Always call this before offering or booking a time.",
+  },
+  book_appointment: {
+    schema: bookAppointmentInputSchema,
+    description:
+      "Book a service at a local start time for the caller. Needs the caller's name and mobile number. Safe to retry: the same request returns the same booking.",
+  },
+  send_sms_confirmation: {
+    schema: sendSmsConfirmationInputSchema,
+    description:
+      "Text the booking confirmation to the caller's mobile number. Call once after booking.",
+  },
+} satisfies Record<ToolName, { schema: z.ZodType; description: string }>;
+
+export function toolDefinitions(): LlmToolDefinition[] {
+  return (Object.keys(TOOLS) as ToolName[]).map((name) => {
+    const { $schema: _ignored, ...inputSchema } = z.toJSONSchema(TOOLS[name].schema) as Record<
+      string,
+      unknown
+    >;
+    return { name, description: TOOLS[name].description, inputSchema };
+  });
+}
+
+const result = (ok: boolean, body: Record<string, unknown>): ToolResult => ({
+  content: JSON.stringify({ ok, ...body }),
+  isError: false,
+  ok,
+});
+
+const errorResult = (error: string, details?: unknown): ToolResult => ({
+  content: JSON.stringify({ error, ...(details === undefined ? {} : { details }) }),
+  isError: true,
+  ok: false,
+});
+
+/** Run one tool call. Never throws. */
+export async function runTool(ctx: ToolContext, name: string, input: unknown): Promise<ToolResult> {
+  if (!(name in TOOLS)) return errorResult("unknown_tool");
+  const parsed = TOOLS[name as ToolName].schema.safeParse(input);
+  if (!parsed.success) return errorResult("invalid_input", z.prettifyError(parsed.error));
+  try {
+    switch (name as ToolName) {
+      case "check_availability":
+        return await checkAvailability(
+          ctx,
+          parsed.data as z.infer<typeof checkAvailabilityInputSchema>,
+        );
+      case "book_appointment":
+        return await bookAppointment(
+          ctx,
+          parsed.data as z.infer<typeof bookAppointmentInputSchema>,
+        );
+      case "send_sms_confirmation":
+        return await sendSmsConfirmation(
+          ctx,
+          parsed.data as z.infer<typeof sendSmsConfirmationInputSchema>,
+        );
+    }
+  } catch {
+    return errorResult("internal_error");
+  }
+  return errorResult("unknown_tool");
+}
+
+function serviceNames(config: BusinessConfig): string[] {
+  return config.services.map((s) => s.name);
+}
+
+async function checkAvailability(
+  ctx: ToolContext,
+  input: z.infer<typeof checkAvailabilityInputSchema>,
+): Promise<ToolResult> {
+  const { config, timeZone } = ctx.tenant;
+  const service = findService(config, input.service);
+  if (!service) {
+    return result(false, { reason: "unknown_service", services: serviceNames(config) });
+  }
+  const { from, to } = localDayBounds(input.date, timeZone);
+  const busy = await ctx.bookings.confirmedBetween(ctx.tenant.id, from, to);
+  const slots = freeSlots({
+    config,
+    timeZone,
+    date: input.date,
+    durationMinutes: service.durationMinutes,
+    busy,
+    now: ctx.now(),
+  });
+  const open = config.weeklyHours[weekdayOf(input.date)].length > 0;
+  return result(true, {
+    date: input.date,
+    day: spokenDate(input.date),
+    service: service.name,
+    duration_minutes: service.durationMinutes,
+    open,
+    free_starts: slots.slice(0, MAX_SLOTS),
+    more_free_starts: Math.max(0, slots.length - MAX_SLOTS),
+  });
+}
+
+async function bookAppointment(
+  ctx: ToolContext,
+  input: z.infer<typeof bookAppointmentInputSchema>,
+): Promise<ToolResult> {
+  const { config, timeZone } = ctx.tenant;
+  const service = findService(config, input.service);
+  if (!service) {
+    return result(false, { reason: "unknown_service", services: serviceNames(config) });
+  }
+  const phone = normalizePhone(input.customer_phone);
+  if (!phone) return result(false, { reason: "invalid_phone" });
+
+  const [date = "", time = ""] = input.start.split("T");
+  if (!withinHours(config, date, time, service.durationMinutes)) {
+    const hours = config.weeklyHours[weekdayOf(date)];
+    return result(false, {
+      reason: "outside_hours",
+      day: WEEKDAY_NAMES[weekdayOf(date)],
+      hours: hours.map((h) => `${spokenTime(h.open)} to ${spokenTime(h.close)}`),
+    });
+  }
+  const startAt = zonedToUtc(date, time, timeZone);
+  if (startAt <= ctx.now()) return result(false, { reason: "in_the_past" });
+  const endAt = new Date(startAt.getTime() + service.durationMinutes * 60_000);
+
+  const created = await ctx.bookings.createBooking({
+    tenantId: ctx.tenant.id,
+    callId: ctx.callId,
+    customerName: input.customer_name,
+    customerPhone: phone,
+    service: service.name,
+    startAt,
+    endAt,
+    // A retried request for the same call, service and start books nothing new.
+    idempotencyKey: `${ctx.callId ?? "no-call"}:${service.name}:${startAt.toISOString()}`,
+  });
+  if (created.kind === "slot_taken") return result(false, { reason: "slot_taken" });
+
+  const b = created.booking;
+  return result(true, {
+    booking_id: b.id,
+    already_booked: created.kind === "existing",
+    service: b.service,
+    day: spokenDate(localDate(b.startAt, timeZone)),
+    time: spokenTime(localTime(b.startAt, timeZone)),
+    customer_name: b.customerName,
+    customer_phone: b.customerPhone,
+  });
+}
+
+async function sendSmsConfirmation(
+  ctx: ToolContext,
+  input: z.infer<typeof sendSmsConfirmationInputSchema>,
+): Promise<ToolResult> {
+  const { timeZone } = ctx.tenant;
+  const booking = await ctx.bookings.getBooking(ctx.tenant.id, input.booking_id);
+  if (!booking) return result(false, { reason: "booking_not_found" });
+  if (await ctx.bookings.smsSent(ctx.tenant.id, booking.id)) {
+    return result(true, { already_sent: true });
+  }
+  const when = `${spokenDate(localDate(booking.startAt, timeZone))} at ${spokenTime(localTime(booking.startAt, timeZone))}`;
+  const body = `${ctx.tenant.name}: your ${booking.service} is booked for ${when}. Call us if you need to change it.`;
+  const sent = await ctx.sms.send({ to: booking.customerPhone, body });
+  await ctx.bookings.recordSms({
+    tenantId: ctx.tenant.id,
+    bookingId: booking.id,
+    toPhone: booking.customerPhone,
+    body,
+    status: sent.status,
+    provider: ctx.sms.name,
+    providerMessageId: sent.providerMessageId,
+    error: sent.error,
+  });
+  return result(sent.status === "sent", { status: sent.status });
+}

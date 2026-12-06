@@ -2,6 +2,13 @@ import { providerModeSchema } from "@parley/shared";
 import { z } from "zod";
 
 /** Variables that must be set when PARLEY_PROVIDERS=real. Fake mode needs none. */
+/** Variables that must be set when PARLEY_SMS=twilio. */
+export const TWILIO_VARS = [
+  "TWILIO_ACCOUNT_SID",
+  "TWILIO_AUTH_TOKEN",
+  "TWILIO_PHONE_NUMBER",
+] as const;
+
 export const REAL_PROVIDER_VARS = [
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_MODEL",
@@ -27,6 +34,13 @@ const configSchema = z
     BARGE_IN_MIN_WORDS: z.coerce.number().int().min(1).max(10).default(2),
     /** How far before the first confirmed word a SpeechStarted onset may be and still count. */
     BARGE_IN_ONSET_WINDOW_MS: z.coerce.number().int().min(0).max(5000).default(1500),
+    /** Speak one "one moment" line if a tool round has run this long with no agent audio; 0 disables. */
+    TOOL_FILLER_MS: z.coerce.number().int().min(0).max(10000).default(700),
+    /** fake (default) records texts in sms_messages only; twilio sends real, paid texts. */
+    PARLEY_SMS: z.enum(["fake", "twilio"]).default("fake"),
+    TWILIO_ACCOUNT_SID: z.string().optional(),
+    TWILIO_AUTH_TOKEN: z.string().optional(),
+    TWILIO_PHONE_NUMBER: z.string().optional(),
     LOG_LEVEL: z
       .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
       .default("info"),
@@ -43,15 +57,16 @@ const configSchema = z
     CARTESIA_MODEL: z.string().min(1).default("sonic-3"),
   })
   .superRefine((cfg, ctx) => {
-    if (cfg.PARLEY_PROVIDERS !== "real") return;
-    for (const name of REAL_PROVIDER_VARS) {
-      if (!cfg[name]) {
-        ctx.addIssue({
-          code: "custom",
-          path: [name],
-          message: "is required when PARLEY_PROVIDERS=real",
-        });
+    const requireAll = (names: readonly (keyof typeof cfg)[], why: string) => {
+      for (const name of names) {
+        if (!cfg[name]) ctx.addIssue({ code: "custom", path: [name], message: why });
       }
+    };
+    if (cfg.PARLEY_PROVIDERS === "real") {
+      requireAll(REAL_PROVIDER_VARS, "is required when PARLEY_PROVIDERS=real");
+    }
+    if (cfg.PARLEY_SMS === "twilio") {
+      requireAll(TWILIO_VARS, "is required when PARLEY_SMS=twilio");
     }
   });
 
