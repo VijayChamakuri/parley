@@ -15,16 +15,14 @@ describe("/status", () => {
   });
 
   it("reads readiness, draining and the active call count from the gateway", async () => {
-    const ok = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(
-        Response.json({
-          service: "parley-gateway",
-          status: "ok",
-          draining: false,
-          active_calls: 3,
-        }),
-      );
+    const ok = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        service: "parley-gateway",
+        status: "ok",
+        draining: false,
+        active_calls: 3,
+      }),
+    );
     expect(await gatewayStatus("http://gw", ok)).toEqual({
       reachable: true,
       ready: true,
