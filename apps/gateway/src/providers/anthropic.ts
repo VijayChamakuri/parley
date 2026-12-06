@@ -61,6 +61,11 @@ export class AnthropicLlm implements LlmProvider {
       type: "end",
       stopReason: stopReason(final.stop_reason),
       message: { role: "assistant", content: blocks, providerContent: final.content },
+      usage: {
+        input_tokens: final.usage.input_tokens,
+        cache_read_input_tokens: final.usage.cache_read_input_tokens ?? 0,
+        cache_creation_input_tokens: final.usage.cache_creation_input_tokens ?? 0,
+      },
     };
   }
 }
@@ -104,6 +109,23 @@ export function toAnthropicMessages(messages: LlmMessage[]): Anthropic.MessagePa
 
 const CACHE = { type: "ephemeral" } as const;
 
+/** Block types that accept cache_control; thinking blocks do not. */
+const CACHEABLE = new Set(["text", "image", "document", "tool_use", "tool_result"]);
+
+/** Put a cache breakpoint on the last cacheable block of the last message. */
+export function withLastMessageCached(
+  messages: Anthropic.MessageParam[],
+): Anthropic.MessageParam[] {
+  const last = messages.at(-1);
+  if (!last) return messages;
+  const blocks: Anthropic.ContentBlockParam[] =
+    typeof last.content === "string" ? [{ type: "text", text: last.content }] : [...last.content];
+  const at = blocks.findLastIndex((b) => CACHEABLE.has(b.type));
+  if (at === -1) return messages;
+  blocks[at] = { ...blocks[at], cache_control: CACHE } as Anthropic.ContentBlockParam;
+  return [...messages.slice(0, -1), { ...last, content: blocks } as Anthropic.MessageParam];
+}
+
 /**
  * The request body, kept pure so tests can check it without the network.
  *
@@ -113,6 +135,10 @@ const CACHE = { type: "ephemeral" } as const;
  * in a second system block after the breakpoint so it never invalidates the
  * cache. Anthropic only caches prefixes above a model-specific minimum
  * length; shorter prefixes are sent normally.
+ *
+ * Incremental caching (ADR 0008): a third breakpoint on the last message
+ * caches the conversation so far, so the next request (the next tool round or
+ * turn) reads it back. Three breakpoints stay within the API's limit of four.
  */
 export function buildAnthropicParams(
   options: AnthropicOptions,
@@ -136,7 +162,7 @@ export function buildAnthropicParams(
     system: systemBlocks,
     ...(toolParams?.length ? { tools: toolParams } : {}),
     ...(toolParams?.length && toolChoice === "none" ? { tool_choice: { type: "none" } } : {}),
-    messages: toAnthropicMessages(messages),
+    messages: withLastMessageCached(toAnthropicMessages(messages)),
     ...(options.effort ? { output_config: { effort: options.effort } } : {}),
   };
 }

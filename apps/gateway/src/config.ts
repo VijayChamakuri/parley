@@ -42,6 +42,12 @@ const configSchema = z
     BARGE_IN_ONSET_WINDOW_MS: z.coerce.number().int().min(0).max(5000).default(1500),
     /** Speak one "one moment" line if a tool round has run this long with no agent audio; 0 disables. */
     TOOL_FILLER_MS: z.coerce.number().int().min(0).max(10000).default(700),
+    /**
+     * Speak templated answers for unambiguous availability results and for a
+     * confirmed booking with its text sent, skipping the second model round
+     * (ADR 0008). false restores the previous behavior exactly.
+     */
+    TEMPLATED_AVAILABILITY: z.stringbool().default(true),
     /** fake (default) records texts in sms_messages only; twilio sends real, paid texts. */
     PARLEY_SMS: z.enum(["fake", "twilio"]).default("fake"),
     PUBLIC_BASE_URL: z.string().optional(),
