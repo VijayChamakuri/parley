@@ -12,6 +12,8 @@ const NAV = [
   { href: "/talk", label: "Talk" },
   { href: "/calls", label: "Calls" },
   { href: "/bookings", label: "Bookings" },
+  { href: "/audit", label: "Audit" },
+  { href: "/billing", label: "Billing" },
 ];
 
 export default function RootLayout({ children }: { children: ReactNode }) {
@@ -32,6 +34,14 @@ export default function RootLayout({ children }: { children: ReactNode }) {
                 {item.label}
               </Link>
             ))}
+            <form action="/logout" method="post" className="ml-auto">
+              <button
+                type="submit"
+                className="text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+              >
+                Log out
+              </button>
+            </form>
           </nav>
         </header>
         {children}

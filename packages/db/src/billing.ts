@@ -1,3 +1,4 @@
+import type { Plan, SubscriptionStatus } from "@parley/shared";
 import { writeAudit } from "./audit";
 import type { Sql } from "./client";
 import { withTenantSql } from "./tenant";
@@ -6,16 +7,7 @@ import { withTenantSql } from "./tenant";
 // app's BillingProvider talks to Stripe, and this module records what its
 // webhook reports. Usage is counted here and shown, not reported to Stripe.
 
-export type Plan = "free" | "pro";
-export type SubscriptionStatus =
-  | "incomplete"
-  | "incomplete_expired"
-  | "trialing"
-  | "active"
-  | "past_due"
-  | "canceled"
-  | "unpaid"
-  | "paused";
+export type { Plan, SubscriptionStatus };
 
 export interface BillingState {
   plan: Plan;

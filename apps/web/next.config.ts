@@ -12,6 +12,16 @@ process.env.RECORDINGS_DIR = resolve(
   process.env.RECORDINGS_DIR || "./data/recordings",
 );
 
+// Billing is Stripe test mode only (ADR 0010): refuse to start with any
+// Stripe key that is not a test-mode secret key. Empty means the fake
+// provider. lib/billing.ts checks again at runtime. Never print the value.
+const stripeKey = process.env.STRIPE_SECRET_KEY ?? "";
+if (stripeKey !== "" && !stripeKey.startsWith("sk_test_")) {
+  throw new Error(
+    "STRIPE_SECRET_KEY must be a Stripe test-mode secret key (sk_test_...). Live keys are refused.",
+  );
+}
+
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,

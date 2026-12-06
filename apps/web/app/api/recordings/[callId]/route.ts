@@ -1,39 +1,42 @@
-import { DEMO_TENANT_ID } from "@parley/db/constants";
+import { audit } from "@parley/db/audit";
 import { getRecording } from "@parley/db/dashboard";
-import {
-  createRecordingStore,
-  type RecordingStorage,
-  type RecordingStore,
-} from "@parley/recordings";
+import { respond, sessionFromRequest } from "../../../../lib/auth";
 import { db } from "../../../../lib/db";
+import { recordingStore } from "../../../../lib/recordings";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const stores = new Map<RecordingStorage, RecordingStore>();
-
 export async function GET(req: Request, { params }: { params: Promise<{ callId: string }> }) {
+  const session = await sessionFromRequest(req);
+  if (!session) return respond.unauthorized();
   const { callId } = await params;
-  const recording = await getRecording(db(), DEMO_TENANT_ID, callId);
+  const recording = await getRecording(db(), session.tenantId, callId);
   const headers = new Headers({ "Cache-Control": "private, no-store" });
   if (!recording) return new Response(null, { status: 404, headers });
 
   let wav: Uint8Array | null;
   try {
-    let store = stores.get(recording.storage);
-    if (!store) {
-      store = createRecordingStore(recording.storage, process.cwd(), process.env);
-      stores.set(recording.storage, store);
-    }
-    wav = await store.read(recording.storageKey);
+    wav = await recordingStore(recording.storage).read(recording.storageKey);
   } catch {
     return new Response(null, { status: 503, headers });
   }
   if (!wav) return new Response(null, { status: 404, headers });
 
+  const range = req.headers.get("range");
+  // The player fetches in ranges; audit one play per request from the start.
+  if (range === null || /^bytes=0-/i.test(range)) {
+    await audit(db(), {
+      tenantId: session.tenantId,
+      userId: session.userId,
+      action: "recording_play",
+      targetType: "call",
+      targetId: callId,
+    });
+  }
+
   headers.set("Content-Type", "audio/wav");
   headers.set("Accept-Ranges", "bytes");
-  const range = req.headers.get("range");
   if (range !== null) {
     const match = /^bytes=(\d*)-(\d*)$/i.exec(range);
     const start = match?.[1] ? Number(match[1]) : Math.max(0, wav.length - Number(match?.[2]));
