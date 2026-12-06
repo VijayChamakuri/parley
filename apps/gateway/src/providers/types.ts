@@ -47,8 +47,19 @@ export interface LlmMessage {
   content: string;
 }
 
+/** A tool the LLM may call. inputSchema is JSON Schema for the input object. */
+export interface LlmToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
 export interface LlmRequest {
+  /** Stable instructions. Providers may cache this across turns. */
   system: string;
+  /** Per-turn context (for example the current date and time); never cached. */
+  systemContext?: string;
+  tools?: LlmToolDefinition[];
   messages: LlmMessage[];
   /** Aborting must stop the stream promptly and release the request. */
   signal: AbortSignal;
