@@ -19,6 +19,8 @@
     "db:down": "docker compose -f infra/docker-compose.yml down",
     "db:migrate": "pnpm --filter @parley/db migrate",
     "db:seed": "pnpm --filter @parley/db seed",
+    "user:create": "pnpm --filter @parley/db user:create",
+    "retention:run": "pnpm --filter @parley/db retention:run",
     "measure:m1": "pnpm --filter @parley/gateway measure:m1",
     "measure:m3": "pnpm --filter @parley/gateway measure:m3",
     "phone:link": "pnpm --filter @parley/gateway phone:link",

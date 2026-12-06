@@ -50,6 +50,20 @@
       "when": 1796529814805,
       "tag": "0006_latency_details",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796590204787,
+      "tag": "0007_m5_auth_audit_billing",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796590228436,
+      "tag": "0008_m5_row_level_security",
+      "breakpoints": true
     }
   ]
 }

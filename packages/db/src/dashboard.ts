@@ -1,9 +1,10 @@
 import type { Sql } from "./client";
+import { type TenantSql, withTenantSql } from "./tenant";
 
-// Read-only queries for the dashboard. Every query is filtered by tenant_id.
-// Auth arrives in M5; until then the web app passes the demo tenant's id.
-// Use a plain postgres.js client (createSql), not one wrapped by drizzle, so
-// timestamps come back as Date objects.
+// Read queries for the dashboard. Every query runs in withTenantSql (row-level
+// security, ADR 0010) for the signed-in user's tenant and is also filtered by
+// tenant_id. Use a plain postgres.js client (createSql), not one wrapped by
+// drizzle, so timestamps come back as Date objects.
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -72,17 +73,25 @@ export interface RecordingView {
   durationMs: number;
 }
 
+async function recordingTx(
+  tx: TenantSql,
+  tenantId: string,
+  callId: string,
+): Promise<RecordingView | null> {
+  const [row] = await tx<RecordingView[]>`
+    select r.storage, r.storage_key as "storageKey", r.bytes, r.duration_ms as "durationMs"
+    from recordings r join calls c on c.id = r.call_id and c.tenant_id = r.tenant_id
+    where c.tenant_id = ${tenantId} and c.id = ${callId} and r.format = 'wav'`;
+  return row ?? null;
+}
+
 export async function getRecording(
   sql: Sql,
   tenantId: string,
   callId: string,
 ): Promise<RecordingView | null> {
   if (!UUID.test(callId)) return null;
-  const [row] = await sql<RecordingView[]>`
-    select r.storage, r.storage_key as "storageKey", r.bytes, r.duration_ms as "durationMs"
-    from recordings r join calls c on c.id = r.call_id and c.tenant_id = r.tenant_id
-    where c.tenant_id = ${tenantId} and c.id = ${callId} and r.format = 'wav'`;
-  return row ?? null;
+  return withTenantSql(sql, tenantId, (tx) => recordingTx(tx, tenantId, callId));
 }
 
 export interface CallDetail {
@@ -94,14 +103,19 @@ export interface CallDetail {
 }
 
 export async function getTenantInfo(sql: Sql, tenantId: string): Promise<TenantInfo | null> {
-  const [row] = await sql<{ id: string; name: string; timezone: string }[]>`
-    select id, name, timezone from tenants where id = ${tenantId}`;
+  const [row] = await withTenantSql(
+    sql,
+    tenantId,
+    (tx) => tx<{ id: string; name: string; timezone: string }[]>`
+      select id, name, timezone from tenants where id = ${tenantId}`,
+  );
   return row ? { id: row.id, name: row.name, timeZone: row.timezone } : null;
 }
 
 /** Most recent calls first. */
 export async function listCalls(sql: Sql, tenantId: string, limit = 100): Promise<CallSummary[]> {
-  return sql<CallSummary[]>`
+  return withTenantSql(sql, tenantId, async (tx) => [
+    ...(await tx<CallSummary[]>`
     select c.id, c.channel, c.status, c.outcome,
            right(c.caller_phone, 4) as "callerLastFour",
            c.started_at as "startedAt", c.ended_at as "endedAt",
@@ -110,7 +124,8 @@ export async function listCalls(sql: Sql, tenantId: string, limit = 100): Promis
     from calls c
     where c.tenant_id = ${tenantId}
     order by c.started_at desc, c.id
-    limit ${limit}`;
+    limit ${limit}`),
+  ]);
 }
 
 /** One call with its turns, bookings and texts, or null if it is not this tenant's. */
@@ -120,6 +135,14 @@ export async function getCallDetail(
   callId: string,
 ): Promise<CallDetail | null> {
   if (!UUID.test(callId)) return null;
+  return withTenantSql(sql, tenantId, (tx) => callDetailTx(tx, tenantId, callId));
+}
+
+async function callDetailTx(
+  sql: TenantSql,
+  tenantId: string,
+  callId: string,
+): Promise<CallDetail | null> {
   const [call] = await sql<(CallSummary & { providers: unknown })[]>`
     select c.id, c.channel, c.status, c.outcome, c.providers,
            right(c.caller_phone, 4) as "callerLastFour",
@@ -155,7 +178,7 @@ export async function getCallDetail(
     join bookings b on b.id = s.booking_id and b.tenant_id = s.tenant_id
     where s.tenant_id = ${tenantId} and b.call_id = ${callId}
     order by s.created_at`;
-  const recording = await getRecording(sql, tenantId, callId);
+  const recording = await recordingTx(sql, tenantId, callId);
   return { call, turns: [...turns], bookings: [...bookings], sms: [...sms], recording };
 }
 
@@ -166,17 +189,55 @@ export async function listBookings(
   now: Date,
   pastLimit = 50,
 ): Promise<{ upcoming: BookingView[]; past: BookingView[] }> {
-  const columns = sql`id, call_id as "callId", customer_name as "customerName",
+  return withTenantSql(sql, tenantId, async (tx) => {
+    const columns = tx`id, call_id as "callId", customer_name as "customerName",
     customer_phone as "customerPhone", service, start_at as "startAt", end_at as "endAt",
     status, created_at as "createdAt"`;
-  const upcoming = await sql<BookingView[]>`
+    const upcoming = await tx<BookingView[]>`
     select ${columns} from bookings
     where tenant_id = ${tenantId} and end_at > ${now}
     order by start_at, id`;
-  const past = await sql<BookingView[]>`
+    const past = await tx<BookingView[]>`
     select ${columns} from bookings
     where tenant_id = ${tenantId} and end_at <= ${now}
     order by start_at desc, id
     limit ${pastLimit}`;
-  return { upcoming: [...upcoming], past: [...past] };
+    return { upcoming: [...upcoming], past: [...past] };
+  });
+}
+
+/** One booking by id, or null if it is not this tenant's. */
+export async function getBooking(
+  sql: Sql,
+  tenantId: string,
+  bookingId: string,
+): Promise<BookingView | null> {
+  if (!UUID.test(bookingId)) return null;
+  const [row] = await withTenantSql(
+    sql,
+    tenantId,
+    (tx) => tx<BookingView[]>`
+      select id, call_id as "callId", customer_name as "customerName",
+             customer_phone as "customerPhone", service, start_at as "startAt",
+             end_at as "endAt", status, created_at as "createdAt"
+      from bookings where tenant_id = ${tenantId} and id = ${bookingId}`,
+  );
+  return row ?? null;
+}
+
+/** The caller's full number for an owner's reveal; null if the call is not this tenant's. */
+export async function getCallerPhone(
+  sql: Sql,
+  tenantId: string,
+  callId: string,
+): Promise<{ callerPhone: string | null } | null> {
+  if (!UUID.test(callId)) return null;
+  const [row] = await withTenantSql(
+    sql,
+    tenantId,
+    (tx) => tx<{ callerPhone: string | null }[]>`
+      select caller_phone as "callerPhone" from calls
+      where tenant_id = ${tenantId} and id = ${callId}`,
+  );
+  return row ?? null;
 }

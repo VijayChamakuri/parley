@@ -30,12 +30,17 @@ describe("database", () => {
       select table_name from information_schema.tables
       where table_schema = 'public' order by table_name`;
     expect(rows.map((r) => r.table_name)).toEqual([
+      "audit_log",
       "bookings",
       "calls",
+      "login_failures",
       "recordings",
+      "sessions",
       "sms_messages",
+      "stripe_events",
       "tenants",
       "turns",
+      "users",
     ]);
 
     const timingColumns = await sql<{ column_name: string; datetime_precision: number }[]>`
@@ -171,7 +176,8 @@ describe("migration 0005 on a database with M2 data", () => {
       journal.entries = journal.entries.filter((entry: { idx: number }) => entry.idx <= 4);
       writeFileSync(journalPath, JSON.stringify(journal));
       await runMigrations(db, dir);
-      await seed(createDb(db));
+      // An M2-era tenant row: today's seed writes columns these migrations lack.
+      await db`insert into tenants (id, name) values (${DEMO_TENANT_ID}, 'Demo Barbershop')`;
       const [call] = await db<{ id: string }[]>`
         insert into calls (tenant_id, channel, outcome)
         values (${DEMO_TENANT_ID}, 'browser', 'booked') returning id`;
