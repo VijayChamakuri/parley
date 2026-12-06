@@ -16,7 +16,7 @@ export const audioFormatSchema = z.object({
   sampleRate: z.literal(AUDIO_SAMPLE_RATE),
   channels: z.literal(AUDIO_CHANNELS),
 });
-export type AudioFormat = z.infer<typeof audioFormatSchema>;
+export type BrowserAudioFormat = z.infer<typeof audioFormatSchema>;
 
 export const SESSION_STATES = [
   "listening",
