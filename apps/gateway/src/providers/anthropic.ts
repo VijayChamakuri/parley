@@ -75,6 +75,17 @@ function stopReason(reason: string | null): LlmStopReason {
   }
 }
 
+function toAnthropicBlock(b: LlmContentBlock): Anthropic.ContentBlockParam {
+  if (b.type === "text") return { type: "text", text: b.text };
+  if (b.type === "tool_use") return { type: "tool_use", id: b.id, name: b.name, input: b.input };
+  return {
+    type: "tool_result",
+    tool_use_id: b.toolUseId,
+    content: b.content,
+    ...(b.isError ? { is_error: true } : {}),
+  };
+}
+
 /** Parley messages to SDK params; assistant messages we got from the API go back verbatim. */
 export function toAnthropicMessages(messages: LlmMessage[]): Anthropic.MessageParam[] {
   return messages.map((m) => {
@@ -84,21 +95,7 @@ export function toAnthropicMessages(messages: LlmMessage[]): Anthropic.MessagePa
     if (typeof m.content === "string") return { role: m.role, content: m.content };
     return {
       role: m.role,
-      content: m.content.map((b): Anthropic.ContentBlockParam => {
-        switch (b.type) {
-          case "text":
-            return { type: "text", text: b.text };
-          case "tool_use":
-            return { type: "tool_use", id: b.id, name: b.name, input: b.input };
-          case "tool_result":
-            return {
-              type: "tool_result",
-              tool_use_id: b.toolUseId,
-              content: b.content,
-              ...(b.isError ? { is_error: true } : {}),
-            };
-        }
-      }),
+      content: m.content.map(toAnthropicBlock),
     };
   });
 }

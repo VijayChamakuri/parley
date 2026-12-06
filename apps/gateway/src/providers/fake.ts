@@ -337,7 +337,7 @@ function lastToolResults(
     }
   }
   const last = messages.at(-1);
-  if (!last || last.role !== "user" || !Array.isArray(last.content)) return [];
+  if (last?.role !== "user" || !Array.isArray(last.content)) return [];
   return last.content.flatMap((b) =>
     b.type === "tool_result"
       ? [
@@ -352,7 +352,7 @@ function lastToolResults(
 
 function lastUserText(messages: LlmMessage[]): string {
   const last = messages.at(-1);
-  if (!last || last.role !== "user") return "";
+  if (last?.role !== "user") return "";
   if (typeof last.content === "string") return last.content;
   return last.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join(" ");
 }

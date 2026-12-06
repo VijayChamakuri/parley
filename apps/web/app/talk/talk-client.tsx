@@ -54,7 +54,9 @@ export function TalkClient({ gatewayUrl }: { gatewayUrl: string }) {
   const [lines, setLines] = useState<Line[]>([]);
   const [partial, setPartial] = useState("");
   const [turns, setTurns] = useState<TurnTimingsMessage[]>([]);
-  const [toolCalls, setToolCalls] = useState<{ turnIdx: number; name: string; ok: boolean }[]>([]);
+  const [toolCalls, setToolCalls] = useState<
+    { seq: number; turnIdx: number; name: string; ok: boolean }[]
+  >([]);
   const [error, setError] = useState<string | null>(null);
 
   const ws = useRef<WebSocket | null>(null);
@@ -123,7 +125,10 @@ export function TalkClient({ gatewayUrl }: { gatewayUrl: string }) {
         );
         return;
       case "tool.call":
-        setToolCalls((ts) => [...ts, { turnIdx: msg.turnIdx, name: msg.name, ok: msg.ok }]);
+        setToolCalls((ts) => [
+          ...ts,
+          { seq: ts.length, turnIdx: msg.turnIdx, name: msg.name, ok: msg.ok },
+        ]);
         return;
       case "error":
         setError(`${msg.code}: ${msg.message}`);
@@ -261,8 +266,8 @@ export function TalkClient({ gatewayUrl }: { gatewayUrl: string }) {
             {l.role === "agent" &&
               toolCalls
                 .filter((c) => c.turnIdx === l.turnIdx)
-                .map((c, i) => (
-                  <div key={`${c.name}-${i}`} className="mt-1 text-xs text-zinc-500">
+                .map((c) => (
+                  <div key={c.seq} className="mt-1 text-xs text-zinc-500">
                     used {c.name.replaceAll("_", " ")}: {c.ok ? "ok" : "failed"}
                   </div>
                 ))}
