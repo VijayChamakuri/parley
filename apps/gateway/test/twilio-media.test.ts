@@ -83,6 +83,7 @@ async function startApp(maxSeconds = "10", failWrite = false) {
             throw new Error("fixture failure");
           },
           read: async () => null,
+          delete: async () => {},
         }
       : local,
   });
