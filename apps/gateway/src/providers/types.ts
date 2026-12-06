@@ -118,8 +118,10 @@ export interface TtsStream {
 
 export interface TtsProvider {
   readonly name: string;
+  /** Model or voice, recorded on the call (null for fakes). */
+  readonly model?: string | null;
   /** Prepare the connection at call start without synthesizing any text. */
-  warmUp?(): void;
+  warmUp?(format: AudioFormat): void;
   /** One stream per agent turn. */
   start(events: TtsEvents, format: AudioFormat): TtsStream;
   close(): Promise<void>;
