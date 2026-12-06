@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { createSql, loadRootEnv, requireDatabaseUrl } from "@parley/db";
 import { benchmarkRunIdSchema } from "@parley/shared";
-import { readCallRows, readObserved } from "../bench/observed";
+import { readCallRows, readObserved, runProviders } from "../bench/observed";
 import { REPO_ROOT, readScenario } from "../bench/scenarios";
 import { scoreScenario, summarizeScores } from "../bench/score";
 import { simResultSchema } from "../bench/sim-result";
@@ -56,6 +56,8 @@ async function report() {
         report: `pnpm bench:report ${process.argv.slice(2).join(" ")}`,
       },
       method: "nearest-rank",
+      // Which voice providers served the run: runs with different TTS are separate baselines (ADR 0007).
+      providers: runProviders(rows),
       summary,
       scenarios: results,
     };
