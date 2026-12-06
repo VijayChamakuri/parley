@@ -159,6 +159,21 @@ describe("retention and call deletion", () => {
     expect(both.filter((r) => r === null).length).toBeLessThanOrEqual(1);
   });
 
+  it("voicemails: the dashboard filter lists them, and retention purges an old one with its file (M6)", async () => {
+    const { listCalls } = await import("../src/dashboard");
+    const vm = await callWithEverything(DEMO_TENANT_ID, 50);
+    const recent = await callWithEverything(DEMO_TENANT_ID, 2);
+    await owner`update calls set outcome = 'voicemail', voicemail_reason = 'over_capacity'
+                where id in (${vm.call}, ${recent.call})`;
+    const listed = await listCalls(app, DEMO_TENANT_ID, 100, { outcome: "voicemail" });
+    expect(listed.map((c) => c.id).sort()).toEqual([vm.call, recent.call].sort());
+    expect(listed.every((c) => c.voicemailReason === "over_capacity")).toBe(true);
+    await purgeTenant(owner, DEMO_TENANT_ID, { now: NOW, dryRun: false, deleteFile });
+    expect(await exists("calls", vm.call)).toBe(false);
+    expect(await store.read(`${vm.call}.wav`)).toBeNull();
+    expect(await exists("calls", recent.call)).toBe(true);
+  });
+
   it("an owner deletes one call: rows, recording file and an audit row; another tenant's call is not found", async () => {
     const mine = await callWithEverything(DEMO_TENANT_ID, 1);
     const theirs = await callWithEverything(other, 1);

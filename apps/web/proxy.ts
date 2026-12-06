@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server";
 
 // Proxy (Next.js 16's middleware): a fast first gate on every page and API
-// route except login and the Stripe webhook. It only checks that a session
+// route except login, the Stripe webhook and the public /status page (M6). It only checks that a session
 // cookie is present and well formed; each page and route handler then checks
 // the session against the database (lib/session.ts, lib/auth.ts), because the
 // proxy alone is not enough (ADR 0010).
@@ -23,6 +23,6 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!login|api/stripe/webhook|_next/static|_next/image|favicon.ico|icon.svg|worklets/).*)",
+    "/((?!login|status|api/stripe/webhook|_next/static|_next/image|favicon.ico|icon.svg|worklets/).*)",
   ],
 };

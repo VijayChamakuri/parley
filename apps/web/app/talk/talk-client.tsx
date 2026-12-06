@@ -153,6 +153,14 @@ export function TalkClient({ gatewayUrl }: { gatewayUrl: string }) {
     ws.current = socket;
 
     socket.onopen = async () => {
+      // M6: a short-lived token ties this session to the signed-in user's tenant.
+      let token: string | undefined;
+      try {
+        const res = await fetch("/api/talk-token", { cache: "no-store" });
+        if (res.ok) token = ((await res.json()) as { token: string | null }).token ?? undefined;
+      } catch {
+        // The gateway refuses the session without a token when it needs one.
+      }
       socket.send(
         JSON.stringify({
           type: "session.start",
@@ -161,6 +169,7 @@ export function TalkClient({ gatewayUrl }: { gatewayUrl: string }) {
             sampleRate: AUDIO_SAMPLE_RATE,
             channels: AUDIO_CHANNELS,
           },
+          ...(token ? { token } : {}),
         }),
       );
       try {
