@@ -24,6 +24,7 @@ import type { SmsProvider } from "./providers/sms/types";
 import type { Providers } from "./providers/types";
 import { RetentionSchedule } from "./retention-schedule";
 import { type AuthorizeBrowser, type CallSessionFactory, handleSession } from "./session";
+import { Telemetry } from "./telemetry/otel";
 import {
   FakeTelephony,
   type TelephonyControl,
@@ -61,12 +62,15 @@ export interface AppDeps {
   };
   /** Live-call control for warm transfer; defaults from PARLEY_TELEPHONY. */
   telephony?: TelephonyControl;
+  /** OpenTelemetry (OTEL_ENABLED); disabled unless given. */
+  telemetry?: Telemetry;
 }
 
 declare module "fastify" {
   interface FastifyInstance {
     /** Active calls, capacity and drain state (M6). */
     lifecycle: Lifecycle;
+    telemetry: Telemetry;
   }
 }
 
@@ -89,6 +93,7 @@ export async function buildApp({
   sessions = {},
   recordingStore,
   telephony = createTelephony(config),
+  telemetry = Telemetry.disabled(),
 }: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({
     loggerInstance: logger as FastifyBaseLogger,
@@ -119,6 +124,7 @@ export async function buildApp({
 
   const lifecycle = new Lifecycle(config.MAX_CONCURRENT_CALLS);
   app.decorate("lifecycle", lifecycle);
+  app.decorate("telemetry", telemetry);
   app.addHook("onClose", async () => lifecycle.close());
 
   app.get("/readyz", async (_req, reply) => {
@@ -202,6 +208,10 @@ export async function buildApp({
       voicemailMaxMs: config.VOICEMAIL_MAX_SECONDS * 1000,
       llmTimeoutMs: config.LLM_TIMEOUT_MS,
       telephony,
+      telemetry: telemetry.forCall({
+        tenantId,
+        channel: phone ? (simulation ? "sim" : "phone") : "browser",
+      }),
       ...sessions.options,
       voicemailOnly,
       onEnded: () => lifecycle.ended(session),
