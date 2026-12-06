@@ -1,4 +1,3 @@
-import { setTimeout as sleep } from "node:timers/promises";
 import {
   AGENT_FRAME_SAMPLES,
   AUDIO_CHANNELS,
@@ -113,16 +112,10 @@ export interface CallSessionOptions {
 export const MAX_TOOL_ROUNDS = 4;
 
 /**
- * A templated answer is released to TTS no sooner than this after the
- * filler's playback ends (ADR 0008; counted from playback end since ADR 0009).
+ * Silence played between the filler's audio and a templated answer's
+ * (ADR 0008; queued as silence frames ahead of the answer since ADR 0009).
  */
 export const FILLER_GAP_MS = 300;
-
-/** TTS counts as done with the filler after this long without new audio. */
-export const TTS_IDLE_MS = 120;
-
-/** Longest a templated answer waits behind the filler, as a safety bound. */
-const MAX_FILLER_WAIT_MS = 6000;
 
 /** Without a first-word offset, caller words must arrive this long after playback start. */
 const NO_OFFSET_GRACE_MS = 300;
@@ -204,8 +197,6 @@ interface AgentTurn {
   answerSegment: number | null;
   /** The current LLM round has released text to TTS. */
   roundSpoke: boolean;
-  /** A templated answer is waiting for the filler to finish playing. */
-  templateWaiting: boolean;
   /** check_availability results of this turn, for offered_starts. */
   availabilityResults: string[];
   /** Caller words rejected as starting before playback, logged with a barge-in. */
@@ -223,6 +214,8 @@ interface TtsSegment {
   buffer: Uint8Array[];
   /** Index of the turn's first frame from this segment, once it plays. */
   startFrame: number | null;
+  /** Silence queued before this segment's first frame. */
+  leadSilenceMs: number;
 }
 
 /** Per-frame receipt times, to map ASR audio offsets onto the gateway clock. */
@@ -669,7 +662,6 @@ export class CallSession {
       activeSegment: 0,
       answerSegment: null,
       roundSpoke: false,
-      templateWaiting: false,
       availabilityResults: [],
       earlyWordRejects: 0,
       tToolStart: null,
@@ -693,6 +685,7 @@ export class CallSession {
       pushed: false,
       buffer: [],
       startFrame: null,
+      leadSilenceMs: 0,
     };
     const stream = this.o.providers.tts.start(
       {
@@ -728,31 +721,50 @@ export class CallSession {
       turn.activeSegment += 1;
       segment = turn.ttsSegments[turn.activeSegment];
       if (!segment) break;
+      if (segment.leadSilenceMs > 0) this.enqueueSilence(turn, segment.leadSilenceMs);
       segment.startFrame = turn.framesEnqueued;
       const buffered = segment.buffer;
       segment.buffer = [];
       for (const pcm of buffered) this.onTtsAudio(turn, pcm);
     }
     if (!segment?.done || turn.activeSegment < last) return;
-    if (turn.remainder.length) {
-      const frame = Buffer.alloc(MULAW_FRAME_BYTES, MULAW_SILENCE);
-      turn.remainder.copy(frame);
-      turn.remainder = Buffer.alloc(0);
-      this.enqueueAudio(turn, frame);
-    }
+    this.flushRemainder(turn);
     turn.ttsDone = true;
     this.maybeFinishTurn();
+  }
+
+  /** Send a partial mu-law frame left over from TTS, padded with silence. */
+  private flushRemainder(turn: AgentTurn): void {
+    if (!turn.remainder.length) return;
+    const frame = Buffer.alloc(MULAW_FRAME_BYTES, MULAW_SILENCE);
+    turn.remainder.copy(frame);
+    turn.remainder = Buffer.alloc(0);
+    this.enqueueAudio(turn, frame);
+  }
+
+  /** Queue at least `ms` of silence frames after the audio queued so far. */
+  private enqueueSilence(turn: AgentTurn, ms: number): void {
+    this.flushRemainder(turn);
+    const frame =
+      this.format === "mulaw8k"
+        ? Buffer.alloc(MULAW_FRAME_BYTES, MULAW_SILENCE)
+        : Buffer.alloc(AGENT_FRAME_SAMPLES * BYTES_PER_SAMPLE);
+    const frameMs = audioDurationMs(this.format, frame.byteLength);
+    for (let queued = 0; queued < ms; queued += frameMs) this.enqueueAudio(turn, frame);
   }
 
   /**
    * The answer starts here (ADR 0009): if the current TTS stream already has
    * text (a "let me check" line or the filler), finish it and give the answer
    * a stream of its own, so its first frame marks the answer's audio.
+   * `leadSilenceMs` of silence plays between the earlier text and the answer.
    */
-  private startAnswerSegment(turn: AgentTurn): void {
+  private startAnswerSegment(turn: AgentTurn, leadSilenceMs = 0): void {
     const current = turn.ttsSegments.at(-1);
     if (current?.pushed) {
       turn.tts = this.openTts(turn);
+      const answer = turn.ttsSegments.at(-1);
+      if (answer) answer.leadSilenceMs = leadSilenceMs;
       current.stream.finish();
     }
     turn.answerSegment = turn.ttsSegments.length - 1;
@@ -920,8 +932,7 @@ export class CallSession {
             alreadySaid: turn.text,
           });
           if (answer) {
-            await this.speakTemplated(turn, answer);
-            if (signal.aborted) return;
+            this.speakTemplated(turn, answer);
             break;
           }
           // The model answers after all; the early filler applies again.
@@ -947,53 +958,20 @@ export class CallSession {
   /**
    * Speak a templated reply in place of the next model round, then record it
    * in the history as the assistant's answer after the tool result, so the
-   * next model turn sees a consistent conversation (ADR 0008).
+   * next model turn sees a consistent conversation (ADR 0008). The answer
+   * goes to TTS at once; after a filler, its audio is buffered until the
+   * filler's is done and then plays after FILLER_GAP_MS of silence (ADR 0009).
    */
-  private async speakTemplated(turn: AgentTurn, answer: string): Promise<void> {
-    const signal = turn.abort.signal;
-    if (turn.fillerSpoken) {
-      turn.templateWaiting = true;
-      try {
-        await this.waitForFillerEnd(turn);
-      } finally {
-        turn.templateWaiting = false;
-      }
-    }
-    if (signal.aborted || turn !== this.current) return;
+  private speakTemplated(turn: AgentTurn, answer: string): void {
     turn.latencyDetails.answer_path = "templated";
     turn.latencyDetails.t_llm_first_text ??= this.now();
-    this.startAnswerSegment(turn);
+    this.startAnswerSegment(turn, turn.fillerSpoken ? FILLER_GAP_MS : 0);
     turn.roundSpoke = true;
     const delta = /\S$/.test(turn.text) ? ` ${answer}` : answer;
     turn.text += delta;
     this.send({ type: "agent.text", turnIdx: turn.idx, delta });
     for (const sentence of answer.split(/(?<=[.?!])\s+/)) this.speak(turn, sentence);
     this.history.push({ role: "assistant", content: answer });
-  }
-
-  /**
-   * Wait until the filler has played out, then FILLER_GAP_MS more, so the
-   * caller hears a pause between the filler and the answer (ADR 0009). The
-   * filler's playback ends at playback start plus its audio length, once TTS
-   * has stopped sending audio for it. Sleeps end at once on barge-in.
-   */
-  private async waitForFillerEnd(turn: AgentTurn): Promise<void> {
-    const signal = turn.abort.signal;
-    const giveUpAt = this.now() + MAX_FILLER_WAIT_MS;
-    while (!signal.aborted && this.now() < giveUpAt) {
-      const start = turn.timings.t_playback_start;
-      const idle = turn.lastAudioAt !== null && this.now() - turn.lastAudioAt >= TTS_IDLE_MS;
-      if (start !== null && idle) {
-        const releaseAt = start + turn.audioMsEnqueued + FILLER_GAP_MS;
-        if (this.now() >= releaseAt) return;
-        await sleep(Math.min(releaseAt - this.now(), giveUpAt - this.now()), undefined, {
-          signal,
-        });
-        // New filler audio may have arrived meanwhile; check again.
-        continue;
-      }
-      await sleep(20, undefined, { signal });
-    }
   }
 
   /** What the caller has said so far in this call: name, phone number. */
@@ -1225,7 +1203,7 @@ export class CallSession {
       this.history.push({ role: "assistant", content: turn.roundText.trim() });
     }
     const isBargeIn = reason === "barge_in";
-    if (isBargeIn) turn.latencyDetails.barge_in_stage = bargeInStage(turn);
+    if (isBargeIn) turn.latencyDetails.barge_in_stage = bargeInStage(turn, this.now());
     this.recordAgentTurn(
       turn,
       reason,
@@ -1364,17 +1342,15 @@ export class CallSession {
 
 /**
  * What a barge-in interrupted (ADR 0009), so a real run can attribute
- * barge-in latency: the filler, a templated answer waiting behind it, the
- * templated answer, or model text.
+ * barge-in latency: the filler, a templated answer buffered behind it (its
+ * audio not yet playing), the templated answer, or model text.
  */
-function bargeInStage(turn: {
-  templateWaiting: boolean;
-  fillerSpoken: boolean;
-  replySpoken: boolean;
-  latencyDetails: { answer_path?: string };
-}): BargeInStage {
-  if (turn.templateWaiting) return "template_wait";
-  if (turn.latencyDetails.answer_path === "templated") return "templated_text";
+function bargeInStage(turn: AgentTurn, now: number): BargeInStage {
+  if (turn.latencyDetails.answer_path === "templated") {
+    const answerAt = answerAudioAt(turn);
+    const buffered = answerAt === null || answerAt > now;
+    return turn.fillerSpoken && buffered ? "template_wait" : "templated_text";
+  }
   if (turn.replySpoken) return "model_text";
   if (turn.fillerSpoken) return "filler";
   return "other";

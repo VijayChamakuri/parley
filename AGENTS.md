@@ -111,7 +111,7 @@ M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
     - never choose a day or time, or offer a day without a time;
     - speak only times from tool results.
   - **Closed days:** `check_availability` returns the next open date with its closest starts, and a template offers one concrete time there.
-  - **Templates:** they ask only for the missing name or number, say "that time" when the turn already named it, and wait for the filler to finish playing plus 300 ms.
+  - **Templates:** they ask only for the missing name or number, say "that time" when the turn already named it, and play 300 ms after the filler's audio, with the silence queued as frames.
   - **Answer timing:** the answer gets its own ordered TTS segment, so `t_answer_audio` marks its first audio.
   - **Offers:** `offered_starts` records the tool-backed times the agent spoke; the scorer uses it, falling back to wording for older calls.
   - **Barge-in:** it accepts words that start up to 250 ms before playback, and records the stage it interrupted.
@@ -182,7 +182,7 @@ What exists:
         - a closed day with a next open date;
         - a successful text for a booking this call made.
 
-        The reply goes into the history as the assistant's answer. While a lone availability check runs, the filler waits for the result, and an answer waits until the filler has finished playing plus 300 ms;
+        The reply goes into the history as the assistant's answer. While a lone availability check runs, the filler waits for the result, and the answer goes to TTS at once: its audio is buffered behind the filler's and plays after 300 ms of queued silence;
       - the answer (a template, or the first model text after the last tool round) gets its own TTS stream; later streams' audio is buffered so streams play in order, and `latency_details.t_answer_audio` marks the answer's first audio.
     - **End reasons:** `completed`, `barge_in` (the only `interrupted = true`), `superseded`, `provider_error`, `call_ended`.
     - **Storage:** a `turns` row per caller and agent turn (with tool timings and the filler flag) and a `turn.timings` message after each agent turn. When the call ends the store sets `calls.outcome` in SQL: `booked` if the call has a confirmed booking, else `error` if it failed, else `abandoned` if the caller never completed a turn, else `no_booking`.

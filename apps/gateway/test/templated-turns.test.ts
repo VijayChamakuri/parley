@@ -381,7 +381,22 @@ describe("filler with templated answers", () => {
     expect(pushes.map((p) => p.text)).toEqual([TOOL_FILLER_LINE, "Saturday is wide open."]);
   });
 
-  it(`releases the answer ${FILLER_GAP_MS} ms after the filler's playback ends, not its release (ADR 0009)`, async () => {
+  /** Agent frames as sent, with send time and whether they are pure silence. */
+  function recordFrames(transport: FakeTransport) {
+    const frames: { at: number; silent: boolean; ms: number }[] = [];
+    const original = transport.sendAudio.bind(transport);
+    transport.sendAudio = (frame: Uint8Array) => {
+      frames.push({
+        at: Date.now(),
+        silent: frame.every((b) => b === 0),
+        ms: frame.byteLength / 32,
+      });
+      original(frame);
+    };
+    return frames;
+  }
+
+  it("sends the templated answer to TTS before the filler's playback ends (ADR 0009)", async () => {
     // The filler fires 100 ms into a 150 ms lookup, just before the answer is
     // ready, and its audio (30 characters at 20 ms each) lasts 600 ms.
     const pushes = recordPushes();
@@ -399,29 +414,54 @@ describe("filler with templated answers", () => {
     expect(answer?.text).toMatch(/^Good news/);
     const playbackStart = transport.timings()[0]?.timings.t_playback_start ?? 0;
     const fillerAudioMs = TOOL_FILLER_LINE.length * 20;
-    expect(answer?.at ?? 0).toBeGreaterThanOrEqual(playbackStart + fillerAudioMs + FILLER_GAP_MS);
-    // The answer's own audio is what t_answer_audio marks, after the filler's.
+    expect(answer?.at ?? Infinity).toBeLessThan(playbackStart + fillerAudioMs);
+    // t_answer_audio is the answer's first real frame, after the silence.
     await session.idle();
     const answerAudio = store.turns[1]?.latencyDetails?.t_answer_audio ?? 0;
-    expect(answerAudio).toBeGreaterThanOrEqual(answer?.at ?? Infinity);
+    expect(answerAudio).toBeGreaterThanOrEqual(playbackStart + fillerAudioMs + FILLER_GAP_MS);
   });
 
-  it("a barge-in during the templated wait stops playback and clears TTS at once (ADR 0009)", async () => {
+  it(`plays at least ${FILLER_GAP_MS} ms of silence between the filler and the answer`, async () => {
+    const { session, transport } = await setup({
+      llm: { script: silentCheck },
+      bookings: new SlowStore(150),
+      toolFillerMs: 100,
+      msPerChar: 20,
+    });
+    const frames = recordFrames(transport);
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 1, { timeoutMs: 8000 });
+    // Filler tone, then one run of silence, then the answer's tone.
+    const firstSilent = frames.findIndex((f) => f.silent);
+    const answerStart = frames.findIndex((f, i) => i > firstSilent && !f.silent);
+    expect(firstSilent).toBeGreaterThan(0);
+    expect(answerStart).toBeGreaterThan(firstSilent);
+    const gapMs = frames.slice(firstSilent, answerStart).reduce((sum, f) => sum + f.ms, 0);
+    expect(gapMs).toBeGreaterThanOrEqual(FILLER_GAP_MS);
+    expect(frames.slice(answerStart).some((f) => f.silent)).toBe(false);
+  });
+
+  it("a barge-in while the answer is buffered behind the filler cancels every stream (ADR 0009)", async () => {
     const pushes = recordPushes();
     const { session, transport, llm, tts, store } = await setup({
       llm: { script: silentCheck },
       bookings: new SlowStore(150),
       toolFillerMs: 100,
-      msPerChar: 60, // the filler plays for 1.8 s, so the template waits
+      msPerChar: 60, // the filler plays for 1.8 s, so the answer is buffered
       transcripts: ["A haircut Saturday at ten?", "Wait, actually make it Friday."],
     });
     callerTurn(session);
     await waitFor(() => session.state === "speaking", { label: "filler playing" });
-    await pause(300); // the lookup is done; the template waits behind the filler
-    expect(pushes.map((p) => p.text)).toEqual([TOOL_FILLER_LINE]);
+    await pause(300); // the lookup is done; the answer is in TTS behind the filler
+    expect(pushes.map((p) => p.text)).toEqual([
+      TOOL_FILLER_LINE,
+      expect.stringMatching(/^Good news/),
+      expect.any(String),
+    ]);
+    expect(tts.streams).toHaveLength(2);
     const before = transport.log.length;
     speak(session, 400);
-    // Synchronously: playback.stop sent and the TTS stream cancelled.
+    // Synchronously: playback.stop sent and every TTS stream cancelled.
     expect(transport.messages("playback.stop")).toHaveLength(1);
     expect(tts.streams.every((t) => t.cancelled)).toBe(true);
     expect(
@@ -430,12 +470,11 @@ describe("filler with templated answers", () => {
         .some((e) => e.kind === "json" && e.message.type === "playback.stop"),
     ).toBe(true);
     await pause(100);
-    // The template never went to TTS, and no other model call ran.
-    expect(pushes.map((p) => p.text)).toEqual([TOOL_FILLER_LINE]);
     expect(llm.requests).toHaveLength(1);
     await session.idle();
     expect(store.turns[1]?.endReason).toBe("barge_in");
     expect(store.turns[1]?.latencyDetails?.barge_in_stage).toBe("template_wait");
+    expect(store.turns[1]?.latencyDetails?.t_answer_audio ?? null).toBeNull();
   });
 });
 
