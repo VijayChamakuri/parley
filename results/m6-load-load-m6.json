@@ -1,0 +1,158 @@
+{
+  "schema": "parley.m6.load.v1",
+  "run_id": "load-m6",
+  "git_sha": "a48b5cd2b19356efffbbc7f71ea94410010bae15",
+  "git_dirty": false,
+  "command": "pnpm load --run-id load-m6 --steps 1,25,50,100,150,200,300",
+  "created_at": "2026-12-06T23:39:06.668Z",
+  "measures": "The Parley gateway alone, with fake ASR, LLM and TTS, driven over the local Twilio Media Streams protocol on one machine. It does not measure provider rate limits or latency, network, or real telephony.",
+  "machine": {
+    "cpu_model": "Apple M2",
+    "cpu_cores": 8,
+    "memory_gb": 8,
+    "os": "darwin 27.3.0",
+    "node": "v24.19.0"
+  },
+  "plan": {
+    "steps": [
+      1,
+      25,
+      50,
+      100,
+      150,
+      200,
+      300
+    ],
+    "turns_per_call": 3,
+    "frame_ms": 20,
+    "providers": "fake"
+  },
+  "thresholds": {
+    "max_failed_calls": 0,
+    "p95_over_baseline_ms": 250,
+    "event_loop_lag_p99_ms": 50
+  },
+  "steps": [
+    {
+      "concurrent_calls": 1,
+      "completed": 1,
+      "failed": 0,
+      "failure_reasons": {},
+      "turn_latency_ms": {
+        "n": 3,
+        "p50": 450,
+        "p95": 459
+      },
+      "event_loop_lag_p99_ms": 16.99,
+      "event_loop_lag_max_ms": 52.1,
+      "cpu_percent_mean": 4.4,
+      "cpu_percent_max": 11.4,
+      "rss_mb_max": 254.1,
+      "duration_ms": 27360,
+      "passed": true,
+      "failed_checks": []
+    },
+    {
+      "concurrent_calls": 25,
+      "completed": 25,
+      "failed": 0,
+      "failure_reasons": {},
+      "turn_latency_ms": {
+        "n": 75,
+        "p50": 425,
+        "p95": 439
+      },
+      "event_loop_lag_p99_ms": 20.04,
+      "event_loop_lag_max_ms": 41.71,
+      "cpu_percent_mean": 27.1,
+      "cpu_percent_max": 58.4,
+      "rss_mb_max": 255.7,
+      "duration_ms": 28148,
+      "passed": true,
+      "failed_checks": []
+    },
+    {
+      "concurrent_calls": 50,
+      "completed": 50,
+      "failed": 0,
+      "failure_reasons": {},
+      "turn_latency_ms": {
+        "n": 150,
+        "p50": 412,
+        "p95": 435
+      },
+      "event_loop_lag_p99_ms": 12.46,
+      "event_loop_lag_max_ms": 20.1,
+      "cpu_percent_mean": 36.3,
+      "cpu_percent_max": 66.4,
+      "rss_mb_max": 286.5,
+      "duration_ms": 28169,
+      "passed": true,
+      "failed_checks": []
+    },
+    {
+      "concurrent_calls": 100,
+      "completed": 100,
+      "failed": 0,
+      "failure_reasons": {},
+      "turn_latency_ms": {
+        "n": 300,
+        "p50": 414,
+        "p95": 436
+      },
+      "event_loop_lag_p99_ms": 12.48,
+      "event_loop_lag_max_ms": 16.97,
+      "cpu_percent_mean": 48.2,
+      "cpu_percent_max": 92.3,
+      "rss_mb_max": 363.3,
+      "duration_ms": 28194,
+      "passed": true,
+      "failed_checks": []
+    },
+    {
+      "concurrent_calls": 150,
+      "completed": 150,
+      "failed": 0,
+      "failure_reasons": {},
+      "turn_latency_ms": {
+        "n": 450,
+        "p50": 428,
+        "p95": 508
+      },
+      "event_loop_lag_p99_ms": 14.42,
+      "event_loop_lag_max_ms": 26.59,
+      "cpu_percent_mean": 58.4,
+      "cpu_percent_max": 98.8,
+      "rss_mb_max": 415.2,
+      "duration_ms": 28260,
+      "passed": true,
+      "failed_checks": []
+    },
+    {
+      "concurrent_calls": 200,
+      "completed": 200,
+      "failed": 0,
+      "failure_reasons": {},
+      "turn_latency_ms": {
+        "n": 600,
+        "p50": 431,
+        "p95": 936
+      },
+      "event_loop_lag_p99_ms": 31.56,
+      "event_loop_lag_max_ms": 32.88,
+      "cpu_percent_mean": 64.3,
+      "cpu_percent_max": 110.7,
+      "rss_mb_max": 482,
+      "duration_ms": 28764,
+      "passed": false,
+      "failed_checks": [
+        "turn_latency_p95"
+      ]
+    }
+  ],
+  "capacity": {
+    "concurrent_calls": 150,
+    "rule": "The highest concurrency step that passed, with every lower step passing too. A step passes when no call failed, turn latency p95 is at most 250 ms above the 1-call step's p95, and event-loop lag p99 is at most 50 ms (ADR 0011)."
+  },
+  "capacity_is_lower_bound": false
+}

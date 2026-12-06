@@ -216,6 +216,8 @@ Capacity is the highest step with no failed call, p95 within 250 ms of the 1-cal
 
 It measures the gateway alone, not provider rate limits or real telephony. A run id that already has a results file is refused before anything starts. `--steps 1,5,10` and `--turns 2` shorten the run. Commit the JSON from your own machine, then run `pnpm bench:md` to fill the capacity section of [BENCHMARKS.md](BENCHMARKS.md).
 
+The committed result is `load-m6`: **150 concurrent calls** on Apple M2 (8 cores, 8 GB), with fake providers. At 200 calls, turn latency p95 rose to 936 ms, over the 709 ms limit. This is the gateway alone on one machine, not provider rate limits or real telephony. `MAX_CONCURRENT_CALLS` stays 20.
+
 ## Observability and status
 
 ```
