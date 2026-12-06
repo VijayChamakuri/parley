@@ -501,7 +501,13 @@ export class CallSession {
       try {
         this.startAsr();
       } catch (e) {
-        this.onAsrError(this.asr, e as Error);
+        // The reconnect itself failed: no stream to retry on, so fall back now
+        // (this.asr is null here, so onAsrError would return early).
+        this.asr = null;
+        this.providerError("asr", e as Error);
+        this.noteFailure("asr");
+        this.o.log.warn({ callId: this.callId, stage: "asr" }, "asr reconnect failed");
+        this.fallback("asr");
         return;
       }
       this.o.log.info(

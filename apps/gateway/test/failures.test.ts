@@ -76,6 +76,21 @@ describe("ASR drops mid-call", () => {
   });
 });
 
+describe("ASR reconnect that throws (review fix)", () => {
+  it("goes straight to the fallback line when start() throws on reconnect", async () => {
+    const asr = new FlakyAsr({ transcripts: ["Hello?"] });
+    const { session, transport, store, callId } = await rig({ asr });
+    asr.throwNextStarts = 1;
+    asr.drop();
+    await waitFor(() => transport.timings().length >= 1, { label: "fallback line" });
+    await session.idle();
+    expect(asr.starts).toBe(2);
+    expect(agentTexts(store)).toEqual([FAILURE_LINE]);
+    expect(store.calls.get(callId)?.failures).toEqual(["asr", "asr"]);
+    await waitFor(() => session.state === "ended", { label: "ended" });
+  });
+});
+
 describe("TTS drops mid-call", () => {
   it("retries once when no audio had played, without repeating anything", async () => {
     const tts = new FlakyTts({ msPerChar: 5 });
