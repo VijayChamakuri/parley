@@ -53,6 +53,12 @@ const configSchema = z
      * (ADR 0009). Logs caller words: local diagnosis only.
      */
     LOG_ASR_SEGMENTS: z.stringbool().default(false),
+    /**
+     * Put back words that Deepgram showed in an interim result but left out
+     * of the next final, between the previous final and the new one (ADR 0009
+     * amendment). At most 3 words; only words the interim actually had.
+     */
+    ASR_INTERIM_RECOVERY: z.stringbool().default(true),
     /** fake (default) records texts in sms_messages only; twilio sends real, paid texts. */
     PARLEY_SMS: z.enum(["fake", "twilio"]).default("fake"),
     PUBLIC_BASE_URL: z.string().optional(),
