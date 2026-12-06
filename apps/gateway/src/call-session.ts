@@ -568,6 +568,8 @@ export class CallSession {
       stages: waterfallStages(turn.timings),
       bargeInLatencyMs,
       bargeInSource,
+      toolMs: null,
+      fillerSpoken: false,
     });
     this.saveTurn({
       idx: turn.idx,
