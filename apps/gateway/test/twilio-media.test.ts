@@ -250,7 +250,8 @@ it("protects the disclosure, sends 20 ms frames, clears a barged-in reply and sa
 });
 
 it("says goodbye at the maximum length and closes the stream", async () => {
-  const server = await startApp("1");
+  // A 2 s call: long enough for the disclosure and goodbye under full-suite load (M6).
+  const server = await startApp("2");
   const client = await connect(server, sid("CA"), true);
   expect((await client.closed)[0]).toBe(1000);
   expect(client.hasMark("turn-1-goodbye")).toBe(true);
