@@ -14,6 +14,7 @@ const cli = (name: string) => fileURLToPath(new URL(`../src/cli/${name}.ts`, imp
 it.each([
   ["bench", "m4-sim"],
   ["bench", "m4-bench"],
+  ["load", "m6-load"],
 ] as const)("pnpm %s refuses a run id whose %s file exists, and runs nothing", (kind, prefix) => {
   const runId = `taken-${randomBytes(4).toString("hex")}`;
   const file = join(REPO_ROOT, "results", `${prefix}-${runId}.json`);

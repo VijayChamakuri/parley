@@ -113,3 +113,11 @@ Calendar date pinned to 2026-12-09.
 | Total tool time | 1561 ms | 2333 ms | — | 35 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-06 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-06 ` |
 
 Tool model time includes rounds that invoke tools. Tool execution is measured separately. These may overlap the response stages. Filler turns omit first text to TTS release because filler can precede model text.
+
+## Capacity (load test)
+
+`pnpm load` drives synthetic callers over the local Twilio media protocol against one gateway with fake ASR, LLM and TTS, stepping concurrency up. It measures the gateway itself, not provider rate limits, provider latency, network or real telephony. Capacity is the highest step that passes the thresholds fixed in ADR 0011 before any run: no failed call, turn latency p95 at most 250 ms above the 1-call step, and event-loop lag p99 at most 50 ms.
+
+| Machine | Capacity | Command |
+| --- | --- | --- |
+| [machine] | [concurrent calls] | [command] |

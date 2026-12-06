@@ -12,6 +12,7 @@
     "measure:m3": "tsx src/cli/measure-m1.ts --channel phone",
     "phone:link": "tsx src/cli/phone-link.ts",
     "bench": "tsx src/cli/bench.ts",
+    "load": "tsx src/cli/load.ts",
     "bench:report": "tsx src/cli/bench-report.ts",
     "bench:md": "tsx src/cli/bench-md.ts",
     "sim:voices": "tsx src/cli/sim-voices.ts",
