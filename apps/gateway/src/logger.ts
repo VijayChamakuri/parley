@@ -1,3 +1,4 @@
+import { redactPii } from "@parley/shared";
 import pino, { type Logger } from "pino";
 
 const SENSITIVE_KEY =
@@ -14,10 +15,11 @@ const VALUE_PATTERNS: [RegExp, string][] = [
   [/\b[A-Za-z0-9_-]{40,}\b/g, CENSOR],
 ];
 
+/** Secrets first, then PII (cards, SSNs, emails, phones keeping the last 4; ADR 0010). */
 export function redactString(value: string): string {
   let out = value;
   for (const [pattern, replacement] of VALUE_PATTERNS) out = out.replace(pattern, replacement);
-  return out;
+  return redactPii(out);
 }
 
 /** Deep copy with sensitive keys censored and token-like strings masked. */
