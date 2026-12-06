@@ -3,10 +3,21 @@ import { safeEqual } from "./signature";
 
 export const STREAM_TOKEN_TTL_MS = 60_000;
 
-function mac(callSid: string, callerPhone: string | null, expiry: number, secret: string): string {
-  return createHmac("sha256", secret)
-    .update(JSON.stringify([callSid, callerPhone, expiry]))
-    .digest("base64url");
+// A token signs the call, the caller and, for calls routed by the dialled
+// number (M5), the tenant. Without a tenant the signed payload is unchanged,
+// so the simulator's tokens keep working.
+function mac(
+  callSid: string,
+  callerPhone: string | null,
+  expiry: number,
+  secret: string,
+  tenantId?: string,
+): string {
+  const payload =
+    tenantId === undefined
+      ? [callSid, callerPhone, expiry]
+      : [callSid, callerPhone, expiry, tenantId];
+  return createHmac("sha256", secret).update(JSON.stringify(payload)).digest("base64url");
 }
 
 export function createStreamToken(
@@ -14,9 +25,10 @@ export function createStreamToken(
   callerPhone: string | null,
   secret: string,
   now = Date.now(),
+  tenantId?: string,
 ): string {
   const expiry = now + STREAM_TOKEN_TTL_MS;
-  return `${expiry}.${mac(callSid, callerPhone, expiry, secret)}`;
+  return `${expiry}.${mac(callSid, callerPhone, expiry, secret, tenantId)}`;
 }
 
 export function verifyStreamToken(
@@ -25,6 +37,7 @@ export function verifyStreamToken(
   callerPhone: string | null,
   secret: string,
   now = Date.now(),
+  tenantId?: string,
 ): boolean {
   const match = /^(\d+)\.([\w-]{43})$/.exec(token);
   if (!match) return false;
@@ -33,6 +46,6 @@ export function verifyStreamToken(
     Number.isSafeInteger(expiry) &&
     now < expiry &&
     expiry - now <= STREAM_TOKEN_TTL_MS &&
-    safeEqual(match[2] ?? "", mac(callSid, callerPhone, expiry, secret))
+    safeEqual(match[2] ?? "", mac(callSid, callerPhone, expiry, secret, tenantId))
   );
 }

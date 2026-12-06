@@ -1,11 +1,14 @@
 import Link from "next/link";
+import { requirePageSession } from "../../lib/session";
 import { TalkClient } from "./talk-client";
 
 const GATEWAY_URL = process.env.NEXT_PUBLIC_GATEWAY_URL ?? "http://localhost:8788";
 
+export const dynamic = "force-dynamic";
 export const metadata = { title: "Talk to Parley" };
 
-export default function TalkPage() {
+export default async function TalkPage() {
+  await requirePageSession();
   return (
     <main className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-10">
       <header className="flex flex-col gap-1">

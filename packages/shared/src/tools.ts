@@ -8,10 +8,11 @@ const localDate = z
   .refine((v) => !Number.isNaN(Date.parse(`${v}T00:00:00Z`)), "not a real date");
 
 /** A real calendar date, YYYY-MM-DD (no 2026-02-30): the pinned benchmark date (PARLEY_CALENDAR_DATE). */
-export const calendarDateSchema = localDate.refine(
-  (v) => new Date(`${v}T00:00:00Z`).toISOString().startsWith(v),
-  "not a real date",
-);
+export const calendarDateSchema = localDate.refine((v) => {
+  // Zod runs this even when the format check failed, so never throw here.
+  const date = new Date(`${v}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().startsWith(v);
+}, "not a real date");
 
 /**
  * The calendar date benchmark and simulator runs pin by default: a Wednesday,

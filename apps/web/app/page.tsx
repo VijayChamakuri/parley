@@ -1,15 +1,20 @@
 import Link from "next/link";
+import { requirePageSession } from "../lib/session";
 import { GatewayStatus } from "./gateway-status";
+
+export const dynamic = "force-dynamic";
 
 const GATEWAY_URL = process.env.NEXT_PUBLIC_GATEWAY_URL ?? "http://localhost:8788";
 
-export default function Home() {
+export default async function Home() {
+  await requirePageSession();
   return (
     <main className="mx-auto flex max-w-xl flex-col gap-8 px-4 py-16">
       <header className="flex flex-col gap-2">
         <h1 className="text-4xl font-semibold tracking-tight">Parley</h1>
         <p className="text-zinc-600 dark:text-zinc-400">
-          AI voice receptionist for small service businesses. Milestone M2: tools and dashboard.
+          AI voice receptionist for small service businesses. Milestone M5: multi-tenant and
+          compliance.
         </p>
       </header>
       <GatewayStatus gatewayUrl={GATEWAY_URL} />

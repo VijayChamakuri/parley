@@ -1,5 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto";
-import { createSql, requireDatabaseUrl } from "@parley/db";
+import { createSql, DEMO_TENANT_ID, requireDatabaseUrl } from "@parley/db";
+import { createAppTestDatabase } from "@parley/db/testing";
 import { TWILIO_MEDIA_PATH, TWILIO_VOICE_PATH } from "@parley/shared";
 import { afterEach, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app";
@@ -27,7 +28,7 @@ async function setup(enabled: boolean) {
     ? { PUBLIC_BASE_URL, TWILIO_AUTH_TOKEN: auth, TWILIO_STREAM_TOKEN_SECRET: secret }
     : {};
   app = await buildApp({
-    config: loadConfig({ DATABASE_URL: requireDatabaseUrl(), ...env }),
+    config: loadConfig({ DATABASE_URL_APP: requireDatabaseUrl(), ...env }),
     sql,
     logger: createLogger("silent"),
   });
@@ -62,6 +63,12 @@ it("issues a 60-second token bound to the call SID and caller number", () => {
   expect(verifyStreamToken(token, `CA${"0".repeat(32)}`, from, secret, 100)).toBe(false);
   expect(verifyStreamToken(token, callSid, null, secret, 100)).toBe(false);
   expect(verifyStreamToken(token.slice(0, -1), callSid, from, secret, 100)).toBe(false);
+  // A token bound to a tenant does not verify for another tenant, or for none.
+  const tenantA = "00000000-0000-4000-8000-00000000000a";
+  const bound = createStreamToken(callSid, from, secret, 100, tenantA);
+  expect(verifyStreamToken(bound, callSid, from, secret, 100, tenantA)).toBe(true);
+  expect(verifyStreamToken(bound, callSid, from, secret, 100, DEMO_TENANT_ID)).toBe(false);
+  expect(verifyStreamToken(bound, callSid, from, secret, 100)).toBe(false);
 });
 
 it("returns signed TwiML and rejects spoofed requests without creating a call", async () => {
@@ -86,12 +93,64 @@ it("returns signed TwiML and rejects spoofed requests without creating a call", 
   expect(res.body).toContain(`<Parameter name="callSid" value="${callSid}"/>`);
   expect(res.body).toContain(`<Parameter name="callerPhone" value="${from}"/>`);
   const token = /name="token" value="([^"]+)"/.exec(res.body)?.[1] ?? "";
-  expect(verifyStreamToken(token, callSid, from, secret)).toBe(true);
+  // No dialled number in the form: the demo tenant, signed into the token.
+  expect(res.body).toContain(`<Parameter name="tenantId" value="${DEMO_TENANT_ID}"/>`);
+  expect(verifyStreamToken(token, callSid, from, secret, Date.now(), DEMO_TENANT_ID)).toBe(true);
+  expect(verifyStreamToken(token, callSid, from, secret)).toBe(false);
   expect((await app.inject(req)).statusCode).toBe(403);
   expect(
     (await app.inject({ ...req, headers: { ...req.headers, "x-twilio-signature": "bad" } }))
       .statusCode,
   ).toBe(403);
+});
+
+it("routes a call to the tenant that owns the dialled number, as the app role", async () => {
+  const db = await createAppTestDatabase();
+  try {
+    const [shop] = await db.owner<{ id: string }[]>`
+      insert into tenants (name, phone_number) values ('Corner Shop', '+13175550199') returning id`;
+    app = await buildApp({
+      config: loadConfig({
+        DATABASE_URL_APP: db.appUrl,
+        PUBLIC_BASE_URL,
+        TWILIO_AUTH_TOKEN: auth,
+        TWILIO_STREAM_TOKEN_SECRET: secret,
+      }),
+      sql: db.app,
+      logger: createLogger("silent"),
+    });
+    const call = async (to: string) => {
+      const params = { AccountSid: accountSid, CallSid: callSid, From: from, To: to };
+      const canonical = Object.keys(params)
+        .sort()
+        .map((k) => k + params[k as keyof typeof params])
+        .join("");
+      const res = await app?.inject({
+        method: "POST",
+        url: TWILIO_VOICE_PATH,
+        payload: new URLSearchParams(params).toString(),
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          host: "parley.example",
+          "x-twilio-signature": createHmac("sha1", auth)
+            .update(PUBLIC_BASE_URL + TWILIO_VOICE_PATH + canonical)
+            .digest("base64"),
+        },
+      });
+      expect(res?.statusCode).toBe(200);
+      const body = res?.body ?? "";
+      const tenant = /name="tenantId" value="([^"]+)"/.exec(body)?.[1];
+      const token = /name="token" value="([^"]+)"/.exec(body)?.[1] ?? "";
+      expect(verifyStreamToken(token, callSid, from, secret, Date.now(), tenant)).toBe(true);
+      return tenant;
+    };
+    expect(await call("(317) 555-0199")).toBe(shop?.id);
+    expect(await call("+13175550142")).toBe(DEMO_TENANT_ID);
+  } finally {
+    await app?.close();
+    app = undefined;
+    await db.drop();
+  }
 });
 
 it("treats absent phone config as unavailable and restricts tunneled routes", async () => {

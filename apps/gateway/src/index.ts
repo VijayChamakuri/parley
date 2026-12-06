@@ -17,7 +17,7 @@ try {
 }
 
 const logger = createLogger(config.LOG_LEVEL);
-const sql = createSql(config.DATABASE_URL);
+const sql = createSql(config.DATABASE_URL_APP);
 const app = await buildApp({ config, sql, logger });
 
 let closing = false;

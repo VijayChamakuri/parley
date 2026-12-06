@@ -1,7 +1,9 @@
 import { type BookingView, getTenantInfo, listBookings } from "@parley/db/dashboard";
+import { maskedPhone } from "@parley/shared";
 import Link from "next/link";
-import { DASHBOARD_TENANT_ID, db } from "../../lib/db";
+import { db } from "../../lib/db";
 import { formatDateTime, formatTime } from "../../lib/format";
+import { requirePageSession } from "../../lib/session";
 import { Badge, Empty, PageTitle } from "../badge";
 
 export const dynamic = "force-dynamic";
@@ -29,7 +31,9 @@ function BookingTable({ bookings, tz }: { bookings: BookingView[]; tz: string })
               <td className="px-4 py-3">{b.service}</td>
               <td className="px-4 py-3">
                 {b.customerName}
-                <div className="text-xs text-zinc-500">{b.customerPhone}</div>
+                <div className="text-xs tabular-nums text-zinc-500">
+                  {maskedPhone(b.customerPhone)}
+                </div>
               </td>
               <td className="px-4 py-3">
                 <Badge tone={b.status === "confirmed" ? "good" : "neutral"}>{b.status}</Badge>
@@ -52,8 +56,9 @@ function BookingTable({ bookings, tz }: { bookings: BookingView[]; tz: string })
 }
 
 export default async function BookingsPage() {
-  const tenant = await getTenantInfo(db(), DASHBOARD_TENANT_ID);
-  const { upcoming, past } = await listBookings(db(), DASHBOARD_TENANT_ID, new Date());
+  const session = await requirePageSession();
+  const tenant = await getTenantInfo(db(), session.tenantId);
+  const { upcoming, past } = await listBookings(db(), session.tenantId, new Date());
   const tz = tenant?.timeZone ?? "UTC";
 
   return (

@@ -1,4 +1,4 @@
-import { MULAW_SAMPLE_RATE, type TwilioOutgoing, twilioIncomingSchema } from "@parley/shared";
+import { type TwilioOutgoing, twilioIncomingSchema } from "@parley/shared";
 import type { FastifyBaseLogger } from "fastify";
 import type { WebSocket } from "ws";
 import { WavRecorder } from "../audio/wav-recorder";
@@ -38,8 +38,6 @@ export function handleTwilioMedia(
   let stoppedAt: number | null = null;
   let goodbyeTimer: NodeJS.Timeout | undefined;
   let limitTimer: NodeJS.Timeout | undefined;
-  const pending: { audio: Buffer; at: number }[] = [];
-  let pendingBytes = 0;
 
   let resolve = () => {};
   const promise = new Promise<void>((done) => {
@@ -53,7 +51,6 @@ export function handleTwilioMedia(
     clearTimeout(handshake);
     clearTimeout(goodbyeTimer);
     clearTimeout(limitTimer);
-    pending.length = 0;
     if (socket.readyState === socket.OPEN) socket.close(closeCode);
     void Promise.resolve(call?.end(status))
       .catch(() => log.warn({ callId: call?.callId }, "failed to end phone call"))
@@ -82,10 +79,18 @@ export function handleTwilioMedia(
     if (msg.event === "start") {
       const { callSid, accountSid, customParameters, streamSid } = msg.start;
       const callerPhone = customParameters.callerPhone ?? null;
+      const tenantId = customParameters.tenantId;
       if (
         msg.streamSid !== streamSid ||
         customParameters.callSid !== callSid ||
-        !verifyStreamToken(customParameters.token, callSid, callerPhone, options.secret, at)
+        !verifyStreamToken(
+          customParameters.token,
+          callSid,
+          callerPhone,
+          options.secret,
+          at,
+          tenantId,
+        )
       ) {
         return finish("failed", 1008);
       }
@@ -140,6 +145,7 @@ export function handleTwilioMedia(
         call = options.makeSession(transport, log, {
           providerCallId: callSid,
           callerPhone,
+          tenantId,
           simulation: mode
             ? {
                 mode,
@@ -165,8 +171,6 @@ export function handleTwilioMedia(
           if (stoppedAt !== null) return;
           if (!claimed) return finish("completed");
           ready = true;
-          for (const frame of pending) call?.handleAudio(frame.audio, frame.at);
-          pending.length = 0;
         })
         .catch(() => {
           log.warn({ callId: call?.callId }, "failed to start phone call");
@@ -178,14 +182,12 @@ export function handleTwilioMedia(
     if (!stream || msg.streamSid !== stream.sid) return finish("failed", 1008);
     switch (msg.event) {
       case "media": {
+        // Consent (M5, docs/consent.md): caller audio before the disclosure
+        // starts playing is neither recorded nor sent to ASR.
+        if (!ready || call?.disclosureStartedAt == null) break;
         const audio = Buffer.from(msg.media.payload, "base64");
         stream.recorder.append("caller", audio, at);
-        if (ready) call?.handleAudio(audio, at);
-        else if (pendingBytes + audio.length <= MULAW_SAMPLE_RATE) {
-          // Keep up to a second while the database and providers start.
-          pending.push({ audio, at });
-          pendingBytes += audio.length;
-        }
+        call.handleAudio(audio, at);
         break;
       }
       case "mark":

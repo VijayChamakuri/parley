@@ -17,10 +17,11 @@ export function pinnedNow(date: string, timeZone: string, now: Date): Date {
 
 /**
  * The date a local run pins: the flag, else PARLEY_CALENDAR_DATE, else
- * DEFAULT_BENCH_CALENDAR_DATE. "today" pins nothing (the real date).
+ * DEFAULT_BENCH_CALENDAR_DATE. "today" pins nothing (the real date). An empty
+ * value (PARLEY_CALENDAR_DATE= in .env) counts as unset.
  */
 export function runCalendarDate(flag: string | undefined, env: NodeJS.ProcessEnv): string | null {
-  const chosen = flag ?? env.PARLEY_CALENDAR_DATE ?? DEFAULT_BENCH_CALENDAR_DATE;
+  const chosen = flag || env.PARLEY_CALENDAR_DATE || DEFAULT_BENCH_CALENDAR_DATE;
   if (chosen === "today") return null;
   const parsed = calendarDateSchema.safeParse(chosen);
   if (!parsed.success) throw new Error("--calendar-date must be YYYY-MM-DD or today");

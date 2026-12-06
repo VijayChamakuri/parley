@@ -9,6 +9,8 @@ export interface RecordingStore {
   readonly storage: RecordingStorage;
   write(key: string, wav: Uint8Array): Promise<void>;
   read(key: string): Promise<Uint8Array | null>;
+  /** Remove a recording; succeeds when it is already gone (retention, call delete). */
+  delete(key: string): Promise<void>;
 }
 
 const s3Schema = z.object({

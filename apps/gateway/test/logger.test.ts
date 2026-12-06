@@ -52,4 +52,21 @@ describe("logger redaction", () => {
       "Authorization: Bearer [REDACTED]",
     );
   });
+
+  it("masks PII in log values and messages, keeping a phone's last 4 digits", () => {
+    const { logger, lines } = capture();
+    logger.info(
+      { transcript: "I'm Sam, 317-555-0100, sam@example.com, card 4111 1111 1111 1111" },
+      "caller said ssn 123-45-6789 at 10:30",
+    );
+    const out = lines.join("");
+    for (const pii of ["555-0100", "sam@example.com", "4111 1111", "123-45-6789"]) {
+      expect(out).not.toContain(pii);
+    }
+    expect(out).toContain("[phone ending 0100]");
+    expect(out).toContain("[email]");
+    expect(out).toContain("[card]");
+    expect(out).toContain("[ssn]");
+    expect(out).toContain("at 10:30");
+  });
 });

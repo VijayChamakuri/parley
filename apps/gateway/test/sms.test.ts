@@ -8,13 +8,13 @@ const DB = "postgres://parley:x@localhost:5433/parley";
 
 describe("SMS providers", () => {
   it("defaults to FakeSms", () => {
-    expect(createSms(loadConfig({ DATABASE_URL: DB }))).toBeInstanceOf(FakeSms);
+    expect(createSms(loadConfig({ DATABASE_URL_APP: DB }))).toBeInstanceOf(FakeSms);
   });
 
   it("requires all three Twilio variables for PARLEY_SMS=twilio and never prints values", () => {
     let message = "";
     try {
-      loadConfig({ DATABASE_URL: DB, PARLEY_SMS: "twilio", TWILIO_AUTH_TOKEN: "s3cret-token" });
+      loadConfig({ DATABASE_URL_APP: DB, PARLEY_SMS: "twilio", TWILIO_AUTH_TOKEN: "s3cret-token" });
     } catch (error) {
       expect(error).toBeInstanceOf(ConfigError);
       message = (error as Error).message;
@@ -28,7 +28,7 @@ describe("SMS providers", () => {
 
   it("builds TwilioSms when configured (no request is made)", () => {
     const cfg = loadConfig({
-      DATABASE_URL: DB,
+      DATABASE_URL_APP: DB,
       PARLEY_SMS: "twilio",
       TWILIO_ACCOUNT_SID: "AC123",
       TWILIO_AUTH_TOKEN: "tok",
