@@ -53,17 +53,36 @@ describe("config", () => {
       expect(error).toBeInstanceOf(ConfigError);
       message = (error as Error).message;
     }
-    for (const name of [
-      "ANTHROPIC_MODEL",
-      "DEEPGRAM_API_KEY",
-      "CARTESIA_API_KEY",
-      "CARTESIA_VOICE_ID",
-    ]) {
+    for (const name of ["ANTHROPIC_MODEL", "DEEPGRAM_API_KEY"]) {
       expect(message).toContain(`Missing required environment variable ${name}`);
     }
+    // The default voice is Deepgram Aura (ADR 0007): Cartesia keys are not required.
+    expect(message).not.toMatch(/CARTESIA/);
     expect(message).not.toMatch(/ANTHROPIC_API_KEY/);
     expect(message).not.toContain("s3cret");
     expect(message).toContain("PARLEY_PROVIDERS=real");
+  });
+
+  it("names the missing Cartesia variables when TTS_PROVIDER=cartesia, never the values", () => {
+    let message = "";
+    try {
+      loadConfig({
+        DATABASE_URL: DB,
+        PARLEY_PROVIDERS: "real",
+        TTS_PROVIDER: "cartesia",
+        ANTHROPIC_API_KEY: "sk-ant-s3cret-value",
+        ANTHROPIC_MODEL: "m",
+        DEEPGRAM_API_KEY: "d",
+        CARTESIA_API_KEY: "",
+      });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    for (const name of ["CARTESIA_API_KEY", "CARTESIA_VOICE_ID"]) {
+      expect(message).toContain(`Missing required environment variable ${name}`);
+    }
+    expect(message).toContain("TTS_PROVIDER=cartesia");
+    expect(message).not.toContain("s3cret");
   });
 
   it("accepts real mode when all five variables are set", () => {

@@ -217,6 +217,7 @@ export class CallSession {
         llm: providers.llm.name,
         llmModel: providers.llm.model,
         tts: providers.tts.name,
+        ttsModel: providers.tts.model ?? null,
       },
     };
     this.callCreation = phone
@@ -238,7 +239,7 @@ export class CallSession {
           return true;
         });
     if (!(await this.callCreation) || this.ended || !this.callId) return false;
-    providers.tts.warmUp?.();
+    providers.tts.warmUp?.(this.format);
     if (this.o.tools) {
       const tenant = await this.o.tools.bookings
         .getTenant(this.o.tenantId)
