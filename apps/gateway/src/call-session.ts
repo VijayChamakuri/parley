@@ -917,6 +917,7 @@ export class CallSession {
           const answer = templatedAnswer(roundCalls, {
             bookings: this.bookingsMade,
             caller: this.callerDetails(),
+            alreadySaid: turn.text,
           });
           if (answer) {
             await this.speakTemplated(turn, answer);

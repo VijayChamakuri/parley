@@ -82,6 +82,11 @@ describe("every template phrasing under the scorer", () => {
     expect(offersAlternative(alternative)).toBe(true);
     expect(offeredStarts(alternative, [taken])).toEqual(["09:30", "10:30"]);
 
+    const short = availabilityAnswer(taken, undefined, "Let me check 10 AM on Saturday.") ?? "";
+    expect(short).toMatch(/^Sorry, that time isn't available/);
+    expect(offersAlternative(short)).toBe(true);
+    expect(offeredStarts(short, [taken])).toEqual(["09:30", "10:30"]);
+
     const single = result({ alternate_starts: ["17:30"], free_starts: ["17:30"] });
     const one = availabilityAnswer(single) ?? "";
     expect(offersAlternative(one)).toBe(true);
@@ -110,10 +115,12 @@ describe("every template phrasing under the scorer", () => {
       { name: true, phone: false },
       { name: false, phone: true },
     ]) {
-      const text = availabilityAnswer(free, known) ?? "";
-      expect(text).toMatch(/^Good news/);
-      expect(offersAlternative(text)).toBe(false);
-      expect(offeredStarts(text, [free])).toEqual([]);
+      for (const said of ["", "Let me check 10 AM."]) {
+        const text = availabilityAnswer(free, known, said) ?? "";
+        expect(text).toMatch(/^Good news/);
+        expect(offersAlternative(text)).toBe(false);
+        expect(offeredStarts(`${said} ${text}`, [free])).toEqual([]);
+      }
     }
     const confirmation = confirmationAnswer({
       ok: true,

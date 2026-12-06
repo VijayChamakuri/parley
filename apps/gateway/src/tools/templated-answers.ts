@@ -1,5 +1,6 @@
 import { minutesOf, spokenDate, spokenTime, WEEKDAY_NAMES, weekdayOf } from "@parley/shared";
 import { z } from "zod";
+import { spokenStarts } from "./offers";
 
 // Deterministic replies for the most common tool results (ADR 0008). When a
 // round's result answers the caller outright, the gateway speaks one of these
@@ -81,22 +82,26 @@ function askForDetails(known: CallerDetails): string | null {
 export function availabilityAnswer(
   content: string,
   known: CallerDetails = { name: false, phone: false },
+  alreadySaid = "",
 ): string | null {
   const r = parse(availabilitySchema, content);
   if (!r) return null;
-  const day = spokenDate(r.date);
   const service = `${article(r.service)} ${r.service}`;
-  const asked = spokenTime(r.requested_start);
+  // ADR 0009: if this turn already named the requested time ("Let me check
+  // Tuesday at 10 AM"), say "that time" instead of repeating day and time.
+  const slot = spokenStarts(alreadySaid).includes(r.requested_start)
+    ? "that time"
+    : `${spokenTime(r.requested_start)} on ${spokenDate(r.date)}`;
   if (r.requested_start_available) {
     const ask = askForDetails(known);
-    return ask ? `Good news, ${asked} on ${day} is open for ${service}. ${ask}` : null;
+    return ask ? `Good news, ${slot} is open for ${service}. ${ask}` : null;
   }
   const options = r.alternate_starts
     .slice(0, 2)
     .toSorted((a, b) => minutesOf(a) - minutesOf(b))
     .map(spokenTime);
   if (options.length === 0) return null;
-  return `Sorry, ${asked} on ${day} isn't available for ${service}. I can offer ${options.join(" or ")} instead. Would ${options.length === 1 ? "that" : "either"} work for you?`;
+  return `Sorry, ${slot} isn't available for ${service}. I can offer ${options.join(" or ")} instead. Would ${options.length === 1 ? "that" : "either"} work for you?`;
 }
 
 /**
@@ -156,12 +161,20 @@ export function mentionsPhoneNumber(text: string): boolean {
  */
 export function templatedAnswer(
   calls: RoundCall[],
-  context: { bookings: ReadonlyMap<string, BookingConfirmation>; caller: CallerDetails },
+  context: {
+    bookings: ReadonlyMap<string, BookingConfirmation>;
+    caller: CallerDetails;
+    /** What the agent already said this turn. */
+    alreadySaid?: string;
+  },
 ): string | null {
   const [only] = calls;
   if (calls.length === 1 && only?.name === "check_availability") {
     if (only.isError) return null;
-    return availabilityAnswer(only.content, context.caller) ?? closedDayAnswer(only.content);
+    return (
+      availabilityAnswer(only.content, context.caller, context.alreadySaid) ??
+      closedDayAnswer(only.content)
+    );
   }
   const bookingRound = calls.every(
     (c) => c.name === "book_appointment" || c.name === "send_sms_confirmation",

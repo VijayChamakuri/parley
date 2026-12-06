@@ -89,6 +89,26 @@ describe("availabilityAnswer", () => {
     expect(at("09:30")).toBe("Good news, 9:30 AM");
   });
 
+  it("says 'that time' when the turn already named the requested time (ADR 0009)", () => {
+    const known = { name: false, phone: false };
+    expect(availabilityAnswer(availability({}), known, "Let me check Saturday at 10 AM.")).toBe(
+      "Good news, that time is open for a haircut. Can I get your name and a mobile number for the text confirmation?",
+    );
+    expect(
+      availabilityAnswer(
+        availability({ requested_start_available: false, alternate_starts: ["10:30"] }),
+        known,
+        "Let me check ten AM on Saturday.",
+      ),
+    ).toBe(
+      "Sorry, that time isn't available for a haircut. I can offer 10:30 AM instead. Would that work for you?",
+    );
+    // A different time in the earlier text keeps the full form.
+    expect(availabilityAnswer(availability({}), known, "Let me check 11 AM.")).toMatch(
+      /^Good news, 10 AM on Saturday, December 12/,
+    );
+  });
+
   it("uses 'an' before a vowel", () => {
     expect(availabilityAnswer(availability({ service: "eyebrow trim" }))).toContain(
       "open for an eyebrow trim",
