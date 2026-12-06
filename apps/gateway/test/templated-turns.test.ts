@@ -1,0 +1,385 @@
+import { DEMO_TENANT_ID } from "@parley/db";
+import { DEMO_BUSINESS_CONFIG } from "@parley/shared";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CallSession, FILLER_GAP_MS } from "../src/call-session";
+import { createLogger } from "../src/logger";
+import { TOOL_FILLER_LINE } from "../src/prompt";
+import {
+  FakeAsr,
+  FakeLlm,
+  type FakeLlmOptions,
+  FakeTts,
+  FakeTtsStream,
+  sleep,
+} from "../src/providers/fake";
+import { FakeSms } from "../src/providers/sms/fake";
+import type { LlmMessage } from "../src/providers/types";
+import { type BookingStore, demoTenant, MemoryBookingStore } from "../src/tools/booking-store";
+import { MemoryTurnStore } from "../src/turn-store";
+import { callerTurn, FakeTransport, silence, speak, waitFor } from "./voice-helpers";
+
+// ADR 0008: templated answers replace the model round after an unambiguous
+// availability result or a confirmed booking with its text sent.
+
+const SATURDAY = "2030-06-08"; // far enough ahead to stay in the future
+const CHECK = {
+  name: "check_availability",
+  input: { service: "haircut", date: SATURDAY, requested_start: "10:00" },
+};
+
+let open: CallSession | undefined;
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await open?.end();
+  open = undefined;
+});
+
+async function setup(o: {
+  llm: FakeLlmOptions;
+  templated?: boolean;
+  bookings?: BookingStore;
+  sms?: FakeSms;
+  transcripts?: string[];
+  toolFillerMs?: number;
+  msPerChar?: number;
+}) {
+  const transport = new FakeTransport();
+  const llm = new FakeLlm({ firstTokenDelayMs: 5, tokenDelayMs: 1, ...o.llm });
+  const tts = new FakeTts({ msPerChar: o.msPerChar ?? 5 });
+  const store = new MemoryTurnStore();
+  const session = new CallSession({
+    tenantId: DEMO_TENANT_ID,
+    providers: { mode: "fake", asr: new FakeAsr({ transcripts: o.transcripts }), llm, tts },
+    store,
+    transport,
+    log: createLogger("silent"),
+    playbackTailMs: 0,
+    tools: {
+      bookings:
+        o.bookings ?? new MemoryBookingStore([demoTenant(DEMO_TENANT_ID, DEMO_BUSINESS_CONFIG)]),
+      sms: o.sms ?? new FakeSms(),
+    },
+    toolFillerMs: o.toolFillerMs ?? 0,
+    templatedAnswers: o.templated ?? true,
+  });
+  await session.start();
+  open = session;
+  return { session, transport, llm, tts, store };
+}
+
+const completed = (t: FakeTransport) =>
+  t.timings().filter((m) => m.endReason === "completed").length;
+
+const said = (t: FakeTransport, turnIdx: number) =>
+  t
+    .messages("agent.text")
+    .filter((m) => m.turnIdx === turnIdx)
+    .map((m) => m.delta)
+    .join("");
+
+const shape = (messages: LlmMessage[] | undefined) =>
+  messages?.map((m) =>
+    typeof m.content === "string" ? m.role : `${m.role}:${m.content.map((b) => b.type).join("+")}`,
+  );
+
+const lastIsToolResult = (messages: LlmMessage[]) => {
+  const last = messages.at(-1);
+  return Array.isArray(last?.content) && last.content.at(-1)?.type === "tool_result";
+};
+
+/** Checks availability with a requested time; answers in words after the result. */
+const availabilityScript: FakeLlmOptions["script"] = (request) =>
+  lastIsToolResult(request.messages)
+    ? { text: "The model says ten is open." }
+    : { text: "Let me check.", toolCalls: [CHECK] };
+
+/** A store whose availability lookups take `delayMs`. */
+class SlowStore extends MemoryBookingStore {
+  constructor(private readonly delayMs: number) {
+    super([demoTenant(DEMO_TENANT_ID, DEMO_BUSINESS_CONFIG)]);
+  }
+  override async confirmedBetween(...args: Parameters<MemoryBookingStore["confirmedBetween"]>) {
+    await sleep(this.delayMs);
+    return super.confirmedBetween(...args);
+  }
+}
+
+describe("templated availability answer", () => {
+  it("makes exactly one LLM call and records a consistent history", async () => {
+    const { session, transport, llm, tts, store } = await setup({
+      llm: { script: availabilityScript },
+      transcripts: ["A haircut Saturday at ten?", "Thanks, that's all."],
+    });
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 1, { label: "templated answer" });
+    expect(llm.requests).toHaveLength(1);
+    expect(said(transport, 1)).toBe(
+      "Let me check. Good news, 10 AM on Saturday, June 8 is open for a haircut. Can I get your name and a mobile number for the text confirmation?",
+    );
+    expect(tts.streams[0]?.pushed).toEqual([
+      "Let me check.",
+      "Good news, 10 AM on Saturday, June 8 is open for a haircut.",
+      "Can I get your name and a mobile number for the text confirmation?",
+    ]);
+    await session.idle();
+    expect(store.turns[1]?.latencyDetails?.answer_path).toBe("templated");
+    expect(store.turns[1]?.text).toBe(said(transport, 1));
+
+    // The next model turn sees the template as the assistant's answer.
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 2, { label: "next turn" });
+    const next = llm.requests[1]?.messages;
+    expect(shape(next)).toEqual([
+      "user",
+      "assistant:text+tool_use",
+      "user:tool_result",
+      "assistant",
+      "user",
+    ]);
+    expect(next?.[3]?.content).toBe(
+      "Good news, 10 AM on Saturday, June 8 is open for a haircut. Can I get your name and a mobile number for the text confirmation?",
+    );
+  });
+
+  it("offers alternatives when the requested time is taken", async () => {
+    const bookings = new MemoryBookingStore([demoTenant(DEMO_TENANT_ID, DEMO_BUSINESS_CONFIG)]);
+    const tenant = await bookings.getTenant(DEMO_TENANT_ID);
+    const start = new Date(`${SATURDAY}T14:00:00Z`); // 10 AM in Indianapolis (EDT)
+    await bookings.createBooking({
+      tenantId: DEMO_TENANT_ID,
+      callId: null,
+      customerName: "Other",
+      customerPhone: "+13175550199",
+      service: "haircut",
+      startAt: start,
+      endAt: new Date(start.getTime() + 30 * 60_000),
+      idempotencyKey: "taken",
+    });
+    expect(tenant?.timeZone).toBe("America/Indiana/Indianapolis");
+    const { session, transport, llm } = await setup({
+      llm: { script: availabilityScript },
+      bookings,
+    });
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 1);
+    expect(llm.requests).toHaveLength(1);
+    expect(said(transport, 1)).toBe(
+      "Let me check. Sorry, 10 AM on Saturday, June 8 isn't available for a haircut. I can offer 9:30 AM or 10:30 AM instead. Would either work for you?",
+    );
+  });
+
+  it("makes two LLM calls when the result is not unambiguous", async () => {
+    const script: FakeLlmOptions["script"] = (request) =>
+      lastIsToolResult(request.messages)
+        ? { text: "Saturday has openings all day." }
+        : {
+            toolCalls: [
+              { name: "check_availability", input: { service: "haircut", date: SATURDAY } },
+            ],
+          };
+    const { session, transport, llm, store } = await setup({ llm: { script } });
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 1);
+    expect(llm.requests).toHaveLength(2);
+    expect(said(transport, 1)).toBe("Saturday has openings all day.");
+    await session.idle();
+    expect(store.turns[1]?.latencyDetails?.answer_path).toBe("model");
+  });
+
+  it("records each request's token usage on the turn", async () => {
+    const script: FakeLlmOptions["script"] = (request) =>
+      lastIsToolResult(request.messages)
+        ? { text: "Saturday has openings all day." }
+        : {
+            toolCalls: [
+              { name: "check_availability", input: { service: "haircut", date: SATURDAY } },
+            ],
+          };
+    const usage = (i: number) => ({
+      input_tokens: 10 + i,
+      cache_read_input_tokens: i * 100,
+      cache_creation_input_tokens: 5,
+    });
+    const { session, transport, store } = await setup({ llm: { script, usage } });
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 1);
+    await session.idle();
+    expect(store.turns[1]?.latencyDetails?.llm_usage).toEqual([usage(0), usage(1)]);
+  });
+
+  it("TEMPLATED_AVAILABILITY=false keeps the model round", async () => {
+    const { session, transport, llm } = await setup({
+      llm: { script: availabilityScript },
+      templated: false,
+    });
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 1);
+    expect(llm.requests).toHaveLength(2);
+    expect(said(transport, 1)).toBe("Let me check. The model says ten is open.");
+  });
+
+  it("leaves availability to the model once the caller has given a phone number", async () => {
+    const { session, transport, llm } = await setup({
+      llm: { script: availabilityScript },
+      transcripts: ["Haircut Saturday at ten, I'm Sam at 317 555 0100."],
+    });
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 1);
+    expect(llm.requests).toHaveLength(2);
+  });
+
+  it("barge-in during the templated answer stops it and keeps the history consistent", async () => {
+    const script: FakeLlmOptions["script"] = (request, index) =>
+      index === 0 ? (availabilityScript?.(request, index) ?? {}) : { text: "Sure." };
+    const { session, transport, llm, tts } = await setup({
+      llm: { script },
+      transcripts: ["A haircut Saturday at ten?", "Wait, make it a beard trim."],
+      msPerChar: 55,
+    });
+    callerTurn(session);
+    await waitFor(() => session.state === "speaking" && said(transport, 1).includes("Good news"), {
+      label: "templated answer playing",
+    });
+    speak(session, 400);
+    expect(transport.messages("playback.stop")).toHaveLength(1);
+    expect(transport.timings()[0]).toMatchObject({ endReason: "barge_in", interrupted: true });
+    expect(tts.streams[0]?.cancelled).toBe(true);
+
+    await session.idle();
+    silence(session, 600);
+    await waitFor(() => completed(transport) === 1, { label: "answer after barge-in" });
+    expect(llm.requests).toHaveLength(2);
+    const history = llm.requests[1]?.messages ?? [];
+    expect(shape(history)).toEqual([
+      "user",
+      "assistant:text+tool_use",
+      "user:tool_result",
+      "assistant",
+      "user",
+    ]);
+    // Every tool call has its result, and roles alternate.
+    expect(history.map((m) => m.role)).toEqual(["user", "assistant", "user", "assistant", "user"]);
+    expect(history.at(-1)?.content).toBe("Wait, make it a beard trim.");
+  });
+});
+
+describe("templated booking confirmation", () => {
+  const BOOK = {
+    service: "haircut",
+    start: `${SATURDAY}T10:00`,
+    customer_name: "Sam Lee",
+    customer_phone: "317 555 0100",
+  };
+  /** Books, texts, then answers in words (three model rounds without templates). */
+  const bookingScript: FakeLlmOptions["script"] = (request) => {
+    const last = request.messages.at(-1);
+    const result =
+      Array.isArray(last?.content) && last.content.at(-1)?.type === "tool_result"
+        ? (JSON.parse((last.content.at(-1) as { content: string }).content) as Record<
+            string,
+            unknown
+          >)
+        : null;
+    if (!result) return { toolCalls: [{ name: "book_appointment", input: BOOK }] };
+    if (typeof result.booking_id === "string" && result.ok) {
+      return {
+        text: "Thanks, Sam.",
+        toolCalls: [{ name: "send_sms_confirmation", input: { booking_id: result.booking_id } }],
+      };
+    }
+    return { text: "The model confirms." };
+  };
+
+  it("skips the final model round after a successful booking and text", async () => {
+    const { session, transport, llm, store } = await setup({ llm: { script: bookingScript } });
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 1);
+    expect(llm.requests).toHaveLength(2);
+    expect(said(transport, 1)).toBe(
+      "Thanks, Sam. You're all set, Sam: a haircut on Saturday, June 8 at 10 AM. A confirmation text is on its way to your mobile. Is there anything else I can help with?",
+    );
+    await session.idle();
+    expect(store.turns[1]?.latencyDetails?.answer_path).toBe("templated");
+  });
+
+  it("keeps the model round when the text fails", async () => {
+    const { session, transport, llm } = await setup({
+      llm: { script: bookingScript },
+      sms: new FakeSms({ fail: true }),
+    });
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 1);
+    expect(llm.requests).toHaveLength(3);
+    expect(said(transport, 1)).toBe("Thanks, Sam. The model confirms.");
+  });
+});
+
+describe("filler with templated answers", () => {
+  /** Release time of every TTS push, in order. */
+  function recordPushes() {
+    const pushes: { text: string; at: number }[] = [];
+    const original = FakeTtsStream.prototype.push;
+    vi.spyOn(FakeTtsStream.prototype, "push").mockImplementation(function (
+      this: FakeTtsStream,
+      text: string,
+    ) {
+      pushes.push({ text, at: Date.now() });
+      original.call(this, text);
+    });
+    return pushes;
+  }
+
+  const silentCheck: FakeLlmOptions["script"] = (request) =>
+    lastIsToolResult(request.messages) ? { text: "The model answers." } : { toolCalls: [CHECK] };
+
+  it("does not play the filler when the templated answer is ready first", async () => {
+    // The model uses the whole silence budget before asking for availability,
+    // which would start the filler at once without templates.
+    const pushes = recordPushes();
+    const { session, transport, llm } = await setup({
+      llm: { script: silentCheck, firstTokenDelayMs: 85 },
+      toolFillerMs: 50,
+    });
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 1);
+    expect(llm.requests).toHaveLength(1);
+    expect(pushes.map((p) => p.text)).not.toContain(TOOL_FILLER_LINE);
+    expect(transport.timings()[0]).toMatchObject({ fillerSpoken: false });
+  });
+
+  it("still plays the early filler when the result needs the model", async () => {
+    const script: FakeLlmOptions["script"] = (request) =>
+      lastIsToolResult(request.messages)
+        ? { text: "Saturday is wide open." }
+        : {
+            toolCalls: [
+              { name: "check_availability", input: { service: "haircut", date: SATURDAY } },
+            ],
+          };
+    const pushes = recordPushes();
+    const { session, transport } = await setup({
+      llm: { script, firstTokenDelayMs: 85 },
+      toolFillerMs: 50,
+    });
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 1);
+    expect(pushes.map((p) => p.text)).toEqual([TOOL_FILLER_LINE, "Saturday is wide open."]);
+  });
+
+  it(`never releases the answer within ${FILLER_GAP_MS} ms of the filler`, async () => {
+    // The filler fires 100 ms into a 150 ms lookup, just before the answer is ready.
+    const pushes = recordPushes();
+    const { session, transport, llm } = await setup({
+      llm: { script: silentCheck },
+      bookings: new SlowStore(150),
+      toolFillerMs: 100,
+    });
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 1, { timeoutMs: 5000 });
+    expect(llm.requests).toHaveLength(1);
+    const [filler, answer] = pushes;
+    expect(filler?.text).toBe(TOOL_FILLER_LINE);
+    expect(answer?.text).toMatch(/^Good news/);
+    expect((answer?.at ?? 0) - (filler?.at ?? 0)).toBeGreaterThanOrEqual(FILLER_GAP_MS);
+  });
+});

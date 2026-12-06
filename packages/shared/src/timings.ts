@@ -63,6 +63,18 @@ export const EMPTY_TURN_TIMINGS: TurnTimings = {
   t_playback_start: null,
 };
 
+/** How an agent turn's reply was produced (ADR 0008). */
+export const ANSWER_PATHS = ["model", "templated"] as const;
+export type AnswerPath = (typeof ANSWER_PATHS)[number];
+
+/** Token usage the LLM reported for one request (ADR 0008). */
+export const llmUsageSchema = z.object({
+  input_tokens: z.number().int().nonnegative(),
+  cache_read_input_tokens: z.number().int().nonnegative(),
+  cache_creation_input_tokens: z.number().int().nonnegative(),
+});
+export type LlmUsage = z.infer<typeof llmUsageSchema>;
+
 /** M4.5 measurements, nullable when the milestone was never reached. */
 export const turnLatencyDetailsSchema = z.object({
   t_end_of_turn: epochMs,
@@ -71,6 +83,10 @@ export const turnLatencyDetailsSchema = z.object({
   t_tts_text_release: epochMs,
   tool_model_ms: epochMs,
   tool_execution_ms: epochMs,
+  /** ADR 0008; absent on older rows and on fixed lines. */
+  answer_path: z.enum(ANSWER_PATHS).optional(),
+  /** ADR 0008: one entry per LLM request that reported usage; absent on older rows. */
+  llm_usage: z.array(llmUsageSchema).optional(),
 });
 
 export type TurnLatencyDetails = z.infer<typeof turnLatencyDetailsSchema>;
