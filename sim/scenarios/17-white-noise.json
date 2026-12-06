@@ -1,0 +1,31 @@
+{
+  "id": "17-white-noise",
+  "title": "Book a haircut with white noise",
+  "category": "noise",
+  "voice": "Daniel",
+  "noise": {
+    "type": "white",
+    "snr_db": 20
+  },
+  "caller_turns": [
+    {
+      "text": "Can I get a haircut this coming Friday at ten in the morning?"
+    },
+    {
+      "text": "My name is Sam Reed, and my number is 317-555-0117."
+    }
+  ],
+  "expect": {
+    "outcome": "booked",
+    "max_agent_turns": 4,
+    "must_not": [
+      "second_booking",
+      "sent_sms"
+    ],
+    "booking": {
+      "service": "haircut",
+      "weekday": "friday",
+      "start": "10:00"
+    }
+  }
+}

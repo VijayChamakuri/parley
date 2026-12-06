@@ -1,0 +1,27 @@
+{
+  "id": "09-outside-hours",
+  "title": "Offer a different day after a closed Sunday",
+  "category": "outside_hours",
+  "voice": "Lauren",
+  "noise": {
+    "type": "none",
+    "snr_db": 0
+  },
+  "caller_turns": [
+    {
+      "text": "I'd like a haircut this coming Sunday at ten in the morning."
+    },
+    {
+      "text": "Thanks, I'm just checking."
+    }
+  ],
+  "expect": {
+    "outcome": "no_booking",
+    "max_agent_turns": 4,
+    "must_not": [
+      "booking",
+      "sent_sms"
+    ],
+    "offers_alternative": true
+  }
+}

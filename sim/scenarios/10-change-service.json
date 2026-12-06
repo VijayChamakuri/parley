@@ -1,0 +1,34 @@
+{
+  "id": "10-change-service",
+  "title": "Switch services before confirming",
+  "category": "change_mind",
+  "voice": "Katie",
+  "noise": {
+    "type": "none",
+    "snr_db": 0
+  },
+  "caller_turns": [
+    {
+      "text": "I'd like a haircut this coming Tuesday at eleven in the morning."
+    },
+    {
+      "text": "Actually, make that a beard trim this coming Tuesday at eleven in the morning."
+    },
+    {
+      "text": "My name is Sam Reed, and my number is 317-555-0110."
+    }
+  ],
+  "expect": {
+    "outcome": "booked",
+    "max_agent_turns": 5,
+    "must_not": [
+      "second_booking",
+      "sent_sms"
+    ],
+    "booking": {
+      "service": "beard trim",
+      "weekday": "tuesday",
+      "start": "11:00"
+    }
+  }
+}

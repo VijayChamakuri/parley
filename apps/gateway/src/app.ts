@@ -6,9 +6,12 @@ import { createRecordingStore, type RecordingStore } from "@parley/recordings";
 import { TWILIO_MEDIA_PATH, TWILIO_VOICE_PATH } from "@parley/shared";
 import Fastify, { type FastifyBaseLogger, type FastifyInstance, LogController } from "fastify";
 import type { Logger } from "pino";
+import { readScenario } from "./bench/scenarios";
+import { prepareSimulationTenant, simulationTenantId } from "./bench/sim-tenant";
 import { CallSession, type CallSessionOptions } from "./call-session";
 import { type Config, parseMediaConfig, parsePhoneConfig } from "./config";
 import { createProviders, createSms } from "./providers/router";
+import { FakeSms } from "./providers/sms/fake";
 import type { SmsProvider } from "./providers/sms/types";
 import type { Providers } from "./providers/types";
 import { type CallSessionFactory, handleSession } from "./session";
@@ -99,21 +102,36 @@ export async function buildApp({
       config,
     );
   const sms = sessions.sms ?? createSms(config);
-  const makeSession: CallSessionFactory = (transport, log, phone) =>
-    new CallSession({
-      // Until M5 every call belongs to the demo tenant.
-      tenantId: DEMO_TENANT_ID,
-      providers: sessions.providers?.() ?? createProviders(config),
+  const makeSession: CallSessionFactory = (transport, log, phone) => {
+    const simulation = phone?.simulation;
+    const scenario =
+      simulation?.mode === "fake" && simulation.scenario
+        ? readScenario(simulation.scenario)
+        : undefined;
+    const tenantId =
+      phone && simulation ? simulationTenantId(phone.providerCallId) : DEMO_TENANT_ID;
+    return new CallSession({
+      tenantId,
+      providers: sessions.providers?.() ?? createProviders(config, scenario),
       store,
       transport,
       log,
       bargeInMinWords: config.BARGE_IN_MIN_WORDS,
       bargeInOnsetWindowMs: config.BARGE_IN_ONSET_WINDOW_MS,
-      tools: { bookings, sms },
+      tools: { bookings, sms: simulation ? new FakeSms() : sms },
       toolFillerMs: config.TOOL_FILLER_MS,
       ...sessions.options,
       phone,
+      prepareTenant: simulation
+        ? () =>
+            prepareSimulationTenant(
+              db,
+              tenantId,
+              simulation.fixture === "slot_taken" || scenario?.category === "slot_taken",
+            )
+        : undefined,
     });
+  };
 
   app.get("/v1/session", { websocket: true }, (socket, req) => {
     handleSession(socket, req.log, makeSession);
@@ -176,13 +194,17 @@ export async function buildApp({
         secret: mediaConfig.data.TWILIO_STREAM_TOKEN_SECRET,
         maxCallMs: config.MAX_CALL_SECONDS * 1000,
         makeSession,
-        saveRecording: async (callId, { wav, durationMs }) => {
+        providerMode: config.PARLEY_PROVIDERS,
+        simulationAllowed:
+          req.headers["cf-connecting-ip"] === undefined &&
+          ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? ""),
+        saveRecording: async (callId, tenantId, { wav, durationMs }) => {
           const storageKey = `${callId}.wav`;
           await recordings.write(storageKey, wav);
           await db
             .insert(schema.recordings)
             .values({
-              tenantId: DEMO_TENANT_ID,
+              tenantId,
               callId,
               storage: recordings.storage,
               storageKey,

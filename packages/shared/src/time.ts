@@ -157,3 +157,10 @@ export function spokenDate(date: string): string {
     day: "numeric",
   }).format(new Date(Date.UTC(y ?? 0, (m ?? 1) - 1, d ?? 1)));
 }
+
+/** The next occurrence of a weekday strictly after a local date. */
+export function nextWeekday(date: string, weekday: Weekday): string {
+  const from = WEEKDAYS.indexOf(weekdayOf(date));
+  const to = WEEKDAYS.indexOf(weekday);
+  return addDays(date, ((to - from + 6) % 7) + 1);
+}

@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^\\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "category": {
+      "type": "string",
+      "enum": [
+        "booking",
+        "availability",
+        "slot_taken",
+        "outside_hours",
+        "change_mind",
+        "barge_in",
+        "long_pause",
+        "noise",
+        "hang_up"
+      ]
+    },
+    "voice": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "noise": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "none",
+            "white",
+            "pink",
+            "babble"
+          ]
+        },
+        "snr_db": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 40
+        }
+      },
+      "required": [
+        "type",
+        "snr_db"
+      ],
+      "additionalProperties": false
+    },
+    "caller_turns": {
+      "minItems": 1,
+      "maxItems": 8,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "pause_before_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 6000
+          },
+          "barge_in_after_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 6000
+          },
+          "pause_mid_ms": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 2000
+          },
+          "hang_up_after": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "expect": {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "booked",
+            "no_booking",
+            "abandoned"
+          ]
+        },
+        "booking": {
+          "type": "object",
+          "properties": {
+            "service": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "weekday": {
+              "type": "string",
+              "enum": [
+                "monday",
+                "tuesday",
+                "wednesday",
+                "thursday",
+                "friday",
+                "saturday",
+                "sunday"
+              ]
+            },
+            "start": {
+              "type": "string",
+              "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+            }
+          },
+          "required": [
+            "service",
+            "weekday",
+            "start"
+          ],
+          "additionalProperties": false
+        },
+        "max_agent_turns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        },
+        "must_not": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "second_booking",
+              "booking",
+              "sent_sms"
+            ]
+          }
+        },
+        "offers_alternative": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "outcome",
+        "max_agent_turns",
+        "must_not"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "id",
+    "title",
+    "category",
+    "voice",
+    "noise",
+    "caller_turns",
+    "expect"
+  ],
+  "additionalProperties": false
+}

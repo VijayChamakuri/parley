@@ -1,9 +1,15 @@
 import {
   type AudioFormat,
+  addDays,
   audioSampleRate,
+  DEMO_BUSINESS_CONFIG,
   type EotTrigger,
+  nextWeekday,
   pcmBytesToInt16,
   spokenTime,
+  WEEKDAY_NAMES,
+  WEEKDAYS,
+  weekdayOf,
 } from "@parley/shared";
 import { decodeMulaw, encodeMulaw } from "../audio/mulaw";
 import { EndOfTurnGate, type Schedule } from "./end-of-turn";
@@ -451,6 +457,115 @@ export function bookingDemoScript(request: LlmRequest): FakeLlmStep {
   }
   if (/thanks|that's all/i.test(said)) return { text: "You're welcome. Have a great day!" };
   return { text: "Thanks for calling Demo Barbershop. How can I help you today?" };
+}
+
+// Scenario fakes understand only the small vocabulary in the checked-in scripts.
+// Expectations stay in the scorer. This fake still goes through the real tools.
+function scenarioAppointment(text: string, request: LlmRequest) {
+  const service = DEMO_BUSINESS_CONFIG.services
+    .toSorted((a, b) => b.name.length - a.name.length)
+    .find((entry) => text.toLowerCase().includes(entry.name))?.name;
+  const weekday = WEEKDAYS.find((day) =>
+    text.toLowerCase().includes(WEEKDAY_NAMES[day].toLowerCase()),
+  );
+  const today = /(\d{4}-\d{2}-\d{2}) \(today\)/.exec(request.systemContext ?? "")?.[1];
+  if (!service || !weekday || !today) return undefined;
+  const word = /\bat (nine|ten|eleven|noon|one|two|three)\b/i.exec(text)?.[1]?.toLowerCase();
+  const times: Record<string, string> = {
+    nine: "09:00",
+    ten: "10:00",
+    eleven: "11:00",
+    noon: "12:00",
+    one: "13:00",
+    two: "14:00",
+    three: "15:00",
+  };
+  return { service, day: nextWeekday(today, weekday), time: word ? times[word] : undefined };
+}
+
+export function scenarioBookingScript(request: LlmRequest): FakeLlmStep {
+  const said = lastUserText(request.messages);
+  let appointment: ReturnType<typeof scenarioAppointment>;
+  for (let end = request.messages.length; end > 0 && !appointment; end--) {
+    appointment = scenarioAppointment(lastUserText(request.messages.slice(0, end)), request);
+  }
+
+  if (said) {
+    if (/just checking|don't (?:want to )?book|that's enough/i.test(said)) {
+      return { text: "Of course. Thanks for checking with us today." };
+    }
+    const phone = /(\+?\d[\d\s().-]{8,}\d)/.exec(said)?.[1];
+    const name = /my name is ([A-Za-z]+(?: [A-Za-z]+)?)/i.exec(said)?.[1];
+    if (appointment && phone && name) {
+      return {
+        toolCalls: [
+          {
+            name: "book_appointment",
+            input: {
+              service: appointment.service,
+              start: `${appointment.day}T${appointment.time ?? "09:00"}`,
+              customer_name: name,
+              customer_phone: phone,
+            },
+          },
+        ],
+      };
+    }
+    if (appointment) {
+      return {
+        toolCalls: [
+          {
+            name: "check_availability",
+            input: {
+              service: appointment.service,
+              date: appointment.day,
+            },
+          },
+        ],
+      };
+    }
+    return { text: "How can I help with an appointment today?" };
+  }
+
+  const latest = lastToolResults(request.messages).at(-1);
+  if (!latest) return { text: "Thanks for calling the shop today." };
+  if (latest.name === "book_appointment") {
+    return latest.result.ok
+      ? {
+          toolCalls: [
+            { name: "send_sms_confirmation", input: { booking_id: latest.result.booking_id } },
+          ],
+        }
+      : { text: "I couldn't book that opening. Would another time work for you?" };
+  }
+  if (latest.name === "send_sms_confirmation") {
+    return { text: "Your appointment is booked. Thanks for calling today." };
+  }
+  if (!appointment) return { text: "What service did you want to check?" };
+
+  const free = (latest.result.free_starts as string[] | undefined) ?? [];
+  if (!free.length && latest.result.date === appointment.day) {
+    let day = addDays(appointment.day, 1);
+    while (!DEMO_BUSINESS_CONFIG.weeklyHours[weekdayOf(day)].length) day = addDays(day, 1);
+    return {
+      toolCalls: [
+        { name: "check_availability", input: { service: appointment.service, date: day } },
+      ],
+    };
+  }
+  const first = free[0];
+  if (!first) return { text: "I can't find an opening. Would another day work for you?" };
+  if (
+    latest.result.date !== appointment.day ||
+    (appointment.time && !free.includes(appointment.time))
+  ) {
+    return {
+      text: `That slot is unavailable. I can offer ${spokenTime(first)} instead. Would that work for you?`,
+    };
+  }
+  return {
+    text: `There's an opening at ${spokenTime(appointment.time ?? first)}. If you'd like to book it, can I get your name and mobile number?`,
+  };
 }
 
 // ---- TTS: a quiet tone whose length follows the text ----------------------
