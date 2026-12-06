@@ -39,6 +39,7 @@ describe("Stripe events", () => {
     id: "evt_1",
     type,
     livemode,
+    created: 1_800_000_000,
     data: { object: { customer: "cus_1", status, metadata: { tenant_id: TENANT } } },
   });
 
@@ -48,6 +49,7 @@ describe("Stripe events", () => {
       tenantId: TENANT,
       status: "past_due",
       customerId: "cus_1",
+      eventCreatedAt: new Date(1_800_000_000_000),
     });
     expect(update(subscription("customer.subscription.deleted", "active"))?.status).toBe(
       "canceled",
@@ -60,6 +62,7 @@ describe("Stripe events", () => {
         id: "evt_2",
         type: "checkout.session.completed",
         livemode: false,
+        created: 1_800_000_000,
         data: {
           object: {
             client_reference_id: TENANT,

@@ -38,30 +38,39 @@ export interface SubscriptionUpdate {
   customerId: string | null;
   /** The owner who acted (fake checkout), or null for a webhook. */
   userId?: string | null;
+  /** Stripe's `created` time for the event; an event older than the last applied one is ignored. */
+  eventCreatedAt: Date;
 }
 
-export type ApplyResult = "applied" | "duplicate" | "unknown_tenant";
+export type ApplyResult = "applied" | "duplicate" | "stale" | "unknown_tenant";
 
 /**
  * Record a subscription change once per event id: a redelivered event changes
- * nothing. Writes a billing_change audit row with codes only.
+ * nothing. Stripe does not deliver events in order, so an event created
+ * before the last applied one is recorded but changes nothing ("stale", M6).
+ * Writes a billing_change audit row with codes only.
  */
 export async function applySubscriptionUpdate(
   sql: Sql,
   update: SubscriptionUpdate,
 ): Promise<ApplyResult> {
   return withTenantSql(sql, update.tenantId, async (tx) => {
-    const [tenant] = await tx`select id from tenants where id = ${update.tenantId}`;
+    // Row lock: concurrent deliveries for one tenant apply one at a time.
+    const [tenant] = await tx<{ id: string; last: Date | null }[]>`
+      select id, subscription_event_at as last from tenants
+      where id = ${update.tenantId} for update`;
     if (!tenant) return "unknown_tenant";
     const inserted = await tx`
-      insert into stripe_events (event_id, tenant_id, type)
-      values (${update.eventId}, ${update.tenantId}, ${update.eventType})
+      insert into stripe_events (event_id, tenant_id, type, event_created_at)
+      values (${update.eventId}, ${update.tenantId}, ${update.eventType}, ${update.eventCreatedAt})
       on conflict (event_id) do nothing`;
     if (inserted.count === 0) return "duplicate";
+    if (tenant.last && update.eventCreatedAt < tenant.last) return "stale";
     const plan = planFor(update.status);
     await tx`
       update tenants
       set subscription_status = ${update.status}, plan = ${plan},
+          subscription_event_at = ${update.eventCreatedAt},
           stripe_customer_id = coalesce(${update.customerId}, stripe_customer_id)
       where id = ${update.tenantId}`;
     await writeAudit(tx, {
