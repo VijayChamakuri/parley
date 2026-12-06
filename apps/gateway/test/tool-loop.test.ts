@@ -116,6 +116,13 @@ describe("booking call end to end (fake providers, real Postgres)", () => {
       ["book_appointment", true],
       ["send_sms_confirmation", true],
     ]);
+    const first = transport
+      .messages("agent.text")
+      .filter((m) => m.turnIdx === 1)
+      .map((m) => m.delta)
+      .join("");
+    // Text from two LLM rounds (before and after the tool) reads as one reply.
+    expect(first).toMatch(/^Let me check Saturday for you\. Good news, Saturday/);
     const reply = transport
       .messages("agent.text")
       .filter((m) => m.turnIdx === 3)
