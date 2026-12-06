@@ -217,3 +217,16 @@ A second signal exits at once with status 1.
 - **Latency:** this round changes nothing. It stays an open risk (real-06 turn p50 2256 ms, n = 42).
 - **Status page:** there is no hosted status page, alerting or paging.
 - **Voicemail notifications:** nobody is notified of a new voicemail by email or SMS; owners see it in the dashboard.
+
+## Outcome: load-m6
+
+Vijay's run, committed as [results/m6-load-load-m6.json](../../results/m6-load-load-m6.json): `pnpm load --run-id load-m6 --steps 1,25,50,100,150,200,300` at `a48b5cd` (clean tree), on Apple M2, 8 cores, 8 GB, darwin 27.3.0, Node v24.19.0. It measures the gateway with fake providers, not provider rate limits, provider latency, network or real telephony.
+
+**Capacity: 150 concurrent calls** (`capacity_is_lower_bound: false`): the 150-call step passed, and the next step failed.
+
+- **Baseline:** the 1-call step had turn latency p50 450 ms and p95 459 ms (n = 3), so the p95 limit for every step was 459 + 250 = 709 ms.
+- **At 150 calls:** all 150 calls completed, turn latency p50 428 ms and p95 508 ms (n = 450), event-loop lag p99 14.42 ms, CPU mean 58.4% of one core, RSS max 415.2 MB.
+- **The failing step, 200 calls:** all 200 calls completed and event-loop lag p99 was 31.56 ms, within 50 ms. But turn latency p95 was 936 ms (p50 431 ms, n = 600), over the 709 ms limit, so it failed `turn_latency_p95`. CPU mean was 64.3% and max 110.7% of one core, which is consistent with the gateway's main thread running short of CPU at that load. The JSON does not record the cause directly.
+- **Not run:** the 300-call step, because the load test stops at the first failing step.
+
+`MAX_CONCURRENT_CALLS` stays 20, as decided above; this result is on one development machine with fake providers, and a pilot's limit will also depend on the providers' own concurrency limits.
