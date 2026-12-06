@@ -6,6 +6,10 @@ import type { TtsEvents, TtsProvider, TtsStream } from "./types";
 // Cartesia streaming TTS over its WebSocket API. One socket per call, opened
 // at call start; one context per agent turn. Each sentence is sent as a continuation
 // on the turn's context; cancel() sends {context_id, cancel: true}.
+//
+// If the socket closes or errors, only the contexts in flight on it fail, and
+// the next send opens a new socket (messages queue until it is open). Events
+// from a replaced socket are ignored. close() ends the call and never reconnects.
 
 const URL = "wss://api.cartesia.ai/tts/websocket";
 export const CARTESIA_VERSION = "2026-08-14";
@@ -28,13 +32,17 @@ interface CartesiaMessage {
 export class CartesiaTts implements TtsProvider {
   readonly name = "cartesia";
   private ws: WebSocket | null = null;
+  /** Messages waiting for the current socket to open. */
   private outbox: { contextId: string; json: string }[] = [];
+  /** Contexts that have sent on (or queued for) the current socket. */
+  private inFlight = new Set<string>();
+  private closed = false;
   private readonly contexts = new Map<string, CartesiaStream>();
 
   constructor(private readonly options: CartesiaOptions) {}
 
   warmUp(): void {
-    if (!this.ws) this.connect();
+    if (!this.ws && !this.closed) this.connect();
   }
 
   start(events: TtsEvents, format: AudioFormat): TtsStream {
@@ -44,22 +52,25 @@ export class CartesiaTts implements TtsProvider {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     for (const ctx of this.contexts.values()) ctx.cancel();
     this.contexts.clear();
     this.outbox = [];
-    this.ws?.close();
+    this.inFlight.clear();
+    // Detach first so this socket's close event is ignored.
+    const ws = this.ws;
     this.ws = null;
+    ws?.close();
   }
 
   /** @internal */
   send(message: { context_id: string }): void {
+    if (this.closed) return;
     const json = JSON.stringify(message);
+    if (!this.ws || this.ws.readyState >= WebSocket.CLOSING) this.connect();
+    this.inFlight.add(message.context_id);
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(json);
-    else if (this.ws?.readyState === WebSocket.CONNECTING) {
-      this.outbox.push({ contextId: message.context_id, json });
-    } else {
-      throw new Error("Cartesia connection is unavailable");
-    }
+    else this.outbox.push({ contextId: message.context_id, json });
   }
 
   /** @internal */
@@ -81,14 +92,19 @@ export class CartesiaTts implements TtsProvider {
       handshakeTimeout: 5000,
       headers: { "X-API-Key": this.options.apiKey, "Cartesia-Version": CARTESIA_VERSION },
     });
+    this.ws = ws;
+    this.inFlight = new Set();
+    // Every handler checks it still belongs to the current socket.
     ws.on("open", () => {
+      if (this.ws !== ws) return;
       for (const { json } of this.outbox) ws.send(json);
       this.outbox = [];
     });
-    ws.on("message", (data) => this.onMessage(data.toString()));
-    ws.on("error", (error) => this.failAll(new Error(`Cartesia: ${error.message}`)));
-    ws.on("close", () => this.failAll(new Error("Cartesia connection closed")));
-    this.ws = ws;
+    ws.on("message", (data) => {
+      if (this.ws === ws) this.onMessage(data.toString());
+    });
+    ws.on("error", (error) => this.lost(ws, new Error(`Cartesia: ${error.message}`)));
+    ws.on("close", () => this.lost(ws, new Error("Cartesia connection closed")));
   }
 
   private onMessage(raw: string): void {
@@ -108,9 +124,14 @@ export class CartesiaTts implements TtsProvider {
     if (msg.done || msg.type === "done") ctx.done();
   }
 
-  private failAll(error: Error): void {
+  /** The current socket closed or failed: fail its contexts; the next send reconnects. */
+  private lost(ws: WebSocket, error: Error): void {
+    if (this.ws !== ws) return;
+    this.ws = null;
     this.outbox = [];
-    for (const ctx of this.contexts.values()) ctx.fail(error);
+    const failed = [...this.inFlight];
+    this.inFlight = new Set();
+    for (const id of failed) this.contexts.get(id)?.fail(error);
   }
 }
 
