@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 684" role="img" aria-labelledby="title desc">
+  <title id="title">Turn latency waterfall — real-06</title>
+  <desc id="desc">Nearest-rank median latency by stage. Each row includes its sample count.</desc>
+  <rect width="780" height="684" rx="10" fill="#F7FAFC"/>
+  <g font-family="system-ui,sans-serif" fill="#152D45">
+    <text x="24" y="34" font-size="22" font-weight="700">Turn latency waterfall — real-06</text>
+    <text x="24" y="55" font-size="13">Gateway timings · nearest-rank medians · prompt cache: 57 of 58 requests read from cache (98%), 88% of input tokens</text>
+  </g>
+  <g font-family="system-ui,sans-serif" font-size="14" fill="#152D45">
+    <path d="M260 71 V642" stroke="#A7B6C5" stroke-dasharray="3 3"/>
+    <text x="24" y="94">Speech end to turn decision</text><rect x="260" y="78" width="47" height="22" rx="3" fill="#165D91"/><text x="679" y="94" text-anchor="end">622 ms</text><text x="750" y="94" text-anchor="end">n=44</text>
+    <text x="24" y="138">Turn decision to LLM request</text><rect x="307" y="122" width="2" height="22" rx="3" fill="#06745B"/><text x="679" y="138" text-anchor="end">3 ms</text><text x="750" y="138" text-anchor="end">n=44</text>
+    <text x="24" y="182">LLM request to first text</text><rect x="307" y="166" width="97" height="22" rx="3" fill="#62509F"/><text x="679" y="182" text-anchor="end">1280 ms</text><text x="750" y="182" text-anchor="end">n=42</text>
+    <text x="24" y="226">First text to first TTS release</text><rect x="404" y="210" width="2" height="22" rx="3" fill="#A34D0C"/><text x="679" y="226" text-anchor="end">20 ms</text><text x="750" y="226" text-anchor="end">n=29</text>
+    <text x="24" y="270">TTS release to first audio</text><rect x="405" y="254" width="11" height="22" rx="3" fill="#165D91"/><text x="679" y="270" text-anchor="end">142 ms</text><text x="750" y="270" text-anchor="end">n=61</text>
+    <text x="24" y="314">Transport</text><rect x="416" y="298" width="2" height="22" rx="3" fill="#06745B"/><text x="679" y="314" text-anchor="end">0 ms</text><text x="750" y="314" text-anchor="end">n=61</text>
+    <text x="24" y="358">Tool model rounds</text><rect x="260" y="342" width="117" height="22" rx="3" fill="#4C6073"/><text x="679" y="358" text-anchor="end">1548 ms</text><text x="750" y="358" text-anchor="end">n=35</text>
+    <text x="24" y="402">Tool execution</text><rect x="260" y="386" width="2" height="22" rx="3" fill="#4C6073"/><text x="679" y="402" text-anchor="end">10 ms</text><text x="750" y="402" text-anchor="end">n=35</text>
+    <text x="24" y="446">Total tool time</text><rect x="260" y="430" width="118" height="22" rx="3" fill="#4C6073"/><text x="679" y="446" text-anchor="end">1561 ms</text><text x="750" y="446" text-anchor="end">n=35</text>
+    <text x="24" y="490">Turn: templated answer</text><rect x="260" y="474" width="181" height="22" rx="3" fill="#4C6073"/><text x="679" y="490" text-anchor="end">2397 ms</text><text x="750" y="490" text-anchor="end">n=31</text>
+    <text x="24" y="534">Turn: model answer after a tool</text><rect x="260" y="518" width="127" height="22" rx="3" fill="#4C6073"/><text x="679" y="534" text-anchor="end">1680 ms</text><text x="750" y="534" text-anchor="end">n=4</text>
+    <text x="24" y="578">Turn: no tool</text><rect x="260" y="562" width="139" height="22" rx="3" fill="#4C6073"/><text x="679" y="578" text-anchor="end">1842 ms</text><text x="750" y="578" text-anchor="end">n=7</text>
+    <text x="24" y="622">Time to answer</text><rect x="260" y="606" width="361" height="22" rx="3" fill="#4C6073"/><text x="679" y="622" text-anchor="end">4784 ms</text><text x="750" y="622" text-anchor="end">n=41</text>
+    <text x="24" y="665" font-size="12">Stage medians are computed separately. Tool and whole-turn bars start at zero and can overlap the response stages.</text>
+  </g>
+</svg>

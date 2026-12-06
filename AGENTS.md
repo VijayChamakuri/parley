@@ -86,7 +86,7 @@ The TypeScript type for these fields is `TurnTimings` in `packages/shared`. The 
 
 ## 5. Current state
 
-Every PR updates this section. Last updated by the ASR word recovery and bench date amendment (ADR 0009).
+Every PR updates this section. Last updated by the real-06 publication (ADR 0009 outcome).
 
 M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
 
@@ -103,7 +103,7 @@ M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
 - **M4 real-mode follow-up.** The scorer recognizes alternate-slot questions with a concrete day or time. Availability returns an explicit result for a requested start. Deepgram holds likely incomplete scheduling and contact fragments across pauses. Agent turns that finish without a spoken reply record a provider error.
 - **M4.5 latency round.** ADR 0006 adds per-turn timestamps for the turn decision, model dispatch, first text and TTS release, plus separate tool model and execution times. Benchmark reports group latency by tool usage. Deepgram uses the shorter acoustic endpoint with the continuation guard, and TTS can start on the first substantial clause. Cartesia opens at call start and Anthropic's client is shared across calls. Real-mode verification is pending the owner's real-04 run.
 - **Deepgram Aura voice (ADR 0007).** The month's Cartesia credits are used up, so real mode now speaks with Deepgram Aura (`TTS_PROVIDER=deepgram`, default voice `aura-2-thalia-en`), paid from existing Deepgram credits. Cartesia stays available with `TTS_PROVIDER=cartesia`. Each call records its TTS name and model, and benchmark reports and `BENCHMARKS.md` name each run's TTS. Aura runs are a new baseline: their TTS stage is not comparable with real-02 or real-03 (Cartesia).
-- **Latency round 2 (ADR 0008).** Vijay approved this before M5. The diagnosis of real-04's two failures led to simulator fixes. 15-pause-time's inserted pause had split "Friday", so pauses now go inside a silent run. 19-babble-noise's background voice recited a competing phone number, so babble now uses only lines without digits. The prompt also says to ask for a missing day. With `TEMPLATED_AVAILABILITY` (default true), the gateway speaks a templated answer for an unambiguous availability result, or for a booking whose confirmation text was sent, and skips the next model round. Each Anthropic request also caches the conversation with a breakpoint on its last message. Turns record their answer path and per-request token usage. Benchmark reports add turn latency by path and the cache hit rate. Real-mode verification needs a new committed real run.
+- **Latency round 2 (ADR 0008).** Vijay approved this before M5. The diagnosis of real-04's two failures led to simulator fixes. 15-pause-time's inserted pause had split "Friday", so pauses now go inside a silent run. 19-babble-noise's background voice recited a competing phone number, so babble now uses only lines without digits. The prompt also says to ask for a missing day. With `TEMPLATED_AVAILABILITY` (default true), the gateway speaks a templated answer for an unambiguous availability result, or for a booking whose confirmation text was sent, and skips the next model round. Each Anthropic request also caches the conversation with a breakpoint on its last message. Turns record their answer path and per-request token usage. Benchmark reports add turn latency by path and the cache hit rate. real-06 is the real run that verifies it.
 - **Real-run variance (ADR 0009).** Before real-06, an audit of all 40 real-04 and real-05 calls sorted each failure and near miss into classes. ADR 0009 has the table.
   - **Prompt:** the booking procedure now says:
     - a name and number after an offered time is acceptance;
@@ -124,6 +124,7 @@ M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
   - **Bench date:** `PARLEY_CALENDAR_DATE` pins the date that tools and the system context see, and is allowed only with `PARLEY_BENCH=true`.
   - **Defaults and `pnpm bench`:** `pnpm bench`, `pnpm phone:sim` and `parley-sim run` pin Wednesday 2026-12-09 by default. `pnpm bench` starts a bench gateway, replays and scores the scenarios.
   - **Prompt:** a named day that is today or closed is checked rather than questioned, and a time on the next open day is offered in the same reply.
+- **real-06, the latest real run.** Run at `22df5f4` with the date pinned to 2026-12-09 for the bench, it passed 20/20, with turn latency p50 2256 ms and p95 2969 ms (n = 42). A 9-call check before it passed 9/9, and interim recovery fired in 15-pause-time. See [BENCHMARKS.md](BENCHMARKS.md) and the ADR 0009 outcome section.
 - **Shared recordings package.** Gateway and web use `@parley/recordings`. The tunnel restricts any request with `cf-connecting-ip` to the two Twilio paths regardless of Host.
 
 **Fake vs real:**
@@ -293,7 +294,7 @@ Each milestone is one PR. The next starts when the previous merges.
 - **M2 Tools and dashboard:** calendar booking and SMS confirmation tools (fake by default), calls and turns persisted, Next.js transcript dashboard. Done when a booked appointment from a voice call appears in the dashboard.
 - **M3 Local phone media:** Twilio Media Streams, recording disclosure, gateway-side WAV recordings and dashboard playback. Done when `pnpm phone:sim` runs end to end on Deepgram, Haiku and Cartesia on Vijay’s Mac, with the resulting phone turn and recording in the dashboard. A real phone call and Fly.io deployment are out of scope. Real calls need a paid Twilio account.
 - **M4 Simulator and benchmarks:** 20 scripted caller scenarios with pauses, noise, and interruptions. CI scores all cases with fakes. `BENCHMARKS.md` and its SVGs are generated from committed real reports and show placeholders until a report is available.
-- **M4.5 Latency round:** Vijay approved this before M5. ADR 0006 describes the changes and the real-04 comparison against the committed real-03 baseline. Latency round 2 (ADR 0008), also approved before M5, targets tool turns. The variance round (ADR 0009) prepares real-06, the last real run before M5.
+- **M4.5 Latency round:** Vijay approved this before M5. ADR 0006 describes the changes and the real-04 comparison against the committed real-03 baseline. Latency round 2 (ADR 0008), also approved before M5, targets tool turns. The variance round (ADR 0009) prepared real-06, the last real run before M5, which passed 20/20 (committed in `results/`).
 - **M5 Multi-tenant and compliance:** auth, Postgres row-level security, isolation tests, PII redaction, audit log, retention and deletion, consent disclosure, Stripe.
 - **M6 Pilot hardening:** warm transfer, voicemail, load test with synthetic callers, reconnect and failure handling, OpenTelemetry dashboards, and deployment planning.
 
