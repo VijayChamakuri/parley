@@ -1,4 +1,11 @@
-import { AUDIO_SAMPLE_RATE, type EotTrigger, pcmBytesToInt16, spokenTime } from "@parley/shared";
+import {
+  type AudioFormat,
+  audioSampleRate,
+  type EotTrigger,
+  pcmBytesToInt16,
+  spokenTime,
+} from "@parley/shared";
+import { decodeMulaw, encodeMulaw } from "../audio/mulaw";
 import { EndOfTurnGate, type Schedule } from "./end-of-turn";
 import type {
   AsrEvents,
@@ -85,8 +92,8 @@ export class FakeAsr implements AsrProvider {
 
   constructor(private readonly options: FakeAsrOptions = {}) {}
 
-  start(events: AsrEvents): FakeAsrStream {
-    const stream = new FakeAsrStream(events, this.options);
+  start(events: AsrEvents, format: AudioFormat = "pcm16k"): FakeAsrStream {
+    const stream = new FakeAsrStream(events, this.options, format);
     this.streams.push(stream);
     return stream;
   }
@@ -120,6 +127,7 @@ export class FakeAsrStream implements AsrStream {
   constructor(
     private readonly events: AsrEvents,
     options: FakeAsrOptions,
+    private readonly format: AudioFormat,
   ) {
     const sf = options.speechFinal ?? true;
     this.o = {
@@ -140,8 +148,8 @@ export class FakeAsrStream implements AsrStream {
 
   write(pcm: Uint8Array): void {
     if (this.closed) return;
-    const samples = pcmBytesToInt16(pcm);
-    const frameMs = (samples.length / AUDIO_SAMPLE_RATE) * 1000;
+    const samples = this.format === "mulaw8k" ? decodeMulaw(pcm) : pcmBytesToInt16(pcm);
+    const frameMs = (samples.length / audioSampleRate(this.format)) * 1000;
     const start = this.offsetMs;
     this.offsetMs += frameMs;
 
@@ -466,8 +474,8 @@ export class FakeTts implements TtsProvider {
 
   constructor(private readonly options: FakeTtsOptions = {}) {}
 
-  start(events: TtsEvents): FakeTtsStream {
-    const stream = new FakeTtsStream(events, this.options);
+  start(events: TtsEvents, format: AudioFormat = "pcm16k"): FakeTtsStream {
+    const stream = new FakeTtsStream(events, this.options, format);
     this.streams.push(stream);
     return stream;
   }
@@ -492,6 +500,7 @@ export class FakeTtsStream implements TtsStream {
   constructor(
     private readonly events: TtsEvents,
     private readonly options: FakeTtsOptions,
+    private readonly format: AudioFormat,
   ) {}
 
   push(text: string): void {
@@ -537,8 +546,9 @@ export class FakeTtsStream implements TtsStream {
   private async synthesize(text: string): Promise<void> {
     const msPerChar = this.options.msPerChar ?? 55;
     const chunkMs = this.options.chunkMs ?? 100;
-    const totalSamples = Math.round((text.length * msPerChar * AUDIO_SAMPLE_RATE) / 1000);
-    const chunkSamples = Math.round((chunkMs * AUDIO_SAMPLE_RATE) / 1000);
+    const rate = audioSampleRate(this.format);
+    const totalSamples = Math.round((text.length * msPerChar * rate) / 1000);
+    const chunkSamples = Math.round((chunkMs * rate) / 1000);
     const amplitude = this.options.amplitude ?? 1200;
 
     await sleep(this.options.firstChunkDelayMs ?? 40, this.abort.signal);
@@ -549,11 +559,13 @@ export class FakeTtsStream implements TtsStream {
       for (let i = 0; i < n; i++) {
         // 220 Hz sine, continuous across chunks.
         chunk[i] = Math.round(
-          amplitude * Math.sin((2 * Math.PI * 220 * this.sampleIndex++) / AUDIO_SAMPLE_RATE),
+          amplitude * Math.sin((2 * Math.PI * 220 * this.sampleIndex++) / rate),
         );
       }
       this.chunksEmitted += 1;
-      this.events.onAudio(new Uint8Array(chunk.buffer));
+      this.events.onAudio(
+        this.format === "mulaw8k" ? encodeMulaw(chunk) : new Uint8Array(chunk.buffer),
+      );
       if (done + n < totalSamples) {
         await sleep(this.options.chunkIntervalMs ?? chunkMs / 4, this.abort.signal);
       }

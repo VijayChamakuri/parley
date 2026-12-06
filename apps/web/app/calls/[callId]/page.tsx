@@ -23,7 +23,7 @@ export default async function CallPage({ params }: { params: Promise<{ callId: s
   ]);
   if (!detail) notFound();
   const tz = tenant?.timeZone ?? "UTC";
-  const { call, turns, bookings, sms } = detail;
+  const { call, turns, bookings, sms, recording } = detail;
   const outcome = outcomeDisplay(call.outcome, call.status);
 
   return (
@@ -40,6 +40,21 @@ export default async function CallPage({ params }: { params: Promise<{ callId: s
           <Badge tone={outcome.tone}>{outcome.label}</Badge>
         </div>
       </div>
+
+      {recording && (
+        <section className="flex flex-col gap-3">
+          <h2 className="text-sm font-medium text-zinc-500">Recording</h2>
+          {/* The transcript below provides the text alternative for the call. */}
+          {/* biome-ignore lint/a11y/useMediaCaption: this is an audio recording with a transcript below */}
+          <audio
+            className="w-full"
+            controls
+            preload="metadata"
+            aria-label="Call recording"
+            src={`/api/recordings/${call.id}`}
+          />
+        </section>
+      )}
 
       <section className="flex flex-col gap-3">
         <h2 className="text-sm font-medium text-zinc-500">Transcript</h2>

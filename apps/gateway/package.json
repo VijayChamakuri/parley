@@ -3,15 +3,22 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "exports": {
+    "./recordings": "./src/recordings/store.ts"
+  },
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "measure:m1": "tsx src/cli/measure-m1.ts"
+    "measure:m1": "tsx src/cli/measure-m1.ts",
+    "measure:m3": "tsx src/cli/measure-m1.ts --channel phone",
+    "phone:link": "tsx src/cli/phone-link.ts",
+    "phone:sim": "tsx src/cli/phone-sim.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",
+    "@aws-sdk/client-s3": "^3.1185.0",
     "@fastify/cors": "^11.4.3",
     "@fastify/websocket": "^11.3.8",
     "@parley/db": "workspace:*",

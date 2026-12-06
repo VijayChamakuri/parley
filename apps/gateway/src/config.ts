@@ -1,5 +1,6 @@
-import { providerModeSchema } from "@parley/shared";
+import { providerModeSchema, twilioAccountSidSchema } from "@parley/shared";
 import { z } from "zod";
+import { recordingS3Config } from "./recordings/store";
 
 /** Variables that must be set when PARLEY_PROVIDERS=real. Fake mode needs none. */
 /** Variables that must be set when PARLEY_SMS=twilio. */
@@ -38,6 +39,16 @@ const configSchema = z
     TOOL_FILLER_MS: z.coerce.number().int().min(0).max(10000).default(700),
     /** fake (default) records texts in sms_messages only; twilio sends real, paid texts. */
     PARLEY_SMS: z.enum(["fake", "twilio"]).default("fake"),
+    PUBLIC_BASE_URL: z.string().optional(),
+    MAX_CALL_SECONDS: z.coerce.number().int().min(1).max(3600).default(300),
+    PARLEY_RECORDINGS: z.enum(["local", "s3"]).default("local"),
+    RECORDINGS_DIR: z.string().default("./data/recordings"),
+    S3_ENDPOINT: z.string().optional(),
+    S3_BUCKET: z.string().optional(),
+    S3_REGION: z.string().optional(),
+    S3_ACCESS_KEY_ID: z.string().optional(),
+    S3_SECRET_ACCESS_KEY: z.string().optional(),
+    TWILIO_STREAM_TOKEN_SECRET: z.string().optional(),
     TWILIO_ACCOUNT_SID: z.string().optional(),
     TWILIO_AUTH_TOKEN: z.string().optional(),
     TWILIO_PHONE_NUMBER: z.string().optional(),
@@ -64,6 +75,18 @@ const configSchema = z
     };
     if (cfg.PARLEY_PROVIDERS === "real") {
       requireAll(REAL_PROVIDER_VARS, "is required when PARLEY_PROVIDERS=real");
+    }
+    if (cfg.PARLEY_RECORDINGS === "s3") {
+      const s3 = recordingS3Config(cfg);
+      if (!s3.success) {
+        for (const issue of s3.error.issues) {
+          ctx.addIssue({
+            code: "custom",
+            path: issue.path,
+            message: "requires a valid value for S3 recording storage",
+          });
+        }
+      }
     }
     if (cfg.PARLEY_SMS === "twilio") {
       requireAll(TWILIO_VARS, "is required when PARLEY_SMS=twilio");
@@ -95,4 +118,43 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     return `Invalid environment variable ${name}: ${issue.message}`;
   });
   throw new ConfigError(`Gateway config error:\n  ${problems.join("\n  ")}`);
+}
+
+const publicBaseUrl = z
+  .url({ protocol: /^https$/ })
+  .refine((value) => {
+    const url = URL.parse(value);
+    return url !== null && url.href === `${url.origin}/`;
+  })
+  .transform((value) => new URL(value).origin);
+
+const twilioConnectionSchema = z.object({
+  PUBLIC_BASE_URL: publicBaseUrl,
+  TWILIO_AUTH_TOKEN: z.string().min(1),
+});
+
+const mediaConfigSchema = z.object({
+  TWILIO_STREAM_TOKEN_SECRET: z.string().min(32),
+});
+const phoneConfigSchema = twilioConnectionSchema.extend(mediaConfigSchema.shape);
+
+const linkConfigSchema = twilioConnectionSchema.extend({
+  TWILIO_ACCOUNT_SID: twilioAccountSidSchema,
+  TWILIO_PHONE_NUMBER: z.string().regex(/^\+[1-9]\d{7,14}$/),
+});
+
+export type PhoneConfig = z.infer<typeof phoneConfigSchema>;
+export type LinkConfig = z.infer<typeof linkConfigSchema>;
+
+/** The local gateway can start without a phone line. Validate it on first use. */
+export function parsePhoneConfig(env: unknown) {
+  return phoneConfigSchema.safeParse(env);
+}
+
+export function parseMediaConfig(env: unknown) {
+  return mediaConfigSchema.safeParse(env);
+}
+
+export function parseLinkConfig(env: unknown) {
+  return linkConfigSchema.safeParse(env);
 }

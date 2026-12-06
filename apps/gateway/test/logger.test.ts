@@ -16,10 +16,22 @@ function capture() {
 describe("logger redaction", () => {
   it("censors sensitive keys at any depth", () => {
     const { logger, lines } = capture();
-    logger.info({ apiKey: "abc", nested: { auth_token: "def", ok: "visible" } }, "hello");
+    logger.info(
+      {
+        apiKey: "abc",
+        nested: { auth_token: "def", ok: "visible" },
+        TWILIO_STREAM_TOKEN_SECRET: "stream-value",
+        S3_ACCESS_KEY_ID: "s3-id",
+        S3_SECRET_ACCESS_KEY: "s3-value",
+      },
+      "hello",
+    );
     const out = lines.join("");
     expect(out).not.toContain('"abc"');
     expect(out).not.toContain('"def"');
+    expect(out).not.toContain("stream-value");
+    expect(out).not.toContain("s3-id");
+    expect(out).not.toContain("s3-value");
     expect(out).toContain("visible");
   });
 
