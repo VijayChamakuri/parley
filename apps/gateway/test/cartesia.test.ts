@@ -7,6 +7,7 @@ interface TestSocket {
   readyState: number;
   open(): void;
   close(): void;
+  closing(): void;
   emit(event: string, ...args: unknown[]): boolean;
 }
 const { sockets } = vi.hoisted(() => ({
@@ -40,6 +41,11 @@ vi.mock("ws", async () => {
     close() {
       this.readyState = 3;
       this.emit("close");
+    }
+
+    /** Going away, but the close event has not arrived yet. */
+    closing() {
+      this.readyState = FakeSocket.CLOSING;
     }
   }
   return { default: FakeSocket };
@@ -228,4 +234,41 @@ it("does not reconnect after the call ends", async () => {
   turn.push("Too late.");
   expect(sockets).toHaveLength(1);
   expect(events.onError).not.toHaveBeenCalled();
+});
+
+it("fails the old socket's contexts when a send reconnects while it is still closing", async () => {
+  const tts = new CartesiaTts(options);
+  tts.warmUp();
+  const first = socketAt(0);
+  first.open();
+  const a = { onAudio: vi.fn(), onDone: vi.fn(), onError: vi.fn() };
+  tts.start(a, "mulaw8k").push("Turn A on the old socket.");
+  first.closing(); // no close event yet
+
+  const b = { onAudio: vi.fn(), onDone: vi.fn(), onError: vi.fn() };
+  tts.start(b, "mulaw8k").push("Turn B.");
+  expect(a.onError).toHaveBeenCalledTimes(1);
+  expect(sockets).toHaveLength(2);
+  const second = socketAt(1);
+  second.open();
+  expect(second.sent.map((m) => m.transcript)).toEqual(["Turn B. "]);
+  first.close(); // the old close event finally arrives
+  expect(a.onError).toHaveBeenCalledTimes(1);
+  expect(b.onError).not.toHaveBeenCalled();
+  await tts.close();
+});
+
+it("does not reconnect for a context the closing socket just failed", async () => {
+  const tts = new CartesiaTts(options);
+  tts.warmUp();
+  const first = socketAt(0);
+  first.open();
+  const a = { onAudio: vi.fn(), onDone: vi.fn(), onError: vi.fn() };
+  const turn = tts.start(a, "mulaw8k");
+  turn.push("First sentence.");
+  first.closing();
+  turn.push("Second sentence."); // its context fails with the old socket
+  expect(a.onError).toHaveBeenCalledTimes(1);
+  expect(sockets).toHaveLength(1);
+  await tts.close();
 });
