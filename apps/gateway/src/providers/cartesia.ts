@@ -31,6 +31,7 @@ interface CartesiaMessage {
 
 export class CartesiaTts implements TtsProvider {
   readonly name = "cartesia";
+  readonly model: string;
   private ws: WebSocket | null = null;
   /** Messages waiting for the current socket to open. */
   private outbox: { contextId: string; json: string }[] = [];
@@ -39,7 +40,9 @@ export class CartesiaTts implements TtsProvider {
   private closed = false;
   private readonly contexts = new Map<string, CartesiaStream>();
 
-  constructor(private readonly options: CartesiaOptions) {}
+  constructor(private readonly options: CartesiaOptions) {
+    this.model = options.model;
+  }
 
   warmUp(): void {
     if (!this.ws && !this.closed) this.connect();
@@ -67,7 +70,13 @@ export class CartesiaTts implements TtsProvider {
   send(message: { context_id: string }): void {
     if (this.closed) return;
     const json = JSON.stringify(message);
-    if (!this.ws || this.ws.readyState >= WebSocket.CLOSING) this.connect();
+    if (this.ws && this.ws.readyState >= WebSocket.CLOSING) {
+      // The old socket is going away but its close event has not arrived yet.
+      // Fail its contexts now so none is left neither finished nor failed.
+      this.lost(this.ws, new Error("Cartesia connection closed"));
+      if (!this.contexts.has(message.context_id)) return;
+    }
+    if (!this.ws) this.connect();
     this.inFlight.add(message.context_id);
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(json);
     else this.outbox.push({ contextId: message.context_id, json });
