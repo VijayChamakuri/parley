@@ -1,5 +1,4 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import { loadRootEnv } from "@parley/db";
 import { benchmarkRunIdSchema, providerModeSchema } from "@parley/shared";
 import { runCalendarDate } from "../bench/calendar";
 import { REPO_ROOT } from "../bench/scenarios";
+import { benchStreamSecret } from "../bench/stream-secret";
 
 // pnpm bench: one scored simulator run end to end. Starts a bench gateway
 // (PARLEY_BENCH=true, the pinned calendar date) on its own port, replays the
@@ -54,7 +54,7 @@ async function bench(): Promise<number> {
   const port = Number(values.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be a port");
   const calendarDate = runCalendarDate(values["calendar-date"], process.env);
-  const secret = process.env.TWILIO_STREAM_TOKEN_SECRET ?? randomBytes(32).toString("hex");
+  const secret = benchStreamSecret(process.env);
   console.log(
     `pnpm bench: run ${runId}, mode ${mode}, calendar date ${calendarDate ?? "today (not pinned)"}, gateway port ${port}`,
   );
