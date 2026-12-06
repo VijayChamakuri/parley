@@ -26,7 +26,11 @@ export const DEFAULT_DEEPGRAM_TTS_MODEL = "aura-2-thalia-en";
 const configSchema = z
   .object({
     PARLEY_ENV: z.enum(["development", "test", "production"]).default("development"),
-    DATABASE_URL: z
+    /**
+     * The app role (parley_app), which row-level security applies to
+     * (ADR 0010). Migrations and operator CLIs use DATABASE_URL instead.
+     */
+    DATABASE_URL_APP: z
       .string({ error: "is required" })
       .min(1, { error: "is required" })
       .refine((v) => /^postgres(ql)?:\/\//.test(v), { error: "must be a postgres:// URL" }),

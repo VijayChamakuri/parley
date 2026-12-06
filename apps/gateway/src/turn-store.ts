@@ -1,15 +1,18 @@
 import { randomUUID } from "node:crypto";
-import { and, type Db, eq, schema, sql } from "@parley/db";
-import type {
-  BargeInSource,
-  EndReason,
-  EotTrigger,
-  TurnLatencyDetails,
-  TurnTimings,
+import { and, type Db, eq, schema, sql, withTenant } from "@parley/db";
+import {
+  type BargeInSource,
+  type EndReason,
+  type EotTrigger,
+  redactStoredText,
+  type TurnLatencyDetails,
+  type TurnTimings,
 } from "@parley/shared";
 
 // Persistence for calls and turns. The Postgres store is used for real
-// sessions; the memory store backs tests.
+// sessions; the memory store backs tests. Every Postgres write runs in
+// withTenant (row-level security, ADR 0010), and stored turn text has card
+// numbers and SSNs masked.
 
 export type CallStatus = "in_progress" | "completed" | "failed";
 export type CallOutcome = "booked" | "no_booking" | "abandoned" | "error";
@@ -61,7 +64,9 @@ export interface TurnStore {
    * booking, else error if it failed, else abandoned if the caller never
    * completed a turn, else no_booking.
    */
-  endCall(callId: string, status: CallStatus): Promise<void>;
+  endCall(callId: string, tenantId: string, status: CallStatus): Promise<void>;
+  /** The disclosure finished playing (phone calls; calls.disclosed_at). */
+  markDisclosed(callId: string, tenantId: string, at: Date): Promise<void>;
 }
 
 const toDate = (ms: number | null | undefined) => (ms == null ? null : new Date(ms));
@@ -70,57 +75,73 @@ export class PgTurnStore implements TurnStore {
   constructor(private readonly db: Db) {}
 
   async createCall(call: NewCall): Promise<string> {
-    const [row] = await this.db
-      .insert(schema.calls)
-      .values({ tenantId: call.tenantId, channel: call.channel, providers: call.providers })
-      .returning({ id: schema.calls.id });
+    const [row] = await withTenant(this.db, call.tenantId, (tx) =>
+      tx
+        .insert(schema.calls)
+        .values({ tenantId: call.tenantId, channel: call.channel, providers: call.providers })
+        .returning({ id: schema.calls.id }),
+    );
     if (!row) throw new Error("insert into calls returned no row");
     return row.id;
   }
 
   async claimPhoneCall(call: NewPhoneCall): Promise<{ id: string; claimed: boolean }> {
     const c = schema.calls;
-    const [inserted] = await this.db
-      .insert(c)
-      .values({ ...call, channel: call.channel ?? "phone" })
-      .onConflictDoNothing({ target: c.providerCallId })
-      .returning({ id: c.id });
-    if (inserted) return { id: inserted.id, claimed: true };
+    return withTenant(this.db, call.tenantId, async (tx) => {
+      const [inserted] = await tx
+        .insert(c)
+        .values({ ...call, channel: call.channel ?? "phone" })
+        .onConflictDoNothing({ target: c.providerCallId })
+        .returning({ id: c.id });
+      if (inserted) return { id: inserted.id, claimed: true };
 
-    const [existing] = await this.db
-      .select({ id: c.id })
-      .from(c)
-      .where(and(eq(c.providerCallId, call.providerCallId), eq(c.tenantId, call.tenantId)));
-    if (!existing) throw new Error("could not resolve existing phone call");
-    return { id: existing.id, claimed: false };
-  }
-
-  async saveTurn(turn: TurnRecord): Promise<void> {
-    await this.db.insert(schema.turns).values({
-      callId: turn.callId,
-      tenantId: turn.tenantId,
-      idx: turn.idx,
-      role: turn.role,
-      text: turn.text,
-      interrupted: turn.interrupted,
-      endReason: turn.endReason,
-      eotTrigger: turn.eotTrigger,
-      bargeInSource: turn.bargeInSource,
-      tSpeechEnd: toDate(turn.timings?.t_speech_end),
-      tAsrFinal: toDate(turn.timings?.t_asr_final),
-      tLlmFirstToken: toDate(turn.timings?.t_llm_first_token),
-      tTtsFirstByte: toDate(turn.timings?.t_tts_first_byte),
-      tPlaybackStart: toDate(turn.timings?.t_playback_start),
-      latencyDetails: turn.latencyDetails,
-      tToolStart: toDate(turn.tToolStart),
-      tToolEnd: toDate(turn.tToolEnd),
-      fillerSpoken: turn.fillerSpoken,
-      tBargeInStart: toDate(turn.tBargeInStart),
-      tPlaybackStop: toDate(turn.tPlaybackStop),
+      const [existing] = await tx
+        .select({ id: c.id })
+        .from(c)
+        .where(and(eq(c.providerCallId, call.providerCallId), eq(c.tenantId, call.tenantId)));
+      if (!existing) throw new Error("could not resolve existing phone call");
+      return { id: existing.id, claimed: false };
     });
   }
 
-  async endCall(callId: string, status: CallStatus): Promise<void> {
+  async saveTurn(turn: TurnRecord): Promise<void> {
+    await withTenant(this.db, turn.tenantId, (tx) =>
+      tx.insert(schema.turns).values({
+        callId: turn.callId,
+        tenantId: turn.tenantId,
+        idx: turn.idx,
+        role: turn.role,
+        text: redactStoredText(turn.text),
+        interrupted: turn.interrupted,
+        endReason: turn.endReason,
+        eotTrigger: turn.eotTrigger,
+        bargeInSource: turn.bargeInSource,
+        tSpeechEnd: toDate(turn.timings?.t_speech_end),
+        tAsrFinal: toDate(turn.timings?.t_asr_final),
+        tLlmFirstToken: toDate(turn.timings?.t_llm_first_token),
+        tTtsFirstByte: toDate(turn.timings?.t_tts_first_byte),
+        tPlaybackStart: toDate(turn.timings?.t_playback_start),
+        latencyDetails: turn.latencyDetails,
+        tToolStart: toDate(turn.tToolStart),
+        tToolEnd: toDate(turn.tToolEnd),
+        fillerSpoken: turn.fillerSpoken,
+        tBargeInStart: toDate(turn.tBargeInStart),
+        tPlaybackStop: toDate(turn.tPlaybackStop),
+      }),
+    );
+  }
+
+  async markDisclosed(callId: string, tenantId: string, at: Date): Promise<void> {
+    const c = schema.calls;
+    await withTenant(this.db, tenantId, (tx) =>
+      tx
+        .update(c)
+        .set({ disclosedAt: at })
+        .where(and(eq(c.id, callId), eq(c.tenantId, tenantId))),
+    );
+  }
+
+  async endCall(callId: string, tenantId: string, status: CallStatus): Promise<void> {
     const c = schema.calls;
     // The outcome comes from the database's own rows, so a booking made by a
     // retried request still counts.
@@ -133,7 +154,12 @@ export class PgTurnStore implements TurnStore {
                        where t.call_id = ${c.id} and t.tenant_id = ${c.tenantId} and t.role = 'caller')
         then 'abandoned'
       else 'no_booking' end::call_outcome`;
-    await this.db.update(c).set({ status, endedAt: new Date(), outcome }).where(eq(c.id, callId));
+    await withTenant(this.db, tenantId, (tx) =>
+      tx
+        .update(c)
+        .set({ status, endedAt: new Date(), outcome })
+        .where(and(eq(c.id, callId), eq(c.tenantId, tenantId))),
+    );
   }
 }
 
@@ -163,15 +189,21 @@ export class MemoryTurnStore implements TurnStore {
   }
 
   async saveTurn(turn: TurnRecord): Promise<void> {
-    this.turns.push(turn);
+    this.turns.push({ ...turn, text: redactStoredText(turn.text) });
+  }
+
+  readonly disclosed = new Map<string, Date>();
+
+  async markDisclosed(callId: string, _tenantId: string, at: Date): Promise<void> {
+    this.disclosed.set(callId, at);
   }
 
   /** Call ids the test says have a confirmed booking (no bookings table here). */
   readonly bookedCalls = new Set<string>();
 
-  async endCall(callId: string, status: CallStatus): Promise<void> {
+  async endCall(callId: string, tenantId: string, status: CallStatus): Promise<void> {
     const call = this.calls.get(callId);
-    if (!call) return;
+    if (!call || call.tenantId !== tenantId) return;
     call.status = status;
     call.outcome = this.bookedCalls.has(callId)
       ? "booked"

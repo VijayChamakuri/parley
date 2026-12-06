@@ -8,7 +8,7 @@ import { listScenarios, REPO_ROOT, readScenario } from "../src/bench/scenarios";
 import { loadConfig } from "../src/config";
 import { createProviders } from "../src/providers/router";
 
-const database = { DATABASE_URL: "postgres://fixture@localhost:5433/parley" };
+const database = { DATABASE_URL_APP: "postgres://fixture@localhost:5433/parley" };
 
 it("validates all 20 shared scenarios and the exact JSON Schema mirror", () => {
   const scenarios = listScenarios();

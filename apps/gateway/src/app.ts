@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
-import { createDb, DEMO_TENANT_ID, type Sql, schema } from "@parley/db";
+import { createDb, DEMO_TENANT_ID, type Sql, schema, withTenant } from "@parley/db";
 import { createRecordingStore, type RecordingStore } from "@parley/recordings";
 import { DEMO_TIME_ZONE, TWILIO_MEDIA_PATH, TWILIO_VOICE_PATH } from "@parley/shared";
 import Fastify, { type FastifyBaseLogger, type FastifyInstance, LogController } from "fastify";
@@ -17,7 +17,7 @@ import type { SmsProvider } from "./providers/sms/types";
 import type { Providers } from "./providers/types";
 import { type CallSessionFactory, handleSession } from "./session";
 import { handleTwilioMedia } from "./telephony/twilio-media";
-import { handleTwilioVoice } from "./telephony/twilio-voice";
+import { handleTwilioVoice, type ResolveTenant } from "./telephony/twilio-voice";
 import { type BookingStore, PgBookingStore } from "./tools/booking-store";
 import { PgTurnStore, type TurnStore } from "./turn-store";
 
@@ -117,8 +117,14 @@ export async function buildApp({
       simulation?.mode === "fake" && simulation.scenario
         ? readScenario(simulation.scenario)
         : undefined;
+    // M5: a simulator call gets its own isolated tenant; a phone call belongs
+    // to the tenant that owns the dialled number (resolved by the voice
+    // webhook and signed in the stream token); the browser demo and unknown
+    // numbers use the demo tenant.
     const tenantId =
-      phone && simulation ? simulationTenantId(phone.providerCallId) : DEMO_TENANT_ID;
+      phone && simulation
+        ? simulationTenantId(phone.providerCallId)
+        : (phone?.tenantId ?? DEMO_TENANT_ID);
     const calendarDate = phone?.calendarDate ?? config.PARLEY_CALENDAR_DATE;
     return new CallSession({
       tenantId,
@@ -149,6 +155,17 @@ export async function buildApp({
   app.get("/v1/session", { websocket: true }, (socket, req) => {
     handleSession(socket, req.log, makeSession);
   });
+
+  const resolveTenant: ResolveTenant = async (dialled) => {
+    if (dialled) {
+      // SECURITY DEFINER lookup: the only tenant read before a tenant is known.
+      const [row] = await sql<{ id: string | null }[]>`
+        select parley_tenant_for_phone(${dialled}) as id`;
+      if (row?.id) return row.id;
+    }
+    app.log.warn("no tenant owns the dialled number; using the demo tenant");
+    return DEMO_TENANT_ID;
+  };
 
   const voiceConfig = parsePhoneConfig(config);
   const mediaConfig = parseMediaConfig(config);
@@ -181,7 +198,7 @@ export async function buildApp({
       },
       (req, reply) => {
         if (!voiceConfig.success) return reply.code(503).send();
-        return handleTwilioVoice(req, reply, voiceConfig.data);
+        return handleTwilioVoice(req, reply, voiceConfig.data, resolveTenant);
       },
     );
   });
@@ -215,18 +232,20 @@ export async function buildApp({
         saveRecording: async (callId, tenantId, { wav, durationMs }) => {
           const storageKey = `${callId}.wav`;
           await recordings.write(storageKey, wav);
-          await db
-            .insert(schema.recordings)
-            .values({
-              tenantId,
-              callId,
-              storage: recordings.storage,
-              storageKey,
-              format: "wav",
-              durationMs,
-              bytes: wav.byteLength,
-            })
-            .onConflictDoNothing({ target: schema.recordings.callId });
+          await withTenant(db, tenantId, (tx) =>
+            tx
+              .insert(schema.recordings)
+              .values({
+                tenantId,
+                callId,
+                storage: recordings.storage,
+                storageKey,
+                format: "wav",
+                durationMs,
+                bytes: wav.byteLength,
+              })
+              .onConflictDoNothing({ target: schema.recordings.callId }),
+          );
         },
       });
       activePhoneStreams.add(stream);

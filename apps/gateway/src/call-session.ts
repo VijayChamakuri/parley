@@ -107,6 +107,8 @@ export interface CallSessionOptions {
   phone?: {
     providerCallId: string;
     callerPhone: string | null;
+    /** The tenant the dialled number belongs to (signed in the stream token, M5). */
+    tenantId?: string;
     finalizeRecording(callId: string, tenantId: string): Promise<void>;
     simulation?: { mode: "fake" | "real"; scenario?: string; fixture?: "slot_taken" };
     /** Pinned calendar date sent by a local bench call (PARLEY_BENCH=true only). */
@@ -238,8 +240,15 @@ export class CallSession {
   readonly sm: StateMachine;
   readonly format: AudioFormat;
   callId: string | null = null;
+  /**
+   * When the disclosure's first audio frame was sent (phone calls). Until
+   * then no caller audio reaches ASR or the recording (M5, docs/consent.md).
+   */
+  disclosureStartedAt: number | null = null;
 
   private readonly outbound: OutboundAudio;
+  /** The tenant's disclosure (tenants.disclosure_text), played before the greeting. */
+  private disclosureText = PHONE_RECORDING_NOTICE;
   private readonly now: () => number;
   private readonly history: LlmMessage[] = [];
   private asr: AsrStream | null = null;
@@ -338,6 +347,7 @@ export class CallSession {
           );
           return null;
         });
+      if (tenant) this.disclosureText = tenant.disclosureText;
       if (tenant?.config) {
         this.toolCtx = {
           tenant: { ...tenant, config: tenant.config },
@@ -382,6 +392,9 @@ export class CallSession {
   /** Caller audio, already validated. */
   handleAudio(pcm: Uint8Array, receivedAt = this.now()): void {
     if (!this.asr || this.ended || this.current?.fixed === "goodbye") return;
+    // Consent: on a phone call nothing the caller says is transcribed before
+    // the disclosure starts playing.
+    if (this.o.phone && this.disclosureStartedAt === null) return;
     this.audioMs += audioDurationMs(this.format, pcm.byteLength);
     this.receipts.push({ endMs: this.audioMs, receivedAt });
     if (this.receipts.length > MAX_RECEIPTS) this.receipts.shift();
@@ -398,6 +411,15 @@ export class CallSession {
     if (!turn || turn.playbackMark !== name) return;
     turn.playbackMark = null;
     if (turn.fixed === "notice") {
+      // The mark comes back once the caller has heard the whole disclosure.
+      if (this.callId) {
+        const callId = this.callId;
+        void this.track(
+          this.o.store.markDisclosed(callId, this.o.tenantId, new Date(this.now())),
+        ).catch((error: Error) =>
+          this.o.log.warn({ err: error.message, callId }, "failed to record disclosure"),
+        );
+      }
       turn.fixed = "greeting";
       this.speakFixed(turn, PHONE_GREETING);
     } else {
@@ -436,7 +458,7 @@ export class CallSession {
       status = "failed";
       this.o.log.warn({ callId: this.callId }, "failed to save recording");
     }
-    await this.o.store.endCall(this.callId, status);
+    await this.o.store.endCall(this.callId, this.o.tenantId, status);
     this.o.log.info({ callId: this.callId, status }, "call ended");
   }
 
@@ -684,7 +706,7 @@ export class CallSession {
     this.sm.to("thinking");
 
     if (fixed) {
-      this.speakFixed(turn, fixed === "notice" ? PHONE_RECORDING_NOTICE : PHONE_TIMEOUT_GOODBYE);
+      this.speakFixed(turn, fixed === "notice" ? this.disclosureText : PHONE_TIMEOUT_GOODBYE);
     } else {
       turn.tts = this.openTts(turn);
       void this.runLlm(turn);
@@ -1127,6 +1149,9 @@ export class CallSession {
   private onFrameSent(frame: Uint8Array): void {
     const turn = this.current;
     if (!turn) return;
+    if (turn.fixed === "notice" && this.disclosureStartedAt === null) {
+      this.disclosureStartedAt = this.now();
+    }
     if (turn.timings.t_playback_start === null) {
       // AGENTS.md section 3: playback start = first agent audio byte sent.
       turn.timings.t_playback_start = this.now();

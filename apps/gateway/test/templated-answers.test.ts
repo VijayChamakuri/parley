@@ -284,7 +284,13 @@ describe("templated answers in the tenant's time zone", () => {
   // Kolkata is UTC+5:30: 9:30 AM local on Saturday is 4 AM UTC.
   const TZ = "Asia/Kolkata";
   const ctx = (): ToolContext => {
-    const tenant = { id: "t1", name: "Shop", timeZone: TZ, config: DEMO_BUSINESS_CONFIG };
+    const tenant = {
+      id: "t1",
+      name: "Shop",
+      timeZone: TZ,
+      config: DEMO_BUSINESS_CONFIG,
+      disclosureText: "This call may be recorded.",
+    };
     return {
       tenant,
       callId: "call-1",

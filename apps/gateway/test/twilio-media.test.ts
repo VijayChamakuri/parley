@@ -23,6 +23,7 @@ import { loadConfig } from "../src/config";
 import { createLogger } from "../src/logger";
 import { collectM1Results, resultsFileName } from "../src/measure/m1";
 import { FakeAsr, FakeLlm, FakeTts } from "../src/providers/fake";
+import type { AsrProvider, Providers } from "../src/providers/types";
 import { createStreamToken } from "../src/telephony/stream-token";
 import { waitFor } from "./voice-helpers";
 
@@ -59,22 +60,24 @@ afterAll(async () => {
   if (directory) await rm(directory, { recursive: true, force: true });
 });
 
-async function startApp(maxSeconds = "10", failWrite = false) {
+async function startApp(maxSeconds = "10", failWrite = false, providers?: () => Providers) {
   app = await buildApp({
     sql: appSql,
     config: loadConfig({
-      DATABASE_URL: databaseUrl,
+      DATABASE_URL_APP: databaseUrl,
       TWILIO_STREAM_TOKEN_SECRET: secret,
       MAX_CALL_SECONDS: maxSeconds,
     }),
     logger: createLogger("silent"),
     sessions: {
-      providers: () => ({
-        mode: "fake",
-        asr: new FakeAsr({ partialEveryMs: 20, endpointingMs: 40 }),
-        llm: new FakeLlm(),
-        tts: new FakeTts({ firstChunkDelayMs: 5, msPerChar: 3, chunkMs: 31 }),
-      }),
+      providers:
+        providers ??
+        (() => ({
+          mode: "fake",
+          asr: new FakeAsr({ partialEveryMs: 20, endpointingMs: 40 }),
+          llm: new FakeLlm(),
+          tts: new FakeTts({ firstChunkDelayMs: 5, msPerChar: 3, chunkMs: 31 }),
+        })),
     },
     recordingStore: failWrite
       ? {
@@ -289,4 +292,80 @@ it("finalizes on socket close and marks recording failures on the call", async (
     await sql`select id, status, outcome from calls where provider_call_id = ${client.callSid}`;
   expect(call).toMatchObject({ status: "failed", outcome: "error" });
   expect(await getRecording(sql, DEMO_TENANT_ID, String(call?.id))).toBeNull();
+});
+
+it("consent: before the disclosure starts, caller audio reaches neither ASR nor the recording", async () => {
+  const custom = "You are calling Demo Barbershop. This call is recorded.";
+  await sql`update tenants set disclosure_text = ${custom} where id = ${DEMO_TENANT_ID}`;
+  try {
+    let asrWrites = 0;
+    const inner = new FakeAsr({ partialEveryMs: 20, endpointingMs: 40 });
+    const asr: AsrProvider = {
+      name: inner.name,
+      start(events, format) {
+        const stream = inner.start(events, format);
+        return {
+          write: (pcm) => {
+            asrWrites += 1;
+            stream.write(pcm);
+          },
+          close: () => stream.close(),
+        };
+      },
+    };
+    // A slow first TTS chunk leaves a wide window before the disclosure starts.
+    const server = await startApp("10", false, () => ({
+      mode: "fake",
+      asr,
+      llm: new FakeLlm(),
+      tts: new FakeTts({ firstChunkDelayMs: 400, msPerChar: 3, chunkMs: 31 }),
+    }));
+    const client = await connect(server);
+    // Speak once the call is set up and ASR is open, but before the
+    // disclosure's first audio frame (the TTS takes 400 ms to start).
+    await vi.waitFor(async () => {
+      const [row] = await sql`select id from calls where provider_call_id = ${client.callSid}`;
+      expect(row).toBeDefined();
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(client.events.some((e) => e.event === "media")).toBe(false);
+    client.speak();
+    client.speak();
+    await waitFor(() => client.events.some((e) => e.event === "media"));
+    expect(asrWrites).toBe(0);
+
+    const [before] = await sql<{ id: string; disclosed_at: Date | null }[]>`
+      select id, disclosed_at from calls where provider_call_id = ${client.callSid}`;
+    expect(before?.disclosed_at).toBeNull();
+    await waitFor(() => client.hasMark("turn-0-notice"));
+    client.mark("turn-0-notice");
+    await vi.waitFor(async () => {
+      const [row] = await sql<{ disclosed_at: Date | null }[]>`
+        select disclosed_at from calls where id = ${before?.id ?? ""}`;
+      expect(row?.disclosed_at).toBeInstanceOf(Date);
+    });
+    client.stop();
+    await client.closed;
+    await server.close();
+    app = undefined;
+
+    const callId = before?.id ?? "";
+    const [notice] = await sql<{ text: string }[]>`
+      select text from turns where call_id = ${callId} and idx = 0`;
+    expect(notice?.text.startsWith(custom)).toBe(true);
+    // The caller spoke only before the disclosure: the caller channel is silent.
+    const rec = await getRecording(sql, DEMO_TENANT_ID, callId);
+    const wav = Buffer.from((await local.read(rec?.storageKey ?? "")) ?? []);
+    expect(wav.length).toBeGreaterThan(44);
+    let callerPeak = 0;
+    let agentPeak = 0;
+    for (let i = 44; i + 3 < wav.length; i += 4) {
+      callerPeak = Math.max(callerPeak, Math.abs(wav.readInt16LE(i)));
+      agentPeak = Math.max(agentPeak, Math.abs(wav.readInt16LE(i + 2)));
+    }
+    expect(callerPeak).toBe(0);
+    expect(agentPeak).toBeGreaterThan(0);
+  } finally {
+    await sql`update tenants set disclosure_text = default where id = ${DEMO_TENANT_ID}`;
+  }
 });
