@@ -146,3 +146,14 @@ export function spokenTime(time: string): string {
   const h12 = h % 12 === 0 ? 12 : h % 12;
   return m === 0 ? `${h12} ${suffix}` : `${h12}:${pad(m)} ${suffix}`;
 }
+
+/** "Saturday, December 12" for a calendar date, for speech and display. */
+export function spokenDate(date: string): string {
+  const [y, m, d] = date.split("-").map(Number);
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+  }).format(new Date(Date.UTC(y ?? 0, (m ?? 1) - 1, d ?? 1)));
+}
