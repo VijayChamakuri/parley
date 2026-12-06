@@ -146,11 +146,11 @@ Determinism on this API comes from the prompt and the gateway's own templates (c
 
 **No repeated time (row 12).** When the agent already named the requested time earlier in the turn ("Let me check Tuesday at 10 AM"), the template says "that time" instead of repeating the day and time.
 
-**Filler gap from playback end (row 13).**
+**Filler gap as played silence (row 13).**
 - **The problem:** `FILLER_GAP_MS` was counted from the filler's release to TTS, so callers heard the filler and the answer back to back.
-- **Now:** a templated answer waits until the filler has finished playing, plus `FILLER_GAP_MS`. Playback end is the filler's playback start plus its audio length, taken once TTS has sent no new audio for a short idle window.
-- **Safety bound:** the wait has an upper bound, and a barge-in ends it at once.
-- **Trade-off:** the answer can now start a little later than before, in exchange for an audible pause.
+- **Now:** a templated answer goes to TTS as soon as it is ready, in its own segment. Its audio is buffered until the filler's segment is done. Then `FILLER_GAP_MS` of silence frames are queued, followed by the answer. The gap is part of the audio stream, so the caller hears it whatever the TTS or send timing.
+- **Why not wait:** an earlier draft of this change held the answer text until the filler's estimated playback end. That added the answer's TTS first-byte time on top of the gap, and needed an idle-detection heuristic and a safety timeout. Synthesizing during the filler hides the TTS time behind it.
+- **Timing:** `t_answer_audio` is the answer's first real frame, after the silence.
 
 **Row 14** (filler, then the model's own acknowledgement) is not changed. It comes from the model path, which the templated path now replaces for most availability and booking turns. Its effect on time to answer is measured by change 7.
 
@@ -158,7 +158,7 @@ Determinism on this API comes from the prompt and the gateway's own templates (c
 - the alternatives, single-alternative, short-form and closed-day templates count as offers;
 - the available and confirmation templates do not.
 
-**Tests.** Template unit tests for each branch, and session tests for asking only for the name. A session test checks that the answer is released at least `FILLER_GAP_MS` after the filler's playback ends; a mutation that counts from the filler's release fails it.
+**Tests.** Template unit tests for each branch, and session tests for asking only for the name. Session tests check that the answer text reaches TTS before the filler's playback ends, and that at least `FILLER_GAP_MS` of silence frames separate the filler's audio from the answer's. A mutation without the silence fails both.
 
 **real-06.** Agent text of templated turns, the filler and answer spacing heard in recordings, and time to answer on the templated path.
 
@@ -205,11 +205,11 @@ Determinism on this API comes from the prompt and the gateway's own templates (c
 
 **Change.**
 - **Tolerance.** Words that start up to `BARGE_IN_START_TOLERANCE_MS` (250 ms) before playback start now count. The caller's previous utterance starts well over a second before playback, so it is still excluded.
-- **Stage recorded.** Each barge-in stores `latency_details.barge_in_stage`: `filler`, `template_wait`, `templated_text`, `model_text` or `other`. The barge-in log line carries the stage and how many word events were rejected as starting before playback.
+- **Stage recorded.** Each barge-in stores `latency_details.barge_in_stage`: `filler`, `template_wait` (a templated answer buffered behind the filler, its audio not yet playing), `templated_text`, `model_text` or `other`. The barge-in log line carries the stage and how many word events were rejected as starting before playback.
 
 **Tests.**
 - **Tolerance:** words starting just before playback interrupt; words starting well before do not. A mutation without the tolerance fails.
-- **Template wait:** a barge-in during it sends `playback.stop`, cancels every TTS stream at once, never releases the template, and records `template_wait`.
+- **Template wait:** a barge-in while the answer is buffered behind the filler sends `playback.stop`, cancels every TTS stream at once (the filler's and the answer's), never plays the answer, and records `template_wait`.
 - **Templated text:** a barge-in during the templated text records `templated_text`.
 
 **real-06.** Barge-in latency with its stage and early-word rejections per barge-in.
