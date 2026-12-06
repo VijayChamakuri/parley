@@ -239,7 +239,9 @@ class DeepgramStream implements AsrStream {
    * after the previous final's end and before the new final's first word,
    * and that the final does not already have, are put back in front of it:
    * only words from the latest interim, in its order, at most
-   * MAX_RECOVERED_WORDS. Counts go to the log, never words (words only at
+   * MAX_RECOVERED_WORDS, and only when they align with the final (see
+   * alignsWithFinal). Without a previous final in the same utterance (call
+   * start, or after UtteranceEnd) nothing is recovered. Counts go to the log, never words (words only at
    * debug with LOG_ASR_SEGMENTS).
    */
   private reconcileFinal(
@@ -250,7 +252,11 @@ class DeepgramStream implements AsrStream {
     const gap = this.gapWords(interim, words);
     let recovered: DeepgramWord[] = [];
     if (gap.length > 0) {
-      if (this.options.interimRecovery !== false && gap.length <= MAX_RECOVERED_WORDS) {
+      if (
+        this.options.interimRecovery !== false &&
+        gap.length <= MAX_RECOVERED_WORDS &&
+        alignsWithFinal(gap, interim, words)
+      ) {
         recovered = gap;
       } else {
         this.options.log?.warn({ lostWords: gap.length }, "asr words lost before final");
@@ -279,8 +285,8 @@ class DeepgramStream implements AsrStream {
    */
   private gapWords(interim: DeepgramWord[], final: DeepgramWord[]): DeepgramWord[] {
     const first = final[0]?.start;
-    if (first === undefined) return [];
-    const from = this.prevFinalEnd === undefined ? 0 : this.prevFinalEnd - TIME_SLACK_S;
+    if (first === undefined || this.prevFinalEnd === undefined) return [];
+    const from = this.prevFinalEnd - TIME_SLACK_S;
     return interim.filter(
       (w) =>
         timed(w) &&
@@ -341,6 +347,26 @@ class DeepgramStream implements AsrStream {
     }
     this.carried = interim.filter((w) => timed(w) && w.end > to + TIME_SLACK_S);
   }
+}
+
+/**
+ * Whether gap words line up with the final: they form one contiguous run in
+ * the interim, and the interim word right after that run is the final's first
+ * word. A corrected and re-timed word (interim "for", final "four") fails
+ * this, so it is not put back as a duplicate.
+ */
+function alignsWithFinal(
+  gap: DeepgramWord[],
+  interim: DeepgramWord[],
+  final: DeepgramWord[],
+): boolean {
+  const first = interim.indexOf(gap[0] as DeepgramWord);
+  if (first < 0 || gap.some((w, i) => interim[first + i] !== w)) return false;
+  const next = interim[first + gap.length];
+  const finalFirst = final[0];
+  return (
+    next !== undefined && finalFirst !== undefined && normalized(next) === normalized(finalFirst)
+  );
 }
 
 type TimedWord = DeepgramWord & { start: number; end: number };

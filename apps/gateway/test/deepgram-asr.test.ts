@@ -339,6 +339,106 @@ describe("interim recovery (ADR 0009 amendment)", () => {
     expect(finals[1]).toBe("ten or eleven in");
   });
 
+  it("does not duplicate a word the final corrected and re-timed", () => {
+    const { socket, finals, log } = start();
+    socket.server(results([["Hi,", 0.5, 0.9]], true));
+    socket.server(
+      results(
+        [
+          ["for", 2.1, 2.3],
+          ["the", 2.4, 2.5],
+          ["haircut", 2.5, 2.9],
+        ],
+        false,
+      ),
+    );
+    socket.server(
+      results(
+        [
+          ["four", 2.2, 2.35],
+          ["the", 2.4, 2.5],
+          ["haircut", 2.5, 2.9],
+        ],
+        true,
+      ),
+    );
+    expect(finals[1]).toBe("four the haircut");
+    expect(log.info).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalledWith({ lostWords: 1 }, "asr words lost before final");
+  });
+
+  const opening = (socket: TestSocket) => {
+    socket.server(
+      results(
+        [
+          ["Hi,", 0.1, 0.3],
+          ["I'd", 0.4, 0.55],
+          ["like", 0.55, 0.8],
+        ],
+        false,
+      ),
+    );
+    // The final drops "Hi," and re-times "I'd like" by 0.2 s.
+    socket.server(
+      results(
+        [
+          ["I'd", 0.6, 0.75],
+          ["like", 0.75, 1.0],
+        ],
+        true,
+      ),
+    );
+  };
+
+  it("recovers nothing on the first final of a call", () => {
+    const { socket, finals, log } = start();
+    opening(socket);
+    expect(finals).toEqual(["I'd like"]);
+    expect(log.info).not.toHaveBeenCalled();
+    expect(log.warn).not.toHaveBeenCalledWith(expect.anything(), "asr words lost before final");
+  });
+
+  it("recovers nothing on the first final after UtteranceEnd", () => {
+    const { socket, finals, log } = start();
+    socket.server(results([["Hello.", 0.0, 0.08]], true, true));
+    socket.server({ type: "UtteranceEnd", last_word_end: 0.08 });
+    opening(socket);
+    expect(finals).toEqual(["Hello.", "I'd like"]);
+    expect(log.info).not.toHaveBeenCalled();
+    expect(log.warn).not.toHaveBeenCalledWith(expect.anything(), "asr words lost before final");
+  });
+
+  it("recovers nothing and warns when the interim does not lead into the final's first word", () => {
+    const { socket, finals, log } = start();
+    socket.server(results(headEndingAt(7.34), true, true));
+    socket.server(
+      results(
+        [
+          ["ten", 7.63, 8.03],
+          ["at", 8.03, 8.11],
+          ["the", 8.11, 8.21],
+          ["morning.", 8.21, 8.73],
+        ],
+        false,
+      ),
+    );
+    socket.server(
+      results(
+        [
+          ["in", 8.05, 8.11],
+          ["the", 8.11, 8.21],
+          ["morning.", 8.21, 8.73],
+        ],
+        true,
+        true,
+      ),
+    );
+    expect(finals[1]).toBe("in the morning.");
+    expect(log.info).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalledWith({ lostWords: 1 }, "asr words lost before final");
+    expect(JSON.stringify(log.warn.mock.calls)).not.toContain("ten");
+  });
+
   it("with ASR_INTERIM_RECOVERY off, passes the final on unchanged and warns with a count", () => {
     const { socket, finals, log } = start(false, false);
     replayPauseCall(REAL_CHECK[0] as PauseCall, socket);
