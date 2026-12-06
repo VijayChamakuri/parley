@@ -7,6 +7,7 @@ import {
   audioDurationMs,
   type BargeInSource,
   BYTES_PER_SAMPLE,
+  EMPTY_LATENCY_DETAILS,
   EMPTY_TURN_TIMINGS,
   type EndReason,
   type EotTrigger,
@@ -17,6 +18,7 @@ import {
   PHONE_RECORDING_NOTICE,
   PHONE_TIMEOUT_GOODBYE,
   type ServerMessage,
+  type TurnLatencyDetails,
   type TurnTimings,
   turnLatencyMs,
   waterfallStages,
@@ -38,7 +40,7 @@ import type {
   TranscriptEvent,
   TtsStream,
 } from "./providers/types";
-import { SentenceSplitter } from "./sentences";
+import { SENTENCE_IDLE_MS, SentenceSplitter } from "./sentences";
 import { StateMachine } from "./state-machine";
 import type { BookingStore } from "./tools/booking-store";
 import { runTool, type ToolContext, toolDefinitions } from "./tools/toolbox";
@@ -101,6 +103,7 @@ interface HeldUtterance {
   eotTrigger: EotTrigger;
   speechEnd: number;
   asrFinal: number;
+  eotAt: number;
 }
 
 type Qualification =
@@ -117,6 +120,8 @@ interface AgentTurn {
   remainder: Buffer;
   text: string;
   timings: TurnTimings;
+  latencyDetails: TurnLatencyDetails;
+  activeToolStartedAt: number | null;
   abort: AbortController;
   tts: TtsStream | null;
   llmDone: boolean;
@@ -154,6 +159,7 @@ export class CallSession {
   private asr: AsrStream | null = null;
   private current: AgentTurn | null = null;
   private callerText: string[] = [];
+  private callerAsrFinal: number | null = null;
   /** First-word offset of the caller words collected in callerText. */
   private callerStartOffsetMs: number | undefined;
   /** Earliest SpeechStarted onset seen while the agent was audible, not yet confirmed. */
@@ -232,6 +238,7 @@ export class CallSession {
           return true;
         });
     if (!(await this.callCreation) || this.ended || !this.callId) return false;
+    providers.tts.warmUp?.();
     if (this.o.tools) {
       const tenant = await this.o.tools.bookings
         .getTenant(this.o.tenantId)
@@ -389,18 +396,21 @@ export class CallSession {
     if (this.ended || !text.trim()) return;
     if (this.callerText.length === 0) this.callerStartOffsetMs = audioStartOffsetMs;
     this.callerText.push(text);
+    this.callerAsrFinal = this.now();
     if (this.agentAudible()) this.tryBargeIn("final", text, audioStartOffsetMs);
   }
 
   private onEndOfTurn(speechEndAudioOffsetMs: number | undefined, trigger: EotTrigger): void {
     if (this.ended) return;
     const said = this.callerText.join(" ").trim();
+    const eotAt = this.now();
+    const asrFinal = this.callerAsrFinal ?? eotAt;
     const startOffset = this.callerStartOffsetMs;
+    this.callerAsrFinal = null;
     this.callerText = [];
     this.callerStartOffsetMs = undefined;
     if (!said) return;
 
-    const asrFinal = this.now();
     const speechEnd =
       speechEndAudioOffsetMs === undefined
         ? asrFinal
@@ -411,7 +421,7 @@ export class CallSession {
       if (!this.tryBargeIn("end_of_turn", said, startOffset)) {
         // Not a confirmed interruption: let the agent finish, then answer.
         this.recordCallerTurn(said, trigger);
-        this.held.push({ text: said, eotTrigger: trigger, speechEnd, asrFinal });
+        this.held.push({ text: said, eotTrigger: trigger, speechEnd, asrFinal, eotAt });
         return;
       }
     } else if (turn) {
@@ -430,6 +440,7 @@ export class CallSession {
           eotTrigger: turn.eotTrigger ?? trigger,
           speechEnd,
           asrFinal,
+          eotAt,
         });
       }
     }
@@ -437,7 +448,7 @@ export class CallSession {
     this.recordCallerTurn(said, trigger);
     const answer = [...this.held.map((h) => h.text), said].join(" ");
     this.held = [];
-    this.startAgentTurn(answer, trigger, speechEnd, asrFinal);
+    this.startAgentTurn(answer, trigger, speechEnd, asrFinal, null, eotAt);
   }
 
   /** Check caller words against the barge-in rules; interrupt if they qualify. */
@@ -519,7 +530,7 @@ export class CallSession {
     this.held = [];
     // Timestamps are the caller's real ones, so this turn's latency includes
     // the time spent waiting for the previous agent turn to finish.
-    this.startAgentTurn(answer, last.eotTrigger, last.speechEnd, last.asrFinal);
+    this.startAgentTurn(answer, last.eotTrigger, last.speechEnd, last.asrFinal, null, last.eotAt);
   }
 
   /** `answer` is everything the agent replies to (caller rows are stored separately). */
@@ -529,6 +540,7 @@ export class CallSession {
     speechEnd: number | null,
     asrFinal: number | null,
     fixed: AgentTurn["fixed"] = null,
+    eotAt: number | null = null,
   ): void {
     this.bargeInCandidate = null;
 
@@ -541,6 +553,8 @@ export class CallSession {
       remainder: Buffer.alloc(0),
       text: "",
       timings: { ...EMPTY_TURN_TIMINGS, t_speech_end: speechEnd, t_asr_final: asrFinal },
+      latencyDetails: { ...EMPTY_LATENCY_DETAILS, t_end_of_turn: eotAt },
+      activeToolStartedAt: null,
       abort: new AbortController(),
       tts: null,
       llmDone: false,
@@ -624,33 +638,46 @@ export class CallSession {
   private async runLlm(turn: AgentTurn): Promise<void> {
     const splitter = new SentenceSplitter();
     const signal = turn.abort.signal;
+    let sentenceIdle: NodeJS.Timeout | undefined;
+    const cancelIdle = () => clearTimeout(sentenceIdle);
+    signal.addEventListener("abort", cancelIdle, { once: true });
     try {
       // Results from an interrupted turn's tools must precede the new words.
       await this.toolWork;
       if (signal.aborted) return;
       turn.userMessageIndex = this.pushUser(turn.callerText);
+      const context = this.toolCtx
+        ? {
+            systemContext: buildSystemContext(this.toolCtx.tenant, new Date(this.now())),
+            tools: toolDefinitions(),
+          }
+        : undefined;
 
       for (let round = 0; ; round++) {
         const calls: { id: string; name: string; input: unknown }[] = [];
         let end: { stopReason: string; message: LlmMessage } | null = null;
         turn.roundText = "";
         turn.roundOpen = true;
+        let requestAt = this.now();
         const stream = this.o.providers.llm.stream({
           system: this.systemPrompt,
-          ...(this.toolCtx
-            ? {
-                systemContext: buildSystemContext(this.toolCtx.tenant, new Date(this.now())),
-                tools: toolDefinitions(),
-                toolChoice: round >= MAX_TOOL_ROUNDS ? ("none" as const) : ("auto" as const),
-              }
-            : {}),
+          ...context,
+          toolChoice: context ? (round >= MAX_TOOL_ROUNDS ? "none" : "auto") : undefined,
           messages: [...this.history],
           signal,
+          onRequestSent: () => {
+            requestAt = this.now();
+            turn.latencyDetails.t_llm_request ??= requestAt;
+          },
         });
         for await (const event of stream) {
           if (signal.aborted) return;
-          if (turn.timings.t_llm_first_token === null) turn.timings.t_llm_first_token = this.now();
+          turn.latencyDetails.t_llm_request ??= requestAt;
+          const eventAt = this.now();
+          turn.timings.t_llm_first_token ??= eventAt;
           if (event.type === "text") {
+            if (event.text.trim()) turn.latencyDetails.t_llm_first_text ??= eventAt;
+            cancelIdle();
             // A new round continues the same reply: keep a space between rounds.
             const delta =
               turn.roundText === "" && /\S$/.test(turn.text) && /^\S/.test(event.text)
@@ -660,6 +687,15 @@ export class CallSession {
             turn.roundText += event.text;
             this.send({ type: "agent.text", turnIdx: turn.idx, delta });
             for (const sentence of splitter.push(delta)) this.speak(turn, sentence);
+            if (splitter.hasIdleBoundary) {
+              sentenceIdle = setTimeout(() => {
+                const sentence = splitter.flush();
+                if (sentence) this.speak(turn, sentence);
+              }, SENTENCE_IDLE_MS);
+            }
+          } else if (event.type === "tool_use_start") {
+            if (context && !turn.text.trim())
+              this.maybeFillAvailability(turn, event.name, requestAt);
           } else if (event.type === "tool_use") {
             calls.push(event);
           } else if (event.type === "end") {
@@ -676,8 +712,15 @@ export class CallSession {
         if (end?.stopReason !== "tool_use" || calls.length === 0 || !this.toolCtx) break;
 
         // Anything said so far in this round is spoken before the tools run.
+        cancelIdle();
+        const tookMs = this.now() - requestAt;
+        turn.latencyDetails.tool_model_ms = (turn.latencyDetails.tool_model_ms ?? 0) + tookMs;
         const said = splitter.flush();
         if (said) this.speak(turn, said);
+        if (calls.some(({ name }) => name === "check_availability")) {
+          this.maybeFillAvailability(turn, "check_availability", requestAt);
+        }
+        if (signal.aborted) return;
         const work = this.runTools(turn, calls);
         this.toolWork = work.then((results) => {
           this.pushUser(results);
@@ -686,6 +729,7 @@ export class CallSession {
         if (signal.aborted) return;
       }
 
+      cancelIdle();
       const rest = splitter.flush();
       if (rest) this.speak(turn, rest);
       this.clearFiller(turn);
@@ -694,6 +738,9 @@ export class CallSession {
     } catch (error) {
       if (signal.aborted) return;
       this.turnFailed(turn, "llm", error as Error);
+    } finally {
+      cancelIdle();
+      signal.removeEventListener("abort", cancelIdle);
     }
   }
 
@@ -703,7 +750,9 @@ export class CallSession {
     calls: { id: string; name: string; input: unknown }[],
   ): Promise<LlmContentBlock[]> {
     const ctx = this.toolCtx;
-    if (turn.tToolStart === null) turn.tToolStart = this.now();
+    const startedAt = this.now();
+    turn.tToolStart ??= startedAt;
+    turn.activeToolStartedAt = startedAt;
     this.armFiller(turn);
     const results: LlmContentBlock[] = [];
     for (const call of calls) {
@@ -720,6 +769,9 @@ export class CallSession {
       this.send({ type: "tool.call", turnIdx: turn.idx, name: call.name, ok: r.ok });
     }
     turn.tToolEnd = this.now();
+    turn.latencyDetails.tool_execution_ms =
+      (turn.latencyDetails.tool_execution_ms ?? 0) + turn.tToolEnd - startedAt;
+    turn.activeToolStartedAt = null;
     return results;
   }
 
@@ -728,7 +780,26 @@ export class CallSession {
     if (turn !== this.current || turn.abort.signal.aborted) return;
     turn.replySpoken = true;
     this.clearFiller(turn);
-    turn.tts?.push(sentence);
+    this.pushTts(turn, sentence);
+  }
+
+  private pushTts(turn: AgentTurn, text: string): void {
+    if (!turn.tts) return;
+    turn.latencyDetails.t_tts_text_release ??= this.now();
+    try {
+      turn.tts.push(text);
+    } catch (error) {
+      this.turnFailed(turn, "tts", error as Error);
+    }
+  }
+
+  private maybeFillAvailability(turn: AgentTurn, name: string, requestAt: number): void {
+    const budget = this.o.toolFillerMs ?? 0;
+    // The caller has already waited through the budget, with a lookup and
+    // another model round still ahead. Acknowledge as soon as we know.
+    if (name === "check_availability" && budget > 0 && this.now() - requestAt >= budget) {
+      this.speakFiller(turn);
+    }
   }
 
   /**
@@ -741,12 +812,17 @@ export class CallSession {
     if (turn.timings.t_playback_start !== null) return;
     turn.fillerTimer = setTimeout(() => {
       turn.fillerTimer = null;
-      if (turn !== this.current || turn.abort.signal.aborted || turn.replySpoken) return;
-      if (turn.timings.t_playback_start !== null) return;
-      turn.fillerSpoken = true;
-      this.send({ type: "agent.text", turnIdx: turn.idx, delta: `${TOOL_FILLER_LINE} ` });
-      turn.tts?.push(TOOL_FILLER_LINE);
+      this.speakFiller(turn);
     }, ms);
+  }
+
+  private speakFiller(turn: AgentTurn): void {
+    if (turn !== this.current || turn.abort.signal.aborted || turn.replySpoken || turn.fillerSpoken)
+      return;
+    this.clearFiller(turn);
+    turn.fillerSpoken = true;
+    this.send({ type: "agent.text", turnIdx: turn.idx, delta: `${TOOL_FILLER_LINE} ` });
+    this.pushTts(turn, TOOL_FILLER_LINE);
   }
 
   private clearFiller(turn: AgentTurn): void {
@@ -935,6 +1011,13 @@ export class CallSession {
       tToolEnd: turn.tToolEnd,
       fillerSpoken: turn.fillerSpoken,
       timings: turn.timings,
+      latencyDetails: {
+        ...turn.latencyDetails,
+        tool_execution_ms:
+          turn.activeToolStartedAt === null
+            ? turn.latencyDetails.tool_execution_ms
+            : (turn.latencyDetails.tool_execution_ms ?? 0) + this.now() - turn.activeToolStartedAt,
+      },
       interrupted,
       endReason,
       eotTrigger: turn.eotTrigger,

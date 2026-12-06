@@ -4,8 +4,12 @@ import WebSocket from "ws";
 import type { TtsEvents, TtsProvider, TtsStream } from "./types";
 
 // Cartesia streaming TTS over its WebSocket API. One socket per call, opened
-// lazily; one context per agent turn. Each sentence is sent as a continuation
+// at call start; one context per agent turn. Each sentence is sent as a continuation
 // on the turn's context; cancel() sends {context_id, cancel: true}.
+//
+// If the socket closes or errors, only the contexts in flight on it fail, and
+// the next send opens a new socket (messages queue until it is open). Events
+// from a replaced socket are ignored. close() ends the call and never reconnects.
 
 const URL = "wss://api.cartesia.ai/tts/websocket";
 export const CARTESIA_VERSION = "2026-08-14";
@@ -28,10 +32,18 @@ interface CartesiaMessage {
 export class CartesiaTts implements TtsProvider {
   readonly name = "cartesia";
   private ws: WebSocket | null = null;
-  private outbox: string[] = [];
+  /** Messages waiting for the current socket to open. */
+  private outbox: { contextId: string; json: string }[] = [];
+  /** Contexts that have sent on (or queued for) the current socket. */
+  private inFlight = new Set<string>();
+  private closed = false;
   private readonly contexts = new Map<string, CartesiaStream>();
 
   constructor(private readonly options: CartesiaOptions) {}
+
+  warmUp(): void {
+    if (!this.ws && !this.closed) this.connect();
+  }
 
   start(events: TtsEvents, format: AudioFormat): TtsStream {
     const stream = new CartesiaStream(randomUUID(), events, this, this.options, format);
@@ -40,18 +52,34 @@ export class CartesiaTts implements TtsProvider {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     for (const ctx of this.contexts.values()) ctx.cancel();
     this.contexts.clear();
-    this.ws?.close();
+    this.outbox = [];
+    this.inFlight.clear();
+    // Detach first so this socket's close event is ignored.
+    const ws = this.ws;
     this.ws = null;
+    ws?.close();
   }
 
   /** @internal */
-  send(message: object): void {
+  send(message: { context_id: string }): void {
+    if (this.closed) return;
     const json = JSON.stringify(message);
-    const ws = this.connect();
-    if (ws.readyState === WebSocket.OPEN) ws.send(json);
-    else this.outbox.push(json);
+    if (!this.ws || this.ws.readyState >= WebSocket.CLOSING) this.connect();
+    this.inFlight.add(message.context_id);
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(json);
+    else this.outbox.push({ contextId: message.context_id, json });
+  }
+
+  /** @internal */
+  cancel(contextId: string): void {
+    const queued = this.outbox.some((msg) => msg.contextId === contextId);
+    this.outbox = this.outbox.filter((msg) => msg.contextId !== contextId);
+    if (!queued && this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ context_id: contextId, cancel: true }));
+    }
   }
 
   /** @internal */
@@ -59,22 +87,24 @@ export class CartesiaTts implements TtsProvider {
     this.contexts.delete(contextId);
   }
 
-  private connect(): WebSocket {
-    if (this.ws && this.ws.readyState <= WebSocket.OPEN) return this.ws;
+  private connect(): void {
     const ws = new WebSocket(`${URL}?cartesia_version=${CARTESIA_VERSION}`, {
+      handshakeTimeout: 5000,
       headers: { "X-API-Key": this.options.apiKey, "Cartesia-Version": CARTESIA_VERSION },
     });
+    this.ws = ws;
+    this.inFlight = new Set();
+    // Every handler checks it still belongs to the current socket.
     ws.on("open", () => {
-      for (const json of this.outbox) ws.send(json);
+      if (this.ws !== ws) return;
+      for (const { json } of this.outbox) ws.send(json);
       this.outbox = [];
     });
-    ws.on("message", (data) => this.onMessage(data.toString()));
-    ws.on("error", (error) => this.failAll(new Error(`Cartesia: ${error.message}`)));
-    ws.on("unexpected-response", (_req, res) => {
-      this.failAll(new Error(`Cartesia rejected the connection: HTTP ${res.statusCode}`));
+    ws.on("message", (data) => {
+      if (this.ws === ws) this.onMessage(data.toString());
     });
-    this.ws = ws;
-    return ws;
+    ws.on("error", (error) => this.lost(ws, new Error(`Cartesia: ${error.message}`)));
+    ws.on("close", () => this.lost(ws, new Error("Cartesia connection closed")));
   }
 
   private onMessage(raw: string): void {
@@ -94,8 +124,14 @@ export class CartesiaTts implements TtsProvider {
     if (msg.done || msg.type === "done") ctx.done();
   }
 
-  private failAll(error: Error): void {
-    for (const ctx of this.contexts.values()) ctx.fail(error);
+  /** The current socket closed or failed: fail its contexts; the next send reconnects. */
+  private lost(ws: WebSocket, error: Error): void {
+    if (this.ws !== ws) return;
+    this.ws = null;
+    this.outbox = [];
+    const failed = [...this.inFlight];
+    this.inFlight = new Set();
+    for (const id of failed) this.contexts.get(id)?.fail(error);
   }
 }
 
@@ -115,7 +151,7 @@ class CartesiaStream implements TtsStream {
   push(text: string): void {
     if (this.cancelled || this.finished || !text.trim()) return;
     this.sentAny = true;
-    this.owner.send(this.request(text, true));
+    this.owner.send(this.request(`${text} `, true));
   }
 
   finish(): void {
@@ -132,7 +168,7 @@ class CartesiaStream implements TtsStream {
   cancel(): void {
     if (this.cancelled) return;
     this.cancelled = true;
-    if (this.sentAny) this.owner.send({ context_id: this.contextId, cancel: true });
+    if (this.sentAny) this.owner.cancel(this.contextId);
     this.owner.forget(this.contextId);
   }
 
@@ -168,6 +204,8 @@ class CartesiaStream implements TtsStream {
         encoding: this.format === "mulaw8k" ? "pcm_mulaw" : "pcm_s16le",
         sample_rate: audioSampleRate(this.format),
       },
+      // Parley sends complete clauses or sentences, so synthesize on receipt.
+      max_buffer_delay_ms: 0,
       continue: more,
     };
   }

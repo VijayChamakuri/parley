@@ -80,7 +80,7 @@ pnpm measure:m1 --channel browser
 
 That writes `results/m1-browser-turns-YYYYMMDD-HHMM.json` with the raw per-turn timings, p50 and p95 turn latency and barge-in latencies from your real-mode browser sessions.
 
-Tuning: `END_OF_TURN_SILENCE_MS` (default 500) sets how long the gateway waits for more words after a final transcript segment before it answers. Lower values answer sooner and can cut off a slow speaker. `0` disables the ordinary gateway timer. Deepgram uses 500 ms acoustic endpointing, and likely incomplete scheduling or contact fragments receive a separate 1.3-second continuation window. `BARGE_IN_MIN_WORDS` (default 2) is how many of your words it takes to interrupt the agent while it speaks. `BARGE_IN_ONSET_WINDOW_MS` (default 1500) limits how far before those words a detected speech onset still counts as the start of the interruption. `TOOL_FILLER_MS` (default 700) is how long a tool may run in silence before the agent says "One moment, let me check that." A breath or click never interrupts it, and higher values mean fewer false interruptions but slower real ones.
+Tuning: `END_OF_TURN_SILENCE_MS` (default 500) sets how long the gateway waits for more words after a final transcript segment before it answers. Lower values answer sooner and can cut off a slow speaker. `0` disables the ordinary gateway timer. Deepgram uses 300 ms acoustic endpointing, and likely incomplete scheduling or contact fragments receive a separate 1.3-second continuation window. `BARGE_IN_MIN_WORDS` (default 2) is how many of your words it takes to interrupt the agent while it speaks. `BARGE_IN_ONSET_WINDOW_MS` (default 1500) limits how far before those words a detected speech onset still counts as the start of the interruption. `TOOL_FILLER_MS` (default 700) sets the tool filler delay. When the model uses that silence budget before requesting availability, the agent can say "One moment, let me check that" as soon as the request begins. A breath or click never interrupts it, and higher values mean fewer false interruptions but slower real ones.
 
 Text messages stay fake (`PARLEY_SMS=fake`): they are stored and shown on the call page as "not actually sent". `PARLEY_SMS=twilio` sends real, paid texts and needs `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_PHONE_NUMBER`. Don't turn it on without the owner's written OK.
 
@@ -139,6 +139,8 @@ pnpm bench:report --run local-fake
 The simulator writes `results/m4-sim-local-fake.json`, and the scorer joins recorded simulator CallSids to Postgres and writes `results/m4-bench-local-fake.json`. A nonpassing scenario makes scoring exit nonzero. Use a fresh run ID for each replay. Each call gets an isolated copy of the demo business data, with an occupied slot for the corresponding scenario.
 
 Real-provider runs use existing credits with approval. After setting `PARLEY_PROVIDERS=real` and restarting the gateway, run the simulator with `--mode real --max-calls N --run-id RUN_ID`. The hard cap is 40 and replays use committed caller WAVs in both modes. See the [simulator README](sim/README.md) for scenario selection and optional caller clip generation.
+
+The [latency round](docs/adr/0006-latency-round.md) adds stages for the turn decision, model dispatch, first text and TTS release. New reports include separate tool model and execution times and split turn latency by tool usage. Earlier reports still render with their original waterfall.
 
 To publish a real run, review and commit its JSON report before running:
 

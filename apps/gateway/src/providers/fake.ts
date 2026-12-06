@@ -292,6 +292,7 @@ export class FakeLlm implements LlmProvider {
   constructor(private readonly options: FakeLlmOptions = {}) {}
 
   async *stream(request: LlmRequest): AsyncIterable<LlmEvent> {
+    request.onRequestSent?.();
     const index = this.requests.length;
     this.requests.push({ ...request, messages: [...request.messages] });
     const step: FakeLlmStep = this.options.script

@@ -55,7 +55,8 @@ export async function readObserved(sql: Sql, calls: CallRow[]): Promise<Map<stri
   const ms = (column: string) => sql.unsafe(`(extract(epoch from ${column}) * 1000)::float8`);
   const [turns, bookings] = await Promise.all([
     sql<(AgentInput & { call_id: string; text: string | null })[]>`
-      select t.call_id, t.idx, t.text, t.end_reason,
+      select t.call_id, t.idx, t.text, t.end_reason, t.latency_details, t.filler_spoken,
+        ${ms("t.t_tool_start")} as t_tool_start,
         ${ms("t.t_speech_end")} as t_speech_end,
         ${ms("t.t_asr_final")} as t_asr_final,
         ${ms("t.t_llm_first_token")} as t_llm_first_token,

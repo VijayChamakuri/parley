@@ -62,3 +62,45 @@ export const EMPTY_TURN_TIMINGS: TurnTimings = {
   t_tts_first_byte: null,
   t_playback_start: null,
 };
+
+/** M4.5 measurements, nullable when the milestone was never reached. */
+export const turnLatencyDetailsSchema = z.object({
+  t_end_of_turn: epochMs,
+  t_llm_request: epochMs,
+  t_llm_first_text: epochMs,
+  t_tts_text_release: epochMs,
+  tool_model_ms: epochMs,
+  tool_execution_ms: epochMs,
+});
+
+export type TurnLatencyDetails = z.infer<typeof turnLatencyDetailsSchema>;
+
+export const EMPTY_LATENCY_DETAILS: TurnLatencyDetails = {
+  t_end_of_turn: null,
+  t_llm_request: null,
+  t_llm_first_text: null,
+  t_tts_text_release: null,
+  tool_model_ms: null,
+  tool_execution_ms: null,
+};
+
+export function detailedWaterfallStages(
+  t: TurnTimings,
+  details: TurnLatencyDetails | null | undefined,
+  fillerSpoken = false,
+) {
+  const d = details ?? EMPTY_LATENCY_DETAILS;
+  return {
+    speechToEotMs: diff(d.t_end_of_turn, t.t_speech_end),
+    eotToLlmRequestMs: diff(d.t_llm_request, d.t_end_of_turn),
+    llmRequestToTextMs: diff(d.t_llm_first_text, d.t_llm_request),
+    textToTtsMs: fillerSpoken ? null : diff(d.t_tts_text_release, d.t_llm_first_text),
+    ttsSynthesisMs: diff(t.t_tts_first_byte, d.t_tts_text_release),
+    toolModelMs: d.tool_model_ms,
+    toolExecutionMs: d.tool_execution_ms,
+    toolTotalMs:
+      d.tool_model_ms === null || d.tool_execution_ms === null
+        ? null
+        : d.tool_model_ms + d.tool_execution_ms,
+  };
+}

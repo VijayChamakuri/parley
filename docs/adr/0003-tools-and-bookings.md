@@ -67,6 +67,8 @@ History rules that keep every request valid:
 
 A booking round trip (LLM decides on a tool, tool runs, LLM answers) can leave the caller in silence. If a tool round has been running for `TOOL_FILLER_MS` (default 700 ms) and the agent has not said anything in this turn, the gateway speaks "One moment, let me check that." through TTS, at most once per turn. It is skipped when the model already said something, such as "Let me check Saturday for you."
 
+Under [ADR 0006](0006-latency-round.md), when the model requests availability after already spending that silence budget, the filler can start immediately. This leaves the lookup and follow-up model round free to run while the caller hears the acknowledgment.
+
 The filler is real agent audio. A filler turn's `t_tts_first_byte` and `t_playback_start` are therefore the filler's, and its turn latency measures time to the filler. `turns.filler_spoken` and the `measure:m1` output flag those turns.
 
 ## Prompt and caching
@@ -78,7 +80,7 @@ The system prompt is built from the tenant's name, services and hours. It also d
 - book, then text the confirmation;
 - read back the service, day, time and name.
 
-That prompt only changes when the business config does, and Anthropic requests mark it, and the last tool definition, with `cache_control` (`buildAnthropicParams`). The current local date, weekday and time go in a separate system block after the cache breakpoint, so relative dates resolve without invalidating the cache every minute. Anthropic only caches prefixes above a model-specific minimum length; a shorter prompt is simply not cached.
+That prompt only changes when the business config does, and Anthropic requests mark it, and the last tool definition, with `cache_control` (`buildAnthropicParams`). The current local date, weekday and time go in a separate system block after the cache breakpoint, so relative dates resolve without invalidating the cache every minute. The tool-result round reuses the same tool definitions and system prefix. Anthropic only caches prefixes above a model-specific minimum length; a shorter prompt is simply not cached.
 
 The server-side refusal fallback is still not enabled, as in M1: the model is chosen at runtime.
 

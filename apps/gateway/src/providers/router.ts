@@ -32,7 +32,11 @@ export function createLlm(config: Config): LlmProvider {
 }
 
 /** A fresh provider bundle for one call. */
-export function createProviders(config: Config, scenario?: Scenario): Providers {
+export function createProviders(
+  config: Config,
+  scenario?: Scenario,
+  sharedLlm?: LlmProvider,
+): Providers {
   if (config.PARLEY_PROVIDERS === "real") {
     return {
       mode: "real",
@@ -41,7 +45,7 @@ export function createProviders(config: Config, scenario?: Scenario): Providers 
         model: config.DEEPGRAM_MODEL,
         endOfTurnSilenceMs: config.END_OF_TURN_SILENCE_MS,
       }),
-      llm: createLlm(config),
+      llm: sharedLlm ?? createLlm(config),
       tts: new CartesiaTts({
         apiKey: required(config.CARTESIA_API_KEY, "CARTESIA_API_KEY"),
         voiceId: required(config.CARTESIA_VOICE_ID, "CARTESIA_VOICE_ID"),

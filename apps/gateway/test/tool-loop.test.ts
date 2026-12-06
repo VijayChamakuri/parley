@@ -110,6 +110,16 @@ describe("booking call end to end (fake providers, real Postgres)", () => {
     ]);
     expect(llm.requests[0]?.systemContext).toMatch(/\d{4}-\d{2}-\d{2} \(today\)/);
     expect(llm.requests[0]?.system).toContain("Demo Barbershop");
+    expect(llm.requests[0]?.system).toContain("short acknowledging clause");
+    expect(llm.requests[0]?.system).toContain("one or two short sentences");
+    expect(llm.requests[0]?.system).toContain("Call check_availability");
+    expect(llm.requests[0]?.system).toContain("Before booking, you need the caller's name");
+    expect(llm.requests[0]?.system).toContain("If booking succeeds, call send_sms_confirmation");
+    expect(llm.requests[1]).toMatchObject({
+      system: llm.requests[0]?.system,
+      systemContext: llm.requests[0]?.systemContext,
+      tools: llm.requests[0]?.tools,
+    });
 
     expect(transport.messages("tool.call").map((m) => [m.name, m.ok])).toEqual([
       ["check_availability", true],
@@ -287,6 +297,42 @@ describe("tool loop", () => {
     expect(tts.streams[0]?.pushed).toEqual([TOOL_FILLER_LINE, "Saturday is wide open."]);
     expect(transport.timings()[0]).toMatchObject({ fillerSpoken: true });
     expect(transport.timings()[0]?.toolMs).toBeGreaterThanOrEqual(300);
+  });
+
+  it("speaks before the availability lookup when the model already used the silence budget", async () => {
+    const store = new MemoryTurnStore();
+    let heardAtLookup: string[] = [];
+    class ObservedBookingStore extends MemoryBookingStore {
+      override async confirmedBetween(...args: Parameters<MemoryBookingStore["confirmedBetween"]>) {
+        heardAtLookup = [...(tts.streams[0]?.pushed ?? [])];
+        return super.confirmedBetween(...args);
+      }
+    }
+    const { session, transport, tts } = await setup({
+      store,
+      bookings: new ObservedBookingStore([demoTenant(DEMO_TENANT_ID, DEMO_BUSINESS_CONFIG)]),
+      llm: {
+        script: (_request, index) =>
+          index === 0
+            ? {
+                toolCalls: [
+                  { name: "check_availability", input: { service: "haircut", date: "2030-06-08" } },
+                ],
+              }
+            : { text: "Saturday is wide open." },
+        firstTokenDelayMs: 85,
+      },
+      toolFillerMs: 50,
+    });
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 1);
+    expect(heardAtLookup).toEqual([TOOL_FILLER_LINE]);
+    expect(tts.streams[0]?.pushed).toEqual([TOOL_FILLER_LINE, "Saturday is wide open."]);
+    await session.idle();
+    const detail = store.turns[1]?.latencyDetails;
+    expect(detail?.tool_model_ms).toBeGreaterThanOrEqual(50);
+    expect(detail?.tool_execution_ms).toEqual(expect.any(Number));
+    expect(detail?.t_tts_text_release).toBeLessThan(detail?.t_llm_first_text ?? 0);
   });
 
   it("does not speak the filler when the tool is fast", async () => {
