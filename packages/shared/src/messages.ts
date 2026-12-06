@@ -164,6 +164,18 @@ export const turnTimingsMessageSchema = z.object({
   bargeInLatencyMs: msOrNull,
   /** Set exactly when endReason is barge_in. */
   bargeInSource: bargeInSourceSchema.nullable(),
+  /** t_tool_end - t_tool_start (first to last tool round), or null if no tool ran. */
+  toolMs: msOrNull,
+  /** True if the "one moment" filler line was spoken while a tool ran. */
+  fillerSpoken: z.boolean(),
+});
+
+/** The agent used a tool (for the live view; details live in the dashboard). */
+export const toolCallMessageSchema = z.object({
+  type: z.literal("tool.call"),
+  turnIdx: z.number().int().nonnegative(),
+  name: z.string(),
+  ok: z.boolean(),
 });
 
 // ---- Unions ---------------------------------------------------------------
@@ -182,6 +194,7 @@ export const wsMessageSchema = z.discriminatedUnion("type", [
   agentTextMessageSchema,
   playbackStopMessageSchema,
   turnTimingsMessageSchema,
+  toolCallMessageSchema,
 ]);
 
 export const CLIENT_MESSAGE_TYPES = [
