@@ -18,6 +18,7 @@ export async function prepareSimulationTenant(
   db: Db,
   tenantId: string,
   slotTaken: boolean,
+  now = new Date(),
 ): Promise<void> {
   await db.transaction(async (tx) => {
     const [tenant] = await tx
@@ -32,7 +33,7 @@ export async function prepareSimulationTenant(
       .returning({ id: schema.tenants.id });
     if (!tenant || !slotTaken) return;
 
-    const day = nextWeekday(localDate(new Date(), DEMO_TIME_ZONE), "tue");
+    const day = nextWeekday(localDate(now, DEMO_TIME_ZONE), "tue");
     await tx.insert(schema.bookings).values({
       tenantId,
       customerName: "Fixture booking",

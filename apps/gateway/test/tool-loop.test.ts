@@ -312,12 +312,14 @@ describe("tool loop", () => {
   });
 
   it(`stops after ${MAX_TOOL_ROUNDS} tool rounds and makes the model answer`, async () => {
-    const script: FakeLlmOptions["script"] = () => ({
-      text: "",
-      toolCalls: [
-        { name: "check_availability", input: { service: "haircut", date: "2030-06-08" } },
-      ],
-    });
+    const script: FakeLlmOptions["script"] = (request) =>
+      request.toolChoice === "none"
+        ? { text: "Let's pick a time." }
+        : {
+            toolCalls: [
+              { name: "check_availability", input: { service: "haircut", date: "2030-06-08" } },
+            ],
+          };
     const { session, transport, llm } = await setup({
       store: new MemoryTurnStore(),
       bookings: new MemoryBookingStore([demoTenant(DEMO_TENANT_ID, DEMO_BUSINESS_CONFIG)]),
@@ -331,6 +333,12 @@ describe("tool loop", () => {
       "none",
     ]);
     expect(transport.messages("tool.call")).toHaveLength(MAX_TOOL_ROUNDS);
+    expect(
+      transport
+        .messages("agent.text")
+        .map((m) => m.delta)
+        .join(""),
+    ).toBe("Let's pick a time.");
   });
 
   it("returns tool errors to the LLM instead of failing the call", async () => {

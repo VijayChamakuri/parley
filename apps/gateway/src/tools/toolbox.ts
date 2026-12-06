@@ -5,6 +5,7 @@ import {
   findService,
   localDate,
   localTime,
+  minutesOf,
   normalizePhone,
   sendSmsConfirmationInputSchema,
   spokenDate,
@@ -50,7 +51,7 @@ const TOOLS = {
   check_availability: {
     schema: checkAvailabilityInputSchema,
     description:
-      "List free start times for a service on one local date. Always call this before offering or booking a time.",
+      "List free starts for a service on one local date. Include requested_start for an exact time and use requested_start_available to tell the caller whether it is free.",
   },
   book_appointment: {
     schema: bookAppointmentInputSchema,
@@ -139,12 +140,32 @@ async function checkAvailability(
     now: ctx.now(),
   });
   const open = config.weeklyHours[weekdayOf(input.date)].length > 0;
+  const requestedStart = input.requested_start;
+  const requestedAvailable = requestedStart !== undefined && slots.includes(requestedStart);
+  const closest =
+    requestedStart !== undefined && !requestedAvailable
+      ? slots
+          .toSorted(
+            (a, b) =>
+              Math.abs(minutesOf(a) - minutesOf(requestedStart)) -
+              Math.abs(minutesOf(b) - minutesOf(requestedStart)),
+          )
+          .slice(0, 3)
+      : [];
+
   return result(true, {
     date: input.date,
     day: spokenDate(input.date),
     service: service.name,
     duration_minutes: service.durationMinutes,
     open,
+    ...(requestedStart !== undefined
+      ? {
+          requested_start: requestedStart,
+          requested_start_available: requestedAvailable,
+          alternate_starts: closest,
+        }
+      : {}),
     free_starts: slots.slice(0, MAX_SLOTS),
     more_free_starts: Math.max(0, slots.length - MAX_SLOTS),
   });

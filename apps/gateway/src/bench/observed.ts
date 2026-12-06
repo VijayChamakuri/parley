@@ -13,6 +13,30 @@ interface CallRow {
   real_sms_sent: number;
 }
 
+const SLOT =
+  /\b(?:\d{1,2}(?::[0-5]\d)?\s*(?:a\.?m\.?|p\.?m\.?)|\d{1,2}:[0-5]\d|noon|midnight|today|tomorrow|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/i;
+
+export function offersAlternative(text: string | null): boolean {
+  if (!text) return false;
+  // Require the proposed slot inside the question, so "Would that work?"
+  // does not borrow a date from an earlier statement.
+  const proposals = text
+    .replace(/\b([ap])\.m\./gi, "$1m")
+    .matchAll(
+      /\b(?:(?:would|does)\s+([^?!.]+?)\s+work(?:\s+for you)?|can you do\s+([^?!.]+))\s*\?/gi,
+    );
+  for (const match of proposals) {
+    if (SLOT.test(match[1] ?? match[2] ?? "")) return true;
+  }
+  const explicitOffer = /\b(offer|instead|alternative|how about|could do)\b/i;
+  const availability = /\b(available|openings?)\b/i;
+  const bookingConfirmation = /\b(?:shall|should|can|may) I book\b|\bwould you like me to book\b/i;
+  return (
+    SLOT.test(text) &&
+    (explicitOffer.test(text) || (availability.test(text) && !bookingConfirmation.test(text)))
+  );
+}
+
 export async function readCallRows(sql: Sql, callSids: string[]): Promise<CallRow[]> {
   return sql<CallRow[]>`
     select c.id, c.provider_call_id, c.outcome, c.channel, c.providers->>'mode' as mode,
@@ -60,15 +84,7 @@ export async function readObserved(sql: Sql, calls: CallRow[]): Promise<Map<stri
           outcome: c.outcome,
           mode: c.mode,
           real_sms_sent: c.real_sms_sent,
-          // Require an actionable day or time alongside the language of an offer.
-          offers_alternative: callTurns.some(
-            ({ text }) =>
-              text !== null &&
-              /\b(offer|instead|available|opening|alternative|how about|could do)\b/i.test(text) &&
-              /\b(\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)|\d{1,2}:\d{2}|noon|Tuesday|Wednesday|Thursday|Friday|Saturday)\b/i.test(
-                text,
-              ),
-          ),
+          offers_alternative: callTurns.some(({ text }) => offersAlternative(text)),
           turns: callTurns.map(({ call_id: _callId, text: _text, ...turn }) => turn),
           bookings: bookings
             .filter((b) => b.call_id === c.id)
