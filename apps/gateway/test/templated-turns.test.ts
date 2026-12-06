@@ -472,7 +472,7 @@ describe("time to answer (ADR 0009)", () => {
 describe("closed day (ADR 0009, 09-outside-hours)", () => {
   it("offers a concrete time on the next open date, records the offer, and keeps the history consistent", async () => {
     const SUNDAY = "2030-06-09";
-    const script: FakeLlmOptions["script"] = (request, index) =>
+    const script: FakeLlmOptions["script"] = (_request, index) =>
       index === 0
         ? {
             toolCalls: [
