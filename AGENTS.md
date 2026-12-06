@@ -86,7 +86,7 @@ The TypeScript type for these fields is `TurnTimings` in `packages/shared`. The 
 
 ## 5. Current state
 
-Every PR updates this section. Last updated by M4 (simulator and benchmarks).
+Every PR updates this section. Last updated by the M4 real-mode follow-up.
 
 M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
 
@@ -100,6 +100,7 @@ M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
 
 - **M4 simulator.** Python replays the twenty scripted scenarios in `sim/scenarios` as 8 kHz mu-law over local Media Streams. The schema is shared through Zod and exported JSON Schema. Caller clips are checked in, and the simulator mixes white, pink, and babble backgrounds at runtime. It records frame, mark, clear, and caller turn events.
 - **M4 scoring.** Simulator calls use the `sim` channel and isolated copies of the demo tenant's business settings. The fake ASR uses the scripted lines and the fake LLM calls the actual tools. `pnpm bench:report` scores the persisted outcome, bookings, turn limits, and scenario checks. CI uploads the fake run and score JSON. `pnpm bench:md` uses committed real reports to generate the public table and local SVGs.
+- **M4 real-mode follow-up.** The scorer recognizes alternate-slot questions with a concrete day or time. Availability returns an explicit result for a requested start. Deepgram holds likely incomplete scheduling and contact fragments across pauses. Agent turns that finish without a spoken reply record a provider error.
 - **Shared recordings package.** Gateway and web use `@parley/recordings`. The tunnel restricts any request with `cf-connecting-ip` to the two Twilio paths regardless of Host.
 
 **Fake vs real:**
@@ -236,7 +237,7 @@ Known limits:
 - **Phone numbers:** bare 10-digit numbers are assumed to be US/Canada.
 - **Barge-in speed:** barge-in waits for `BARGE_IN_MIN_WORDS` confirmed words, so a real interruption stops playback roughly 0.3 to 0.5 s later than an onset-based one. The measured latency starts at the (windowed) speech onset. Background talk with clear words can still interrupt.
 - **Held answers** have turn latency that includes waiting for the previous agent turn.
-- **Short timer cuts:** `END_OF_TURN_SILENCE_MS=500` can cut a slow speaker; the next words supersede or barge in, so nothing is lost.
+- **End-of-turn timing.** Deepgram uses 500 ms acoustic endpointing by default. An incomplete scheduling or contact fragment gets a 1.3-second continuation window. The heuristic can still miss a pause after an apparently complete thought.
 - **Echo:** echo cancellation is requested from the browser; without headphones the agent can interrupt itself, more so in fake mode.
 - **Reconnects:** a dropped Deepgram or Cartesia socket is a provider error; no reconnect yet (M6).
 - **No auth:** the dashboard shows the demo tenant and the simulator uses isolated demo tenants (M5).

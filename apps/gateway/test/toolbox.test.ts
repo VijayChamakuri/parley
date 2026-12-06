@@ -2,6 +2,7 @@ import { createDb, DEMO_TENANT_ID, runMigrations, type Sql, seed } from "@parley
 import { createTempDatabase } from "@parley/db/testing";
 import { DEMO_BUSINESS_CONFIG, zonedToUtc } from "@parley/shared";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { prepareSimulationTenant, simulationTenantId } from "../src/bench/sim-tenant";
 import { FakeSms } from "../src/providers/sms/fake";
 import { type BookingStore, PgBookingStore } from "../src/tools/booking-store";
 import { runTool, type ToolContext, toolDefinitions } from "../src/tools/toolbox";
@@ -105,6 +106,40 @@ describe("toolbox against Postgres", () => {
     expect(avail.free_starts).not.toContain("10:00");
     expect(avail.free_starts).not.toContain("09:45"); // would overlap 10:00 to 10:30
     expect(avail.free_starts).toContain("10:30");
+  });
+
+  it("reports the seeded Tuesday slot unavailable through the simulation tenant's toolbox", async () => {
+    const tenantId = simulationTenantId("slot-fixture-test");
+    const now = zonedToUtc("2026-12-05", "21:46", TZ);
+    const database = createDb(sql);
+    await prepareSimulationTenant(database, tenantId, true, now);
+    await prepareSimulationTenant(database, tenantId, true, now);
+    const [call] = await sql<{ id: string }[]>`
+      insert into calls (tenant_id, channel) values (${tenantId}, 'sim') returning id`;
+    const context = { ...(await ctx(tenantId, call?.id ?? null)), now: () => now };
+    const check = async (requested_start: string) =>
+      JSON.parse(
+        (
+          await runTool(context, "check_availability", {
+            service: "haircut",
+            date: "2026-12-08",
+            requested_start,
+          })
+        ).content,
+      );
+    const taken = await check("10:00");
+    expect(taken).toMatchObject({
+      ok: true,
+      date: "2026-12-08",
+      requested_start: "10:00",
+      requested_start_available: false,
+    });
+    expect(taken.free_starts).not.toContain("10:00");
+    expect(taken.alternate_starts).toContain("10:30");
+    expect(taken.alternate_starts).not.toContain("10:00");
+    const later = await check("15:00");
+    expect(later.free_starts).not.toContain("15:00");
+    expect(later).toMatchObject({ requested_start_available: true, alternate_starts: [] });
   });
 
   it("returns the same booking for the same idempotency key", async () => {

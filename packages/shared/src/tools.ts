@@ -15,6 +15,11 @@ const localDateTime = z
 export const checkAvailabilityInputSchema = z.object({
   service: z.string().min(1).max(60).describe("Service name, exactly as listed by the business."),
   date: localDate.describe("Local date at the business, YYYY-MM-DD."),
+  requested_start: z
+    .string()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+    .optional()
+    .describe("Use when the caller requested a specific local start time, HH:MM (24 h)."),
 });
 
 export const bookAppointmentInputSchema = z.object({
