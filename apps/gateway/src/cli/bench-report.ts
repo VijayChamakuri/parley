@@ -56,6 +56,7 @@ async function report() {
         report: `pnpm bench:report ${process.argv.slice(2).join(" ")}`,
       },
       method: "nearest-rank",
+      calendar_date: sim.calendar_date ?? null,
       // Which voice providers served the run: runs with different TTS are separate baselines (ADR 0007).
       providers: runProviders(rows),
       summary,
@@ -65,7 +66,7 @@ async function report() {
     writeFileSync(destination, `${JSON.stringify(out, null, 2)}\n`);
     console.log(`Wrote ${destination}`);
     console.log(
-      `${summary.task_success.passed}/${summary.task_success.total} scenarios passed (${sim.mode})`,
+      `${summary.task_success.passed}/${summary.task_success.total} scenarios passed (${sim.mode}), calendar date ${sim.calendar_date ?? "not pinned"}`,
     );
     for (const result of results) {
       if (!result.passed) console.log(`${result.scenario_id}: ${result.failures.join(", ")}`);

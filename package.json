@@ -22,6 +22,7 @@
     "measure:m1": "pnpm --filter @parley/gateway measure:m1",
     "measure:m3": "pnpm --filter @parley/gateway measure:m3",
     "phone:link": "pnpm --filter @parley/gateway phone:link",
+    "bench": "pnpm --filter @parley/gateway bench",
     "bench:report": "pnpm --filter @parley/gateway bench:report",
     "bench:md": "pnpm --filter @parley/gateway bench:md",
     "sim:voices": "pnpm --filter @parley/gateway sim:voices",

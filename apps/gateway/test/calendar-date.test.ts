@@ -1,0 +1,121 @@
+import { DEMO_TENANT_ID } from "@parley/db";
+import { DEMO_BUSINESS_CONFIG, DEMO_TIME_ZONE, localDate, localTime } from "@parley/shared";
+import { afterEach, describe, expect, it } from "vitest";
+import { pinnedNow } from "../src/bench/calendar";
+import { CallSession } from "../src/call-session";
+import { createLogger } from "../src/logger";
+import { FakeAsr, FakeLlm, type FakeLlmOptions, FakeTts } from "../src/providers/fake";
+import { FakeSms } from "../src/providers/sms/fake";
+import type { LlmMessage } from "../src/providers/types";
+import { demoTenant, MemoryBookingStore } from "../src/tools/booking-store";
+import { MemoryTurnStore } from "../src/turn-store";
+import { callerTurn, FakeTransport, waitFor } from "./voice-helpers";
+
+// ADR 0009 amendment: PARLEY_CALENDAR_DATE pins the date that tools and the
+// system context see; latency timestamps stay on the real clock.
+
+const PINNED = "2030-06-12"; // a Wednesday, far enough ahead to differ from the real date
+
+let open: CallSession | undefined;
+afterEach(async () => {
+  await open?.end();
+  open = undefined;
+});
+
+/** Books the day before the pinned date and the day after, then answers. */
+const script: FakeLlmOptions["script"] = (_request, call) =>
+  call === 0
+    ? {
+        toolCalls: [
+          { name: "book_appointment", input: booking("2030-06-11T10:00") },
+          { name: "book_appointment", input: booking("2030-06-13T10:00") },
+        ],
+      }
+    : { text: "All set." };
+
+function booking(start: string) {
+  return { service: "haircut", start, customer_name: "Ana", customer_phone: "3175550100" };
+}
+
+function toolResults(messages: LlmMessage[]): string[] {
+  return messages.flatMap((m) =>
+    Array.isArray(m.content)
+      ? m.content.flatMap((b) => (b.type === "tool_result" ? [String(b.content)] : []))
+      : [],
+  );
+}
+
+async function call(calendarDate?: string) {
+  const transport = new FakeTransport();
+  const llm = new FakeLlm({ firstTokenDelayMs: 5, tokenDelayMs: 1, script });
+  const store = new MemoryTurnStore();
+  const session = new CallSession({
+    tenantId: DEMO_TENANT_ID,
+    providers: { mode: "fake", asr: new FakeAsr(), llm, tts: new FakeTts({ msPerChar: 2 }) },
+    store,
+    transport,
+    log: createLogger("silent"),
+    playbackTailMs: 0,
+    tools: {
+      bookings: new MemoryBookingStore([demoTenant(DEMO_TENANT_ID, DEMO_BUSINESS_CONFIG)]),
+      sms: new FakeSms(),
+    },
+    calendarDate,
+  });
+  const before = Date.now();
+  await session.start();
+  open = session;
+  callerTurn(session);
+  await waitFor(() => transport.timings().some((m) => m.endReason === "completed"));
+  await session.idle();
+  const after = Date.now();
+  await session.end();
+  open = undefined;
+  return { llm, store, transport, before, after };
+}
+
+describe("pinned calendar date (PARLEY_CALENDAR_DATE)", () => {
+  it("keeps the current local time of day on the pinned date", () => {
+    const now = new Date("2026-12-06T15:42:17.250Z");
+    const pinned = pinnedNow("2026-12-09", DEMO_TIME_ZONE, now);
+    expect(localDate(pinned, DEMO_TIME_ZONE)).toBe("2026-12-09");
+    expect(localTime(pinned, DEMO_TIME_ZONE)).toBe(localTime(now, DEMO_TIME_ZONE));
+    expect(pinned.getTime() % 60_000).toBe(now.getTime() % 60_000);
+  });
+
+  it("gives the system context and the tools the pinned date", async () => {
+    const { llm } = await call(PINNED);
+    expect(llm.requests[0]?.systemContext).toContain(`Wednesday, ${PINNED} (today)`);
+    const [yesterday, tomorrow] = toolResults(llm.requests[1]?.messages ?? []);
+    // The day before the pinned date is in the past for the tools; the next day is not.
+    expect(yesterday).toContain("in_the_past");
+    expect(tomorrow).toContain('"ok":true');
+  });
+
+  it("without a pinned date, the same request books both days", async () => {
+    const { llm } = await call();
+    expect(llm.requests[0]?.systemContext).not.toContain(PINNED);
+    const results = toolResults(llm.requests[1]?.messages ?? []);
+    expect(results.every((r) => r.includes('"ok":true'))).toBe(true);
+  });
+
+  it("leaves every latency timestamp on the real clock", async () => {
+    const { store, before, after } = await call(PINNED);
+    const agent = store.turns.find((t) => t.role === "agent" && t.idx === 1);
+    const stamps = [
+      agent?.timings?.t_speech_end,
+      agent?.timings?.t_llm_first_token,
+      agent?.timings?.t_tts_first_byte,
+      agent?.timings?.t_playback_start,
+      agent?.latencyDetails?.t_end_of_turn,
+      agent?.latencyDetails?.t_llm_request,
+      agent?.tToolStart,
+      agent?.tToolEnd,
+    ];
+    expect(stamps.every((t) => typeof t === "number")).toBe(true);
+    for (const t of stamps as number[]) {
+      expect(t).toBeGreaterThanOrEqual(before - 5000);
+      expect(t).toBeLessThanOrEqual(after);
+    }
+  });
+});

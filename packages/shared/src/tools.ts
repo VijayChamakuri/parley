@@ -7,6 +7,18 @@ const localDate = z
   .regex(/^\d{4}-\d{2}-\d{2}$/, "must be YYYY-MM-DD")
   .refine((v) => !Number.isNaN(Date.parse(`${v}T00:00:00Z`)), "not a real date");
 
+/** A real calendar date, YYYY-MM-DD (no 2026-02-30): the pinned benchmark date (PARLEY_CALENDAR_DATE). */
+export const calendarDateSchema = localDate.refine(
+  (v) => new Date(`${v}T00:00:00Z`).toISOString().startsWith(v),
+  "not a real date",
+);
+
+/**
+ * The calendar date benchmark and simulator runs pin by default: a Wednesday,
+ * so "tomorrow", "Saturday" and closed days resolve the same in every run.
+ */
+export const DEFAULT_BENCH_CALENDAR_DATE = "2026-12-09";
+
 const localDateTime = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/, "must be YYYY-MM-DDTHH:MM")

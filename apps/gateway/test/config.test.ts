@@ -99,6 +99,28 @@ describe("config", () => {
     expect(cfg.DEEPGRAM_MODEL).toBe("nova-3");
   });
 
+  it("allows PARLEY_CALENDAR_DATE only with PARLEY_BENCH=true", () => {
+    expect(loadConfig({ DATABASE_URL: DB })).toMatchObject({ PARLEY_BENCH: false });
+    expect(loadConfig({ DATABASE_URL: DB }).PARLEY_CALENDAR_DATE).toBeUndefined();
+    expect(() => loadConfig({ DATABASE_URL: DB, PARLEY_CALENDAR_DATE: "2026-12-09" })).toThrow(
+      /PARLEY_CALENDAR_DATE: is only allowed when PARLEY_BENCH=true/,
+    );
+    expect(
+      loadConfig({ DATABASE_URL: DB, PARLEY_BENCH: "true", PARLEY_CALENDAR_DATE: "2026-12-09" })
+        .PARLEY_CALENDAR_DATE,
+    ).toBe("2026-12-09");
+    expect(() =>
+      loadConfig({ DATABASE_URL: DB, PARLEY_BENCH: "true", PARLEY_CALENDAR_DATE: "2026-02-30" }),
+    ).toThrow(/PARLEY_CALENDAR_DATE/);
+  });
+
+  it("parses ASR_INTERIM_RECOVERY as a boolean that defaults to true", () => {
+    expect(loadConfig({ DATABASE_URL: DB }).ASR_INTERIM_RECOVERY).toBe(true);
+    expect(
+      loadConfig({ DATABASE_URL: DB, ASR_INTERIM_RECOVERY: "false" }).ASR_INTERIM_RECOVERY,
+    ).toBe(false);
+  });
+
   it("parses TEMPLATED_AVAILABILITY as a boolean that defaults to true", () => {
     expect(loadConfig({ DATABASE_URL: DB }).TEMPLATED_AVAILABILITY).toBe(true);
     expect(

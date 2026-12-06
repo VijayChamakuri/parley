@@ -13,6 +13,8 @@ interface MediaOptions {
   maxCallMs: number;
   providerMode: "fake" | "real";
   simulationAllowed: boolean;
+  /** PARLEY_BENCH: a local call may pin its calendar date. */
+  benchAllowed?: boolean;
   makeSession: CallSessionFactory;
   saveRecording: (
     callId: string,
@@ -103,6 +105,11 @@ export function handleTwilioMedia(
       if (mode && (!options.simulationAllowed || mode !== options.providerMode)) {
         return finish("failed", 1008);
       }
+      const calendarDate = customParameters.calendarDate;
+      if (calendarDate && !(options.simulationAllowed && options.benchAllowed)) {
+        log.warn("refused a pinned calendar date: needs a local call and PARLEY_BENCH=true");
+        return finish("failed", 1008);
+      }
       const maxCallMs = mode ? Math.min(options.maxCallMs, 90_000) : options.maxCallMs;
       clearTimeout(handshake);
       const recorder = new WavRecorder(at, maxCallMs);
@@ -140,6 +147,7 @@ export function handleTwilioMedia(
                 fixture: customParameters.fixture,
               }
             : undefined,
+          calendarDate,
           finalizeRecording: (callId, tenantId) =>
             options.saveRecording(callId, tenantId, recorder.finish(stoppedAt ?? Date.now())),
           close: finish,

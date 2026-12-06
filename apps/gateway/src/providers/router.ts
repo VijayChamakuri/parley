@@ -47,6 +47,7 @@ export function createProviders(
         model: config.DEEPGRAM_MODEL,
         endOfTurnSilenceMs: config.END_OF_TURN_SILENCE_MS,
         logSegments: config.LOG_ASR_SEGMENTS,
+        interimRecovery: config.ASR_INTERIM_RECOVERY,
         log,
       }),
       llm: sharedLlm ?? createLlm(config),
