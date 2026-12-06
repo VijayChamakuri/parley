@@ -177,16 +177,47 @@ export async function purgeTenant(
   return { tenantId, ...rest, filesFailed };
 }
 
-/** Purge every tenant. `ownerSql` lists tenants, so it must be the owner role. */
+/**
+ * Purge every tenant. Tenants are listed with parley_tenant_ids() (a
+ * SECURITY DEFINER function, migration 0009), so this works for the owner
+ * role and for the app role; each purge runs under that tenant's RLS.
+ */
 export async function runRetention(
-  ownerSql: Sql,
+  sql: Sql,
   options: { now?: Date; dryRun: boolean; deleteFile: DeleteRecordingFile },
 ): Promise<TenantPurge[]> {
   const now = options.now ?? new Date();
-  const tenants = await ownerSql<{ id: string }[]>`select id from tenants order by created_at, id`;
+  const tenants = await sql<{ id: string }[]>`select parley_tenant_ids() as id`;
   const results: TenantPurge[] = [];
   for (const t of tenants) {
-    results.push(await purgeTenant(ownerSql, t.id, { ...options, now }));
+    results.push(await purgeTenant(sql, t.id, { ...options, now }));
   }
   return results;
+}
+
+/** Advisory lock key for retention runs ("parley retention"). */
+export const RETENTION_LOCK_KEY = 7_065_726_101;
+
+/**
+ * Run retention unless another process is already running it (M6): a
+ * session-level Postgres advisory lock on one reserved connection. Returns
+ * null when the lock is held elsewhere.
+ */
+export async function runRetentionLocked(
+  sql: Sql,
+  options: { now?: Date; dryRun: boolean; deleteFile: DeleteRecordingFile },
+): Promise<TenantPurge[] | null> {
+  const conn = await sql.reserve();
+  try {
+    const [row] = await conn<{ locked: boolean }[]>`
+      select pg_try_advisory_lock(${RETENTION_LOCK_KEY}) as locked`;
+    if (!row?.locked) return null;
+    try {
+      return await runRetention(sql, options);
+    } finally {
+      await conn`select pg_advisory_unlock(${RETENTION_LOCK_KEY})`;
+    }
+  } finally {
+    conn.release();
+  }
 }

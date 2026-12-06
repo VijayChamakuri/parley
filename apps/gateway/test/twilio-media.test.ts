@@ -124,7 +124,11 @@ async function connect(
         customParameters: {
           callSid,
           callerPhone,
-          token: badToken ? "invalid" : createStreamToken(callSid, callerPhone, secret),
+          // As from Twilio: the voice webhook resolved the tenant and signed it (M5, M6).
+          tenantId: DEMO_TENANT_ID,
+          token: badToken
+            ? "invalid"
+            : createStreamToken(callSid, callerPhone, secret, Date.now(), DEMO_TENANT_ID),
           ...extraParams,
         },
       },
@@ -250,7 +254,8 @@ it("protects the disclosure, sends 20 ms frames, clears a barged-in reply and sa
 });
 
 it("says goodbye at the maximum length and closes the stream", async () => {
-  const server = await startApp("1");
+  // A 2 s call: long enough for the disclosure and goodbye under full-suite load (M6).
+  const server = await startApp("2");
   const client = await connect(server, sid("CA"), true);
   expect((await client.closed)[0]).toBe(1000);
   expect(client.hasMark("turn-1-goodbye")).toBe(true);
@@ -269,6 +274,18 @@ it("rejects an unauthorized start before creating a call", async () => {
   expect(await sql`select id from calls where provider_call_id = ${client.callSid}`).toHaveLength(
     0,
   );
+});
+
+it("refuses a stream from a non-local client whose token names no tenant (M6)", async () => {
+  // Only the local simulator path may omit the tenant (it then runs as the demo tenant).
+  const server = await startApp();
+  const callSid = sid("CA");
+  const client = await connect(server, callSid, false, false, {
+    token: createStreamToken(callSid, callerPhone, secret),
+    tenantId: undefined as unknown as string,
+  });
+  expect((await client.closed)[0]).toBe(1008);
+  expect(await sql`select id from calls where provider_call_id = ${callSid}`).toHaveLength(0);
 });
 
 it("refuses a pinned calendar date unless the gateway is a local bench gateway", async () => {

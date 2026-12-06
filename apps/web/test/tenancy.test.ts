@@ -7,6 +7,7 @@ import { createUser, login, resolveSession } from "@parley/db/auth";
 import { DEMO_TENANT_ID } from "@parley/db/constants";
 import { createAppTestDatabase } from "@parley/db/testing";
 import { LocalRecordingStore } from "@parley/recordings";
+import { verifyTalkToken } from "@parley/shared/talk-token";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { GET as getBooking } from "../app/api/bookings/[bookingId]/route";
@@ -14,6 +15,7 @@ import { GET as getPhone } from "../app/api/calls/[callId]/phone/route";
 import { GET as getCall } from "../app/api/calls/[callId]/route";
 import { GET as getRecording } from "../app/api/recordings/[callId]/route";
 import { POST as webhook } from "../app/api/stripe/webhook/route";
+import { GET as talkToken } from "../app/api/talk-token/route";
 import { POST as logout } from "../app/logout/route";
 import { SESSION_COOKIE } from "../lib/auth";
 import { signStripePayload } from "../lib/billing";
@@ -223,11 +225,12 @@ describe("logout", () => {
 
 describe("Stripe webhook (test mode)", () => {
   const SECRET = "whsec_test_fixture";
-  const event = (id: string, status: string, livemode = false) =>
+  const event = (id: string, status: string, livemode = false, created = 1_800_000_000) =>
     JSON.stringify({
       id,
       type: "customer.subscription.updated",
       livemode,
+      created,
       data: { object: { customer: "cus_test_9", status, metadata: { tenant_id: tenantB } } },
     });
   const post = (payload: string, signature: string | null) =>
@@ -268,16 +271,50 @@ describe("Stripe webhook (test mode)", () => {
     expect(rows).toHaveLength(1);
   });
 
+  it("ignores an older event delivered after a newer one (M6)", async () => {
+    process.env.STRIPE_WEBHOOK_SECRET = SECRET;
+    const newer = event("evt_newer", "canceled", false, 1_800_000_200);
+    const older = event("evt_older", "active", false, 1_800_000_100);
+    expect(await (await post(newer, signStripePayload(newer, SECRET))).json()).toEqual({
+      received: true,
+      result: "applied",
+    });
+    expect(await (await post(older, signStripePayload(older, SECRET))).json()).toEqual({
+      received: true,
+      result: "stale",
+    });
+    const [tenant] = await db.owner<{ subscription_status: string }[]>`
+      select subscription_status from tenants where id = ${tenantB}`;
+    expect(tenant?.subscription_status).toBe("canceled");
+  });
+
   it("acknowledges but ignores live-mode and unknown events", async () => {
     process.env.STRIPE_WEBHOOK_SECRET = SECRET;
-    const live = event("evt_live", "canceled", true);
+    const planOf = async () =>
+      (await db.owner<{ plan: string }[]>`select plan from tenants where id = ${tenantB}`)[0]?.plan;
+    const before = await planOf();
+    const live = event("evt_live", before === "pro" ? "canceled" : "active", true);
     expect(await (await post(live, signStripePayload(live, SECRET))).json()).toEqual({
       received: true,
       result: "ignored",
     });
-    const [tenant] = await db.owner<
-      { plan: string }[]
-    >`select plan from tenants where id = ${tenantB}`;
-    expect(tenant?.plan).toBe("pro");
+    expect(await planOf()).toBe(before);
+  });
+});
+
+describe("/talk token (M6)", () => {
+  it("signs the signed-in user's tenant, and refuses without a session", async () => {
+    const secret = "t".repeat(40);
+    process.env.TALK_TOKEN_SECRET = secret;
+    try {
+      expect((await talkToken(req("/api/talk-token"))).status).toBe(401);
+      const res = await talkToken(req("/api/talk-token", cookies.ownerB));
+      const { token } = (await res.json()) as { token: string };
+      expect(verifyTalkToken(token, secret)).toBe(tenantB);
+    } finally {
+      delete process.env.TALK_TOKEN_SECRET;
+    }
+    const none = await talkToken(req("/api/talk-token", cookies.ownerB));
+    expect(await none.json()).toEqual({ token: null });
   });
 });

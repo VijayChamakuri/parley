@@ -14,11 +14,23 @@ export interface TenantInfo {
   timeZone: string;
 }
 
+export type CallOutcome =
+  | "booked"
+  | "no_booking"
+  | "abandoned"
+  | "error"
+  | "transferred"
+  | "voicemail";
+
 export interface CallSummary {
   id: string;
   channel: "browser" | "phone" | "sim";
   status: "in_progress" | "completed" | "failed";
-  outcome: "booked" | "no_booking" | "abandoned" | "error" | null;
+  outcome: CallOutcome | null;
+  /** M6: why the call became a voicemail. */
+  voicemailReason: string | null;
+  /** M6: last 4 digits of the transfer target. */
+  transferToLast4: string | null;
   startedAt: Date;
   endedAt: Date | null;
   durationMs: number | null;
@@ -113,16 +125,23 @@ export async function getTenantInfo(sql: Sql, tenantId: string): Promise<TenantI
 }
 
 /** Most recent calls first. */
-export async function listCalls(sql: Sql, tenantId: string, limit = 100): Promise<CallSummary[]> {
+export async function listCalls(
+  sql: Sql,
+  tenantId: string,
+  limit = 100,
+  filter: { outcome?: CallOutcome } = {},
+): Promise<CallSummary[]> {
   return withTenantSql(sql, tenantId, async (tx) => [
     ...(await tx<CallSummary[]>`
     select c.id, c.channel, c.status, c.outcome,
+           c.voicemail_reason as "voicemailReason", c.transfer_to_last4 as "transferToLast4",
            right(c.caller_phone, 4) as "callerLastFour",
            c.started_at as "startedAt", c.ended_at as "endedAt",
            (extract(epoch from c.ended_at - c.started_at) * 1000)::int as "durationMs",
            (select count(*)::int from turns t where t.call_id = c.id and t.tenant_id = c.tenant_id) as "turnCount"
     from calls c
     where c.tenant_id = ${tenantId}
+      and (${filter.outcome ?? null}::call_outcome is null or c.outcome = ${filter.outcome ?? null}::call_outcome)
     order by c.started_at desc, c.id
     limit ${limit}`),
   ]);
@@ -145,6 +164,7 @@ async function callDetailTx(
 ): Promise<CallDetail | null> {
   const [call] = await sql<(CallSummary & { providers: unknown })[]>`
     select c.id, c.channel, c.status, c.outcome, c.providers,
+           c.voicemail_reason as "voicemailReason", c.transfer_to_last4 as "transferToLast4",
            right(c.caller_phone, 4) as "callerLastFour",
            c.started_at as "startedAt", c.ended_at as "endedAt",
            (extract(epoch from c.ended_at - c.started_at) * 1000)::int as "durationMs",

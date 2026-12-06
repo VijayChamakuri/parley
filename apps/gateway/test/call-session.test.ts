@@ -1,4 +1,4 @@
-import { TURN_TIMING_FIELDS } from "@parley/shared";
+import { FAILURE_LINE, TURN_TIMING_FIELDS } from "@parley/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeAsr, FakeLlm, FakeTts } from "../src/providers/fake";
 import { callerTurn, makeRig, pause, type Rig, silence, speak, waitFor } from "./voice-helpers";
@@ -383,12 +383,14 @@ describe("call session: end_reason", () => {
       interrupted: false,
     });
     expect(transport.messages("error")[0]?.code).toBe("provider_error");
+    // M6: instead of going silent, the agent says the fallback line, then listens.
+    await waitFor(() => transport.timings().length === 2);
+    expect(transport.timings()[1]).toMatchObject({ endReason: "completed" });
     expect(session.state).toBe("listening");
     await session.idle();
-    expect(store.turns.find((t) => t.role === "agent")).toMatchObject({
-      endReason: "provider_error",
-      interrupted: false,
-    });
+    const agent = store.turns.filter((t) => t.role === "agent");
+    expect(agent[0]).toMatchObject({ endReason: "provider_error", interrupted: false });
+    expect(agent[1]?.text).toBe(FAILURE_LINE);
   });
 });
 

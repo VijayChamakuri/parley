@@ -10,13 +10,21 @@ import {
 import type { FastifyBaseLogger } from "fastify";
 import type { WebSocket } from "ws";
 import type { CallSession, CallSessionOptions } from "./call-session";
+import { SessionRefused } from "./lifecycle";
 import type { Transport } from "./outbound";
 
 export type CallSessionFactory = (
   transport: Transport,
   log: FastifyBaseLogger,
   phone?: CallSessionOptions["phone"],
+  browser?: { tenantId: string },
 ) => CallSession;
+
+/**
+ * Which tenant a browser session runs as (M6): from the token the web app
+ * signed for the signed-in user, or null to refuse the session.
+ */
+export type AuthorizeBrowser = (token: string | undefined) => string | null;
 
 /**
  * One WebSocket connection on /v1/session.
@@ -30,6 +38,7 @@ export function handleSession(
   socket: WebSocket,
   log: FastifyBaseLogger,
   makeSession: CallSessionFactory,
+  authorize: AuthorizeBrowser,
 ): void {
   const transport: Transport = {
     sendMessage: (message) => socket.send(serializeWsMessage(message)),
@@ -84,7 +93,21 @@ export function handleSession(
           sendError("session_already_started", "This connection already has a session.");
           return;
         }
-        const session = makeSession(transport, log);
+        const tenantId = authorize(msg.token);
+        if (tenantId === null) {
+          sendError("unauthorized", "Sign in to the dashboard and open /talk again.");
+          socket.close(1008, "unauthorized");
+          return;
+        }
+        let session: CallSession;
+        try {
+          session = makeSession(transport, log, undefined, { tenantId });
+        } catch (error) {
+          if (!(error instanceof SessionRefused)) throw error;
+          sendError("unavailable", error.message);
+          socket.close(1013, error.reason);
+          return;
+        }
         call = session;
         session.start().catch((error: Error) => {
           log.error({ err: error.message }, "failed to start call");

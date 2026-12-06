@@ -11,18 +11,38 @@ export const metadata = { title: "Calls · Parley" };
 export default async function CallsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ deleted?: string }>;
+  searchParams: Promise<{ deleted?: string; outcome?: string }>;
 }) {
   const session = await requirePageSession();
-  const { deleted } = await searchParams;
+  const { deleted, outcome: filter } = await searchParams;
+  const voicemailsOnly = filter === "voicemail";
   const tenant = await getTenantInfo(db(), session.tenantId);
-  const calls = await listCalls(db(), session.tenantId);
+  const calls = await listCalls(
+    db(),
+    session.tenantId,
+    100,
+    voicemailsOnly ? { outcome: "voicemail" } : {},
+  );
   const tz = tenant?.timeZone ?? "UTC";
 
   return (
     <main className="mx-auto flex max-w-4xl flex-col gap-6 px-4 py-10">
       <PageTitle title="Calls" subtitle={`${tenant?.name ?? "Unknown tenant"} · times in ${tz}`} />
       {deleted && <p className="text-sm text-zinc-500">The call and its recording were deleted.</p>}
+      <nav className="flex gap-4 text-sm" aria-label="Filter calls">
+        <Link
+          href="/calls"
+          className={voicemailsOnly ? "text-zinc-500 hover:underline" : "font-medium underline"}
+        >
+          All calls
+        </Link>
+        <Link
+          href="/calls?outcome=voicemail"
+          className={voicemailsOnly ? "font-medium underline" : "text-zinc-500 hover:underline"}
+        >
+          Voicemails
+        </Link>
+      </nav>
       {calls.length === 0 ? (
         <Empty>
           No calls yet. Talk to the receptionist on{" "}

@@ -435,6 +435,18 @@ export function bookingDemoScript(request: LlmRequest): FakeLlmStep {
   }
 
   const said = lastUserText(request.messages);
+  // M6: offered on phone calls only (the tool list says which call this is).
+  const offers = (name: string) => request.tools?.some((t) => t.name === name) ?? false;
+  if (offers("transfer_to_human") && /\b(person|human|someone|manager|staff)\b/i.test(said)) {
+    return {
+      toolCalls: [
+        { name: "transfer_to_human", input: { reason: "The caller asked for a person." } },
+      ],
+    };
+  }
+  if (offers("leave_voicemail") && /leave a message|voicemail/i.test(said)) {
+    return { toolCalls: [{ name: "leave_voicemail", input: {} }] };
+  }
   const phone = /(\+?\d[\d\s().-]{8,}\d)/.exec(said)?.[1];
   const name = /my name is ([A-Za-z]+(?: [A-Za-z]+)?)/i.exec(said)?.[1];
   if (phone && name) {
