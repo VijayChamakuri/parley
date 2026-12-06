@@ -86,9 +86,9 @@ The TypeScript type for these fields is `TurnTimings` in `packages/shared`. The 
 
 ## 5. Current state
 
-Every PR updates this section. Last updated by the real-06 publication (ADR 0009 outcome).
+Every PR updates this section. Last updated by M5, multi-tenant and compliance (ADR 0010).
 
-M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
+M0 (foundation), M1 (browser voice loop), M2 (tools and dashboard), M3 (local phone media), M4 (simulator and benchmarks) and the M4.5 rounds are merged. M5 (multi-tenant and compliance) is this PR.
 
 - **M1 voice loop** in the browser at `/talk`: mic to the gateway, streaming ASR, LLM, streaming TTS back, end-of-turn detection, confirmed-word barge-in, a per-turn latency overlay, and the five timestamps stored per agent turn.
 - **M2 tools:** the agent can check availability, book an appointment and text a confirmation through tools.
@@ -125,6 +125,17 @@ M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
   - **Defaults and `pnpm bench`:** `pnpm bench`, `pnpm phone:sim` and `parley-sim run` pin Wednesday 2026-12-09 by default. `pnpm bench` starts a bench gateway, replays and scores the scenarios.
   - **Prompt:** a named day that is today or closed is checked rather than questioned, and a time on the next open day is offered in the same reply.
 - **real-06, the latest real run.** Run at `22df5f4` with the date pinned to 2026-12-09 for the bench, it passed 20/20, with turn latency p50 2256 ms and p95 2969 ms (n = 42). A 9-call check before it passed 9/9, and interim recovery fired in 15-pause-time. See [BENCHMARKS.md](BENCHMARKS.md) and the ADR 0009 outcome section.
+- **M5 multi-tenant and compliance (ADR 0010).**
+  - **Auth:** dashboard logins with scrypt passwords and server-side sessions (only the token's SHA-256 is stored), an httpOnly SameSite=Lax cookie (Secure in production), 12 h. Login is limited to 5 failures per email per 15 minutes. The Next.js proxy sends requests without a session cookie to `/login` (401 for `/api`); every page and route handler checks the session in Postgres itself. Roles are owner and staff. `pnpm user:create` reads the password from stdin; the seed creates the demo owner only when `DEMO_OWNER_PASSWORD` is set.
+  - **Row-level security:** the gateway and web connect as `parley_app` (`DATABASE_URL_APP`), which cannot bypass RLS. Every tenant table forces a policy on `app.tenant_id`, set per transaction by `withTenant` / `withTenantSql`; with no tenant set, every tenant table returns zero rows. Login and inbound phone routing use two SECURITY DEFINER lookups. Migrations, the seed and operator CLIs keep `DATABASE_URL`.
+  - **Isolation tests:** `packages/db/test/isolation.test.ts`, generated from `TENANT_TABLES`, run as `parley_app` in CI: SELECT, UPDATE, DELETE and INSERT across tenants, no-tenant reads, and a guard that fails if a `tenant_id` table lacks forced RLS. A web test shows another tenant's call, recording and booking are a 404.
+  - **Tenant per call:** a phone call belongs to the tenant that owns the dialled number (`tenants.phone_number`), signed into the stream token; unknown numbers and the browser demo use the demo tenant; simulator calls keep isolated tenants.
+  - **PII:** `redactPii` (cards with Luhn, SSNs, emails, phones keeping the last 4) masks gateway logs; stored turn text masks cards and SSNs only. The dashboard masks phones in lists and API responses; owners can reveal a caller's number on the call page, which is audited.
+  - **Audit log:** login success and failure, logout, call view, recording play, phone reveal, call delete, retention purge and billing changes. The app role can only insert and read it. Owners see it at `/audit`.
+  - **Retention:** `tenants.retention_days` (default 30). `pnpm retention:run [--dry-run]` deletes older calls with their turns, recordings (rows and files) and texts, and ended bookings; owners can delete one call after a confirm step. See `docs/retention.md`.
+  - **Consent:** `tenants.disclosure_text` plays before the greeting on every phone call; no caller audio reaches ASR or the recording before it starts; `calls.disclosed_at` records when it finished. See `docs/consent.md`.
+  - **Billing:** a `BillingProvider` with a fake (default) and Stripe in test mode only (`sk_test_` keys; anything else is refused at startup). Owners see the plan, a checkout link for pro and call minutes per month at `/billing`. The webhook verifies the signature, applies each event once and is audited. Usage is not reported to Stripe.
+  - **Env fix:** an empty `PARLEY_CALENDAR_DATE=` or `TWILIO_STREAM_TOKEN_SECRET=` counts as unset in `pnpm bench` and the config.
 - **Shared recordings package.** Gateway and web use `@parley/recordings`. The tunnel restricts any request with `cf-connecting-ip` to the two Twilio paths regardless of Host.
 
 **Fake vs real:**
@@ -134,8 +145,9 @@ M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
 | ASR, LLM, TTS | `PARLEY_PROVIDERS=fake`: energy-VAD ASR with scripted lines, scripted LLM (in fake mode the booking demo script, which drives the real tools), tone TTS | `PARLEY_PROVIDERS=real`: Deepgram ASR, Anthropic (model from `ANTHROPIC_MODEL`), and TTS from `TTS_PROVIDER`: Deepgram Aura (default) or Cartesia |
 | SMS | `PARLEY_SMS=fake`: nothing is sent; the text is recorded in `sms_messages` | `PARLEY_SMS=twilio`: real, paid texts. Not used yet; needs the owner's written OK |
 | Bookings, availability, outcome | always real: Postgres | — |
+| Billing | empty `STRIPE_*`: fake provider, checkout is a local page | `STRIPE_SECRET_KEY=sk_test_...`: Stripe test mode only; live keys are refused |
 
-**Auth is deferred to M5.** Browser and phone sessions belong to the demo tenant. Simulator calls use isolated demo tenants. The dashboard shows the demo tenant. Every query and tool is still filtered by `tenant_id`.
+**Auth (M5).** The dashboard requires a login and shows the signed-in user's tenant. Phone calls belong to the tenant that owns the dialled number, simulator calls use isolated demo tenants, and browser `/talk` sessions on the gateway still use the demo tenant. Row-level security enforces the tenant in Postgres, and every query and tool also filters by `tenant_id`.
 
 What exists:
 
@@ -161,10 +173,14 @@ What exists:
     - `sms_messages`: composite FK `(booking_id, tenant_id)` to bookings.
   - `0005` (M3): phone caller and unique provider call ID, plus the recordings table.
   - `0006` (M4.5): nullable `turns.latency_details` for the finer benchmark waterfall.
-  - Seed: the demo tenant (`00000000-0000-4000-8000-000000000001`, "Demo Barbershop", America/Indiana/Indianapolis, `DEMO_BUSINESS_CONFIG`). It is idempotent and keeps an existing config.
-  - `@parley/db/dashboard`: tenant-scoped read queries (`listCalls`, `getCallDetail`, `listBookings`, `getTenantInfo`). Narrow subpaths `@parley/db/client` and `@parley/db/constants` serve the web app.
-  - `@parley/db/testing`: throwaway databases for tests.
-  - Not yet: `audit_log`, row-level security.
+  - `0007` (M5): `users` (email unique and lowercased, scrypt hash, role owner or staff), `sessions` (SHA-256 of the token, expiry), `audit_log`, `stripe_events` (processed webhook ids), `login_failures` (hashed email); `tenants.retention_days` (default 30, at least 1), `disclosure_text` (non-empty), `phone_number` (E.164, unique), `plan`, `stripe_customer_id`, `subscription_status`; `calls.disclosed_at`.
+  - `0008` (M5, hand-written): the `parley_app` role, least-privilege grants (`audit_log` and `stripe_events` append-only), forced RLS on every tenant table, and the `parley_login_lookup` and `parley_tenant_for_phone` SECURITY DEFINER functions.
+  - Seed: the demo tenant (`00000000-0000-4000-8000-000000000001`, "Demo Barbershop", America/Indiana/Indianapolis, `DEMO_BUSINESS_CONFIG`). It is idempotent and keeps an existing config. With `DEMO_OWNER_PASSWORD` (12 characters or more) it also creates or resets the owner `owner@demo-barbershop.test`.
+  - `@parley/db/tenant`: `withTenant`, `withTenantSql`, `TENANT_TABLES`, the app-role password helper.
+  - `@parley/db/dashboard`: tenant-scoped read queries (`listCalls`, `getCallDetail`, `listBookings`, `getBooking`, `getCallerPhone`, `getTenantInfo`), each in `withTenantSql`. Narrow subpaths `@parley/db/client` and `@parley/db/constants` serve the web app.
+  - `@parley/db/auth`, `/audit`, `/retention`, `/billing`: passwords and sessions, audit rows, retention and call deletion, billing state and monthly usage.
+  - CLIs: `pnpm user:create --tenant TENANT_ID --email EMAIL --role owner|staff` (password on stdin) and `pnpm retention:run [--dry-run]`, both with the owner URL. `pnpm db:migrate` sets the app role's password from `POSTGRES_APP_PASSWORD`.
+  - `@parley/db/testing`: throwaway databases for tests, and `createAppTestDatabase` with an owner and an app-role client.
 - **`apps/gateway`** (Fastify, `@fastify/websocket`, run from source with `tsx`):
   - HTTP: `GET /healthz`, `GET /readyz` (bodies name `"service":"parley-gateway"`).
   - WebSocket `/v1/session` (`session.ts`): JSON validated with the shared schema; binary frames accepted only after `session.start`, only with kind `0x01`, only within the size limit.
@@ -207,28 +223,33 @@ What exists:
     - `router.ts`: picks voice providers and SMS from config.
   - **`prompt.ts`:** `buildSystemPrompt(tenant)` covers services, hours, the booking procedure (check, ask for name and mobile, book, text, read back) and speaking rules. `buildSystemContext` adds the current local date, weekday and time. `DEMO_SYSTEM_PROMPT` stays for sessions without tools.
   - **Config (Zod):**
+    - `DATABASE_URL_APP` (required): the app role, which RLS applies to. The gateway does not read `DATABASE_URL`.
     - `PARLEY_PROVIDERS=real` requires `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` and `DEEPGRAM_API_KEY`, plus `CARTESIA_API_KEY` and `CARTESIA_VOICE_ID` when `TTS_PROVIDER=cartesia`; `PARLEY_SMS=twilio` requires `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_PHONE_NUMBER`. Both fail fast, naming each missing variable, never values.
     - Tunables: `END_OF_TURN_SILENCE_MS`, `BARGE_IN_MIN_WORDS`, `BARGE_IN_ONSET_WINDOW_MS`, `TOOL_FILLER_MS`, `TEMPLATED_AVAILABILITY` (default true).
     - Diagnostics: `LOG_ASR_SEGMENTS` (default false) logs every Deepgram result with its words and timings; it logs caller words, so use it only locally or with synthetic callers.
     - ASR: `ASR_INTERIM_RECOVERY` (default true) puts back up to 3 interim words a Deepgram final dropped before its first word.
     - Bench: `PARLEY_BENCH` (default false) marks a local benchmark gateway. `PARLEY_CALENDAR_DATE` (YYYY-MM-DD) pins the date that tools and the system context see, and is refused at startup without `PARLEY_BENCH=true`. Local simulator calls can pin a date per call only on a bench gateway. `/readyz` reports `bench` and `calendar_date`.
     - Optional: `ANTHROPIC_EFFORT`, `DEEPGRAM_MODEL`, `TTS_PROVIDER` (default `deepgram`), `DEEPGRAM_TTS_MODEL` (default `aura-2-thalia-en`), `CARTESIA_MODEL`.
-  - **Logging:** Pino with redaction. Tool calls are logged by name and ok, never inputs. No transcript text at info, except the opt-in `LOG_ASR_SEGMENTS`. The Deepgram stream warns with word counts when a word in an interim result is missing from every final, and logs "asr recovered words" with a count when it puts interim words back.
+  - **Logging:** Pino with redaction of secrets and PII (cards, SSNs, emails, phones keeping the last 4). Tool calls are logged by name and ok, never inputs. No transcript text at info, except the opt-in `LOG_ASR_SEGMENTS`. The Deepgram stream warns with word counts when a word in an interim result is missing from every final, and logs "asr recovered words" with a count when it puts interim words back.
   - **`pnpm measure:m1`:**
     - As in M1, plus per-turn `t_tool_start`, `t_tool_end`, `tool_ms` and `filler_spoken`, and summary `tool_ms` and `filler_spoken_turns`.
     - M1 definitions are unchanged; tool time is reported beside the waterfall, not in it.
     - It still works on M1 rows.
 - **`apps/web`** (Next.js App Router, React, Tailwind, 127.0.0.1:3100):
+  - Every page except `/login` requires a session (`proxy.ts`, then `lib/session.ts` or `lib/auth.ts` in each page and route handler). Queries use `DATABASE_URL_APP` and the session's tenant.
+  - `/login`, `POST /logout`; `/audit` and `/billing` (owners only; staff get a 404); `/calls/CALL_ID/delete` (owners, confirm step).
+  - API: `/api/calls/CALL_ID`, `/api/calls/CALL_ID/phone` (owners, audited reveal), `/api/bookings/BOOKING_ID`, `/api/recordings/CALL_ID` (audited play), `/api/stripe/webhook` (signature, no session). Another tenant's row is a 404.
+  - Env: `STRIPE_SECRET_KEY` (empty, or `sk_test_` only), `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_ID_PRO`.
   - `/`: gateway status.
   - `/talk`: the M1 voice demo, plus each tool call listed under the agent's line, and tool time and filler in the latency overlay.
   - `/calls`: started time (tenant time zone), channel, duration, turn count, outcome.
   - `/calls/CALL_ID`: transcript with interruption and end-reason marks, per-turn latency, tool time, barge-in latency, the call's bookings and texts. Fake texts are labelled "not actually sent".
   - `/bookings`: upcoming (soonest first) and past (latest first) with status.
-  - Navigation links on every page. Dashboard pages are dynamic server components reading through `@parley/db/dashboard` for `DASHBOARD_TENANT_ID` (the demo tenant until M5). `lib/format.ts` holds the display helpers.
+  - Navigation links and a log-out button on every page. Dashboard pages are dynamic server components reading through `@parley/db/dashboard` for the signed-in tenant. Phones are masked in lists (`•••• 0100`); transcripts and texts show through `redactPii`. `lib/format.ts` holds the display helpers.
 - **`sim/`:** `parley-sim run` replays the scripted corpus. The Python client writes events, and the TypeScript scorer reads Postgres. `parley-sim --version` and `parley-sim health` remain available.
 - **`infra/docker-compose.yml`:** compose project `parley`; `postgres:17` on 127.0.0.1:5433.
 - **CI:**
-  - Node job: frozen install, Biome, typecheck, migrate, seed, Vitest against a `postgres:17` service.
+  - Node job: frozen install, Biome, typecheck, migrate (creating `parley_app` with `POSTGRES_APP_PASSWORD`), seed, the tenant isolation tests as a named step, Vitest against a `postgres:17` service, and `pnpm retention:run --dry-run`.
   - Node also runs all scenarios against a fake gateway, scores them, and uploads the two JSON files.
   - Python job: uv sync, ruff, pytest.
   - Every action is pinned to a release commit SHA. `PARLEY_PROVIDERS=fake`, no secrets.
@@ -258,10 +279,11 @@ What exists:
     - measurement of tool time.
   - **web, 8:** worklet resampling, dashboard formatting (time zone, durations, outcome labels, end-reason notes).
   - **sim, 7.**
-- **Docs:** `docs/adr/0001-stack.md`, `docs/adr/0002-voice-loop.md`, `docs/adr/0003-tools-and-bookings.md` (tools, idempotency and exclusion constraint, SMS fake by default, filler line, prompt caching, outcome, dashboard), ADRs 0004 to 0009 (phone line, simulator and benchmarks, latency round, Deepgram Aura, latency round 2, real-run variance), `results/README.md`.
+- **Docs:** `docs/adr/0001-stack.md`, `docs/adr/0002-voice-loop.md`, `docs/adr/0003-tools-and-bookings.md` (tools, idempotency and exclusion constraint, SMS fake by default, filler line, prompt caching, outcome, dashboard), ADRs 0004 to 0010 (phone line, simulator and benchmarks, latency round, Deepgram Aura, latency round 2, real-run variance, tenancy and compliance), `docs/retention.md`, `docs/consent.md`, `results/README.md`.
 
 How to use it:
 
+- **Log in first** (M5): set `DEMO_OWNER_PASSWORD` (12 characters or more) in `.env` and run `pnpm db:seed`, or run `pnpm user:create`; then log in at `http://localhost:3100/login`.
 - **Fake mode** (default, $0): `pnpm dev`, open `http://localhost:3100/talk`, press Start, and say three things with a pause after each. The fake ASR "hears" a caller asking for a haircut on Saturday at 10, then giving a name and number, then saying goodbye. The fake agent checks availability, books, texts (recorded only) and reads the booking back. Then open `/calls` and `/bookings`. A second call asking for the same slot is told it is taken.
 - **Real mode** (paid): set `PARLEY_PROVIDERS=real` and the five provider variables in `.env`, restart `pnpm dev`, and talk at `/talk` with headphones; ask for an appointment in your own words. Texts stay fake unless `PARLEY_SMS=twilio`, which needs the owner's written OK. `pnpm measure:m1` writes a results file from stored real-mode turns.
 
@@ -281,7 +303,12 @@ Known limits:
 - **End-of-turn timing.** Deepgram uses 300 ms acoustic endpointing by default. An incomplete scheduling or contact fragment gets a 1.3-second continuation window. The heuristic can still miss a pause after an apparently complete thought.
 - **Echo:** echo cancellation is requested from the browser; without headphones the agent can interrupt itself, more so in fake mode.
 - **Reconnects:** a dropped TTS socket (Aura or Cartesia) fails the turn in flight and reconnects on the next turn. A dropped Deepgram ASR socket is a provider error with no reconnect yet (M6).
-- **No auth:** the dashboard shows the demo tenant and the simulator uses isolated demo tenants (M5).
+- **Open risk, latency:** real-06 turn latency p50 is 2256 ms (n = 42), above the section 3 target, and the templated path is the slowest by path (p50 2397 ms, n = 31; model answer after a tool 1680 ms, n = 4; no tool 1842 ms, n = 7). M5 changes nothing here.
+- **Open risk, dashboard access:** the dashboard is no longer public; it needs a login. Users are created only with `pnpm user:create` (no sign-up, invitations or password reset). If an operator forgets the app role password or the owner URL leaks, RLS no longer protects the data: the owner role bypasses it.
+- **Browser demo tenant:** the `/talk` page needs a login, but the gateway's `/v1/session` WebSocket still runs as the demo tenant for every signed-in user (127.0.0.1 only).
+- **Unknown dialled numbers** fall back to the demo tenant with a warning; a pilot should reject them (M6).
+- **Definer functions:** the role that runs migrations must be a superuser or have BYPASSRLS, or the login and phone lookups find nothing (ADR 0010).
+- **No scheduler** runs `pnpm retention:run`; a deployment must (M6). The audit log has no retention limit.
 - Calls from before M2 have no outcome and show "Not recorded" on `/calls`.
 - The gateway runs from source with tsx. pnpm is pinned to 10; TypeScript to 5.9.
 
@@ -295,7 +322,7 @@ Each milestone is one PR. The next starts when the previous merges.
 - **M3 Local phone media:** Twilio Media Streams, recording disclosure, gateway-side WAV recordings and dashboard playback. Done when `pnpm phone:sim` runs end to end on Deepgram, Haiku and Cartesia on Vijay’s Mac, with the resulting phone turn and recording in the dashboard. A real phone call and Fly.io deployment are out of scope. Real calls need a paid Twilio account.
 - **M4 Simulator and benchmarks:** 20 scripted caller scenarios with pauses, noise, and interruptions. CI scores all cases with fakes. `BENCHMARKS.md` and its SVGs are generated from committed real reports and show placeholders until a report is available.
 - **M4.5 Latency round:** Vijay approved this before M5. ADR 0006 describes the changes and the real-04 comparison against the committed real-03 baseline. Latency round 2 (ADR 0008), also approved before M5, targets tool turns. The variance round (ADR 0009) prepared real-06, the last real run before M5, which passed 20/20 (committed in `results/`).
-- **M5 Multi-tenant and compliance:** auth, Postgres row-level security, isolation tests, PII redaction, audit log, retention and deletion, consent disclosure, Stripe.
+- **M5 Multi-tenant and compliance:** auth, Postgres row-level security, isolation tests, PII redaction, audit log, retention and deletion, consent disclosure, Stripe in test mode (ADR 0010).
 - **M6 Pilot hardening:** warm transfer, voicemail, load test with synthetic callers, reconnect and failure handling, OpenTelemetry dashboards, and deployment planning.
 
 ## 7. Results (placeholders until measured)
@@ -352,7 +379,8 @@ pnpm check
 pnpm dev
 ```
 
-- `pnpm check` runs Biome, the TypeScript typecheck and every Vitest suite. DB tests need Postgres from `pnpm db:up` and `DATABASE_URL` set; scripts load `.env` from the repo root.
+- `pnpm check` runs Biome, the TypeScript typecheck and every Vitest suite. DB tests need Postgres from `pnpm db:up` and `DATABASE_URL` set; scripts load `.env` from the repo root. Tests reach the app role with `POSTGRES_APP_PASSWORD` (default `parley_app_dev`).
+- Tenant data (M5): a new tenant-owned table gets a `tenant_id`, an entry in `TENANT_TABLES` (`packages/db/src/tenant.ts`) and a forced RLS policy plus grants in a migration; the isolation test fails otherwise. Runtime queries go through `withTenant` or `withTenantSql`; never connect the gateway or web with the owner URL.
 - Python: `cd sim`, then `uv run ruff check .` and `uv run pytest`.
 - Schema change: edit `packages/db/src/schema.ts`, then `pnpm --filter @parley/db db:generate` and commit the generated SQL in `packages/db/drizzle/`. Never hand-edit applied migrations.
 - WebSocket messages: add the variant to the union in `packages/shared/src/messages.ts` first; the gateway rejects anything the schema does not accept. Binary frames use the format in `packages/shared/src/audio.ts`.

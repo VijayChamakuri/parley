@@ -4,6 +4,8 @@ Parley is a real-time AI voice receptionist for small service businesses. It han
 
 ## Status
 
+**M5 makes it safe for more than one business.** The dashboard needs a login. Postgres row-level security keeps each business's calls, bookings and recordings to itself, and tests check it table by table. Logs and the dashboard mask personal data, an audit log records who saw or changed what, old calls are purged on a per-business schedule, the recording disclosure is per business, and billing runs in Stripe test mode only. See [ADR 0010](docs/adr/0010-tenancy-and-compliance.md).
+
 **M4 adds scripted voice evaluations.** The Python simulator replays booking, availability, interruption, pause, noise, and hang-up scenarios over the local phone transport. CI scores the scenarios with fakes, and [BENCHMARKS.md](BENCHMARKS.md) is generated from committed real-mode reports. The latest real run, real-06, passed 20/20 with turn latency p50 2256 ms and p95 2969 ms (n = 42), on a pinned bench date of 2026-12-09.
 
 **Local phone media and recordings.** `pnpm phone:sim` sends a short synthetic caller clip through the Twilio Media Streams WebSocket. The gateway plays a recording notice, answers using the same pipeline as the browser, and saves a stereo recording. Open the call under `/calls` to play it.
@@ -43,6 +45,22 @@ open http://127.0.0.1:3100
 ```
 
 Both curls should print JSON containing `"service":"parley-gateway"`. Stop `pnpm dev` with Ctrl+C, then stop Postgres with `pnpm db:down`.
+
+**Upgrading an existing `.env` (M5):** `cp -n` does not overwrite it, so copy these lines from `.env.example` into it, then run `pnpm db:migrate` again: `POSTGRES_APP_PASSWORD`, `DATABASE_URL_APP` and, for a demo login, `DEMO_OWNER_PASSWORD` (12 characters or more). The gateway refuses to start without `DATABASE_URL_APP`.
+
+## Log in
+
+The dashboard, including `/talk`, needs a login. Either set `DEMO_OWNER_PASSWORD` in `.env` and run `pnpm db:seed`, which creates the owner `owner@demo-barbershop.test`, or create a user yourself:
+
+```
+pnpm user:create --tenant 00000000-0000-4000-8000-000000000001 --email EMAIL --role owner
+```
+
+It asks for the password with a hidden prompt (or reads it from a pipe); it is never a command-line argument. Then open `http://127.0.0.1:3100/login`.
+
+- **Owners** see everything, can show a caller's full number on a call page, delete a call, and open **Audit** and **Billing**.
+- **Staff** see calls, bookings and the demo, with phone numbers masked.
+- Five failed logins for one email lock it for 15 minutes. Sessions last 12 hours; **Log out** is in the top bar.
 
 ## Talk to it and book an appointment
 
@@ -162,6 +180,21 @@ pnpm bench:md
 
 This generates `BENCHMARKS.md` and a waterfall SVG for each committed real report. Fake runs stay local or in CI artifacts. See [ADR 0005](docs/adr/0005-simulator-and-benchmarks.md).
 
+## Retention and deletion
+
+Each business keeps calls for `retention_days` (default 30). To see what would be purged, and then purge it:
+
+```
+pnpm retention:run --dry-run
+pnpm retention:run
+```
+
+The run deletes older calls with their transcripts, recordings (rows and files) and texts, and bookings that have already ended. Each business gets one audit row with the counts. Owners can also delete a single call from its page. See [docs/retention.md](docs/retention.md). Recording consent is covered in [docs/consent.md](docs/consent.md) (not legal advice).
+
+## Billing (Stripe test mode only)
+
+With the `STRIPE_*` variables empty (the default), billing uses a fake provider: **Billing → Upgrade to pro** opens a local fake checkout that marks the business as pro, with an audit row. To try Stripe's own test checkout, set `STRIPE_SECRET_KEY` to a test key (`sk_test_...`), `STRIPE_PRICE_ID_PRO` to a test price and, for the webhook at `/api/stripe/webhook`, `STRIPE_WEBHOOK_SECRET`. The web app refuses to start with a live key. Call minutes per month are shown on the Billing page and not sent to Stripe.
+
 ## Scripts
 
 | Command | What it does |
@@ -173,7 +206,9 @@ This generates `BENCHMARKS.md` and a waterfall SVG for each committed real repor
 | `pnpm format` | Format and fix with Biome |
 | `pnpm db:up` / `pnpm db:down` | Start or stop Postgres in Docker |
 | `pnpm db:migrate` | Apply SQL migrations |
-| `pnpm db:seed` | Create the demo tenant (safe to repeat) |
+| `pnpm db:seed` | Create the demo tenant, and the demo owner when `DEMO_OWNER_PASSWORD` is set (safe to repeat) |
+| `pnpm user:create --tenant TENANT_ID --email EMAIL --role owner` | Create a dashboard user; the password comes from stdin |
+| `pnpm retention:run [--dry-run]` | Purge calls older than each business's retention period |
 | `pnpm measure:m1` | Export stored agent timings for `--channel browser\|phone\|all` (default all) |
 | `pnpm measure:m3` | Export stored phone-channel timings |
 | `pnpm phone:sim` | Run a local Twilio media simulation with the speech fixture |
