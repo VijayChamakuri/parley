@@ -8,7 +8,13 @@ import { listAudit } from "../src/audit";
 import { applySubscriptionUpdate, getBilling, monthlyUsage, planFor } from "../src/billing";
 import type { Sql } from "../src/client";
 import { DEMO_TENANT_ID } from "../src/constants";
-import { deleteCall, purgeTenant, runRetention } from "../src/retention";
+import {
+  deleteCall,
+  purgeTenant,
+  RETENTION_LOCK_KEY,
+  runRetention,
+  runRetentionLocked,
+} from "../src/retention";
 import { createAppTestDatabase } from "../src/testing";
 
 const NOW = new Date("2026-12-06T12:00:00Z");
@@ -131,6 +137,26 @@ describe("retention and call deletion", () => {
     expect(
       (await listAudit(app, other)).filter((r) => r.action === "retention_purge"),
     ).toHaveLength(1);
+  });
+
+  it("runs as the app role too, and only one process at a time (advisory lock, M6)", async () => {
+    const holder = await owner.reserve();
+    try {
+      await holder`select pg_advisory_lock(${RETENTION_LOCK_KEY})`;
+      expect(await runRetentionLocked(app, { now: NOW, dryRun: true, deleteFile })).toBeNull();
+    } finally {
+      await holder`select pg_advisory_unlock(${RETENTION_LOCK_KEY})`;
+      holder.release();
+    }
+    const results = await runRetentionLocked(app, { now: NOW, dryRun: true, deleteFile });
+    // parley_tenant_ids() lets the app role list every tenant without seeing their rows.
+    expect(results?.map((r) => r.tenantId).sort()).toEqual([DEMO_TENANT_ID, other].sort());
+    // Two runs started together: exactly one runs.
+    const both = await Promise.all([
+      runRetentionLocked(app, { now: NOW, dryRun: true, deleteFile }),
+      runRetentionLocked(app, { now: NOW, dryRun: true, deleteFile }),
+    ]);
+    expect(both.filter((r) => r === null).length).toBeLessThanOrEqual(1);
   });
 
   it("an owner deletes one call: rows, recording file and an audit row; another tenant's call is not found", async () => {

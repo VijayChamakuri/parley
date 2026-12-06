@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import { createRecordingStore, type RecordingStore } from "@parley/recordings";
 import { createSql } from "../client";
 import { loadRootEnv, requireDatabaseUrl } from "../env";
-import { type RecordingStorage, runRetention } from "../retention";
+import { type RecordingStorage, runRetentionLocked, type TenantPurge } from "../retention";
 
 // pnpm retention:run [--dry-run]
 // Deletes each tenant's calls older than its retention_days, with their
@@ -19,7 +19,7 @@ const stores = new Map<RecordingStorage, RecordingStore>();
 
 const sql = createSql(requireDatabaseUrl(), { max: 2 });
 try {
-  const results = await runRetention(sql, {
+  const results = await runRetentionLocked(sql, {
     dryRun,
     deleteFile: async (storage, key) => {
       let store = stores.get(storage);
@@ -30,6 +30,21 @@ try {
       await store.delete(key);
     },
   });
+  if (results === null) {
+    console.log(
+      "Retention is already running in another process (advisory lock held); nothing done.",
+    );
+  } else {
+    report(results);
+  }
+} catch (error) {
+  console.error(`Retention failed: ${(error as Error).message}`);
+  process.exitCode = 1;
+} finally {
+  await sql.end();
+}
+
+function report(results: TenantPurge[]): void {
   console.log(
     `Retention ${dryRun ? "dry run (nothing deleted)" : "run"}: ${results.length} tenants`,
   );
@@ -42,9 +57,4 @@ try {
     );
   }
   if (results.some((r) => r.filesFailed > 0)) process.exitCode = 1;
-} catch (error) {
-  console.error(`Retention failed: ${(error as Error).message}`);
-  process.exitCode = 1;
-} finally {
-  await sql.end();
 }
