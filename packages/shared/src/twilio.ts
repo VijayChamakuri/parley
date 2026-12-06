@@ -6,6 +6,8 @@ import { calendarDateSchema } from "./tools";
 
 export const TWILIO_VOICE_PATH = "/twilio/voice";
 export const TWILIO_MEDIA_PATH = "/twilio/media";
+/** Twilio fetches the warm-transfer whisper for the staff member here (M6). */
+export const TWILIO_WHISPER_PATH = "/twilio/whisper";
 
 export const twilioCallSidSchema = z.string().regex(/^CA[0-9a-f]{32}$/i);
 export const twilioAccountSidSchema = z.string().regex(/^AC[0-9a-f]{32}$/i);

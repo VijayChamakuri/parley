@@ -80,6 +80,12 @@ export function handleTwilioMedia(
       const { callSid, accountSid, customParameters, streamSid } = msg.start;
       const callerPhone = customParameters.callerPhone ?? null;
       const tenantId = customParameters.tenantId;
+      // M6: a stream from Twilio always carries the tenant the voice webhook
+      // resolved. A token without one is the simulator's path: local only.
+      if (tenantId === undefined && !options.simulationAllowed) {
+        log.warn("refused a media stream without a tenant from a non-local client");
+        return finish("failed", 1008);
+      }
       if (
         msg.streamSid !== streamSid ||
         customParameters.callSid !== callSid ||

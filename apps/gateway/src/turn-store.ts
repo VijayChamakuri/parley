@@ -15,7 +15,30 @@ import {
 // numbers and SSNs masked.
 
 export type CallStatus = "in_progress" | "completed" | "failed";
-export type CallOutcome = "booked" | "no_booking" | "abandoned" | "error";
+export type CallOutcome =
+  | "booked"
+  | "no_booking"
+  | "abandoned"
+  | "error"
+  | "transferred"
+  | "voicemail";
+
+export type VoicemailReason =
+  | "requested"
+  | "no_transfer_number"
+  | "over_capacity"
+  | "draining"
+  | "failure";
+
+export type FailureStage = "asr" | "tts" | "llm";
+
+/** How a call ended when the session decided it (M6): these override the computed outcome. */
+export interface CallEnding {
+  outcome?: "transferred" | "voicemail";
+  voicemailReason?: VoicemailReason;
+  /** Last 4 digits of the transfer target. */
+  transferToLast4?: string;
+}
 
 export interface NewCall {
   tenantId: string;
@@ -64,7 +87,11 @@ export interface TurnStore {
    * booking, else error if it failed, else abandoned if the caller never
    * completed a turn, else no_booking.
    */
-  endCall(callId: string, tenantId: string, status: CallStatus): Promise<void>;
+  endCall(callId: string, tenantId: string, status: CallStatus, ending?: CallEnding): Promise<void>;
+  /** A provider stage failed mid-call (M6): calls.failure_stage and failure_count. */
+  recordFailure(callId: string, tenantId: string, stage: FailureStage): Promise<void>;
+  /** A warm transfer went out: one call_transfer audit row (no phone number in it). */
+  recordTransfer(callId: string, tenantId: string): Promise<void>;
   /** The disclosure finished playing (phone calls; calls.disclosed_at). */
   markDisclosed(callId: string, tenantId: string, at: Date): Promise<void>;
 }
@@ -141,11 +168,17 @@ export class PgTurnStore implements TurnStore {
     );
   }
 
-  async endCall(callId: string, tenantId: string, status: CallStatus): Promise<void> {
+  async endCall(
+    callId: string,
+    tenantId: string,
+    status: CallStatus,
+    ending: CallEnding = {},
+  ): Promise<void> {
     const c = schema.calls;
     // The outcome comes from the database's own rows, so a booking made by a
-    // retried request still counts.
-    const outcome = sql`case
+    // retried request still counts. A transfer or voicemail outcome the
+    // session decided wins (M6).
+    const computed = sql`case
       when exists (select 1 from ${schema.bookings} b
                    where b.call_id = ${c.id} and b.tenant_id = ${c.tenantId} and b.status = 'confirmed')
         then 'booked'
@@ -154,11 +187,41 @@ export class PgTurnStore implements TurnStore {
                        where t.call_id = ${c.id} and t.tenant_id = ${c.tenantId} and t.role = 'caller')
         then 'abandoned'
       else 'no_booking' end::call_outcome`;
+    const outcome = ending.outcome ? sql`${ending.outcome}::call_outcome` : computed;
     await withTenant(this.db, tenantId, (tx) =>
       tx
         .update(c)
-        .set({ status, endedAt: new Date(), outcome })
+        .set({
+          status,
+          endedAt: new Date(),
+          outcome,
+          ...(ending.voicemailReason ? { voicemailReason: ending.voicemailReason } : {}),
+          ...(ending.transferToLast4 ? { transferToLast4: ending.transferToLast4 } : {}),
+        })
         .where(and(eq(c.id, callId), eq(c.tenantId, tenantId))),
+    );
+  }
+
+  async recordFailure(callId: string, tenantId: string, stage: FailureStage): Promise<void> {
+    const c = schema.calls;
+    await withTenant(this.db, tenantId, (tx) =>
+      tx
+        .update(c)
+        .set({ failureStage: stage, failureCount: sql`${c.failureCount} + 1` })
+        .where(and(eq(c.id, callId), eq(c.tenantId, tenantId))),
+    );
+  }
+
+  async recordTransfer(callId: string, tenantId: string): Promise<void> {
+    await withTenant(this.db, tenantId, (tx) =>
+      tx.insert(schema.auditLog).values({
+        tenantId,
+        userId: null,
+        action: "call_transfer",
+        targetType: "call",
+        targetId: callId,
+        meta: { reason: "caller_request" },
+      }),
     );
   }
 }
@@ -166,8 +229,15 @@ export class PgTurnStore implements TurnStore {
 export class MemoryTurnStore implements TurnStore {
   readonly calls = new Map<
     string,
-    NewCall & Partial<Omit<NewPhoneCall, "channel">> & { status: CallStatus; outcome?: CallOutcome }
+    NewCall &
+      Partial<Omit<NewPhoneCall, "channel">> & {
+        status: CallStatus;
+        outcome?: CallOutcome;
+        ending?: CallEnding;
+        failures?: FailureStage[];
+      }
   >();
+  readonly transfers: string[] = [];
   readonly turns: TurnRecord[] = [];
 
   async createCall(call: NewCall): Promise<string> {
@@ -201,16 +271,33 @@ export class MemoryTurnStore implements TurnStore {
   /** Call ids the test says have a confirmed booking (no bookings table here). */
   readonly bookedCalls = new Set<string>();
 
-  async endCall(callId: string, tenantId: string, status: CallStatus): Promise<void> {
+  async endCall(
+    callId: string,
+    tenantId: string,
+    status: CallStatus,
+    ending: CallEnding = {},
+  ): Promise<void> {
     const call = this.calls.get(callId);
     if (!call || call.tenantId !== tenantId) return;
     call.status = status;
-    call.outcome = this.bookedCalls.has(callId)
-      ? "booked"
-      : status === "failed"
-        ? "error"
-        : this.turns.some((t) => t.callId === callId && t.role === "caller")
-          ? "no_booking"
-          : "abandoned";
+    call.ending = ending;
+    call.outcome = ending.outcome
+      ? ending.outcome
+      : this.bookedCalls.has(callId)
+        ? "booked"
+        : status === "failed"
+          ? "error"
+          : this.turns.some((t) => t.callId === callId && t.role === "caller")
+            ? "no_booking"
+            : "abandoned";
+  }
+
+  async recordFailure(callId: string, _tenantId: string, stage: FailureStage): Promise<void> {
+    const call = this.calls.get(callId);
+    if (call) call.failures = [...(call.failures ?? []), stage];
+  }
+
+  async recordTransfer(callId: string): Promise<void> {
+    this.transfers.push(callId);
   }
 }
