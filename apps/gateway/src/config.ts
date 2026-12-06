@@ -25,6 +25,8 @@ const configSchema = z
     END_OF_TURN_SILENCE_MS: z.coerce.number().int().min(0).max(5000).default(500),
     /** Caller words needed (in one partial, final or end of turn) to interrupt the agent. */
     BARGE_IN_MIN_WORDS: z.coerce.number().int().min(1).max(10).default(2),
+    /** How far before the first confirmed word a SpeechStarted onset may be and still count. */
+    BARGE_IN_ONSET_WINDOW_MS: z.coerce.number().int().min(0).max(5000).default(1500),
     LOG_LEVEL: z
       .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
       .default("info"),

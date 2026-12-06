@@ -99,4 +99,11 @@ describe("config", () => {
       );
     }
   });
+
+  it("parses BARGE_IN_ONSET_WINDOW_MS (default 1500, 0 to 5000)", () => {
+    expect(loadConfig({ DATABASE_URL: DB }).BARGE_IN_ONSET_WINDOW_MS).toBe(1500);
+    expect(() => loadConfig({ DATABASE_URL: DB, BARGE_IN_ONSET_WINDOW_MS: "6000" })).toThrow(
+      /BARGE_IN_ONSET_WINDOW_MS/,
+    );
+  });
 });
