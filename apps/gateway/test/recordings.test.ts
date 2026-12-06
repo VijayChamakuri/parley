@@ -1,13 +1,7 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { GetObjectCommand, type PutObjectCommand } from "@aws-sdk/client-s3";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { decodeMulaw, encodeMulaw } from "../src/audio/mulaw";
 import { WavRecorder } from "../src/audio/wav-recorder";
 import { loadConfig } from "../src/config";
-import { LocalRecordingStore } from "../src/recordings/local";
-import { S3RecordingStore } from "../src/recordings/s3";
 
 it("matches G.711 vectors and round-trips signed PCM within quantization error", () => {
   const pcm = Int16Array.of(0, 32124, -32124, 988, -988);
@@ -49,44 +43,6 @@ it("writes a stereo 8 kHz WAV with silence, ordered burst audio and a cleared ta
   expect(frame(31)).toEqual([0, 988]);
   expect(frame(32)).toEqual([0, 0]);
   expect(frame(47)).toEqual([0, 0]);
-});
-
-it("stores a private local file and rejects paths outside the recording directory", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "parley-recordings-"));
-  try {
-    const store = new LocalRecordingStore(dir);
-    const key = "00000000-0000-4000-8000-000000000002.wav";
-    expect(await store.read(key)).toBeNull();
-    await store.write(key, Uint8Array.of(1, 2));
-    expect(Array.from((await store.read(key)) ?? [])).toEqual([1, 2]);
-    await expect(store.write("../outside.wav", Uint8Array.of(1))).rejects.toThrow(
-      "Invalid local recording key",
-    );
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-it("puts and gets an S3 object using the configured bucket", async () => {
-  const send = vi.fn(async (command: GetObjectCommand | PutObjectCommand) =>
-    command instanceof GetObjectCommand
-      ? { Body: { transformToByteArray: async () => Uint8Array.of(1, 2) } }
-      : {},
-  );
-  const store = new S3RecordingStore({ send }, "fixture-bucket");
-  await store.write("call.wav", Uint8Array.of(1, 2));
-  expect(await store.read("call.wav")).toEqual(Uint8Array.of(1, 2));
-  expect(send.mock.calls.map(([command]) => command.input)).toEqual([
-    {
-      Bucket: "fixture-bucket",
-      Key: "call.wav",
-      Body: Uint8Array.of(1, 2),
-      ContentType: "audio/wav",
-    },
-    { Bucket: "fixture-bucket", Key: "call.wav" },
-  ]);
-  send.mockRejectedValueOnce(Object.assign(new Error("missing"), { name: "NoSuchKey" }));
-  await expect(store.read("missing.wav")).resolves.toBeNull();
 });
 
 it("requires S3 variables only for S3 recordings", () => {

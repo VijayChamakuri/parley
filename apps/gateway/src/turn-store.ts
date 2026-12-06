@@ -16,6 +16,7 @@ export interface NewCall {
 
 export interface NewPhoneCall extends Omit<NewCall, "channel"> {
   providerCallId: string;
+  channel?: "phone" | "sim";
   callerPhone: string | null;
 }
 
@@ -74,7 +75,7 @@ export class PgTurnStore implements TurnStore {
     const c = schema.calls;
     const [inserted] = await this.db
       .insert(c)
-      .values({ ...call, channel: "phone" })
+      .values({ ...call, channel: call.channel ?? "phone" })
       .onConflictDoNothing({ target: c.providerCallId })
       .returning({ id: c.id });
     if (inserted) return { id: inserted.id, claimed: true };
@@ -131,7 +132,7 @@ export class PgTurnStore implements TurnStore {
 export class MemoryTurnStore implements TurnStore {
   readonly calls = new Map<
     string,
-    NewCall & Partial<NewPhoneCall> & { status: CallStatus; outcome?: CallOutcome }
+    NewCall & Partial<Omit<NewPhoneCall, "channel">> & { status: CallStatus; outcome?: CallOutcome }
   >();
   readonly turns: TurnRecord[] = [];
 
@@ -149,7 +150,7 @@ export class MemoryTurnStore implements TurnStore {
       return { id, claimed: false };
     }
     const id = randomUUID();
-    this.calls.set(id, { ...call, channel: "phone", status: "in_progress" });
+    this.calls.set(id, { ...call, channel: call.channel ?? "phone", status: "in_progress" });
     return { id, claimed: true };
   }
 

@@ -1,0 +1,27 @@
+{
+  "id": "13-barge-no-booking",
+  "title": "Interrupt the agent to decline a booking",
+  "category": "barge_in",
+  "voice": "Katie",
+  "noise": {
+    "type": "none",
+    "snr_db": 0
+  },
+  "caller_turns": [
+    {
+      "text": "What openings do you have for a haircut this coming Wednesday morning?"
+    },
+    {
+      "text": "That's enough, I'm just checking.",
+      "barge_in_after_ms": 60
+    }
+  ],
+  "expect": {
+    "outcome": "no_booking",
+    "max_agent_turns": 4,
+    "must_not": [
+      "booking",
+      "sent_sms"
+    ]
+  }
+}

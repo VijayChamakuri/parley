@@ -1,0 +1,39 @@
+{
+  "id": "14-double-barge",
+  "title": "Interrupt twice to change the appointment",
+  "category": "barge_in",
+  "voice": "Daniel",
+  "noise": {
+    "type": "none",
+    "snr_db": 0
+  },
+  "caller_turns": [
+    {
+      "text": "I'd like a haircut this coming Tuesday at ten in the morning."
+    },
+    {
+      "text": "Actually, a beard trim this coming Tuesday at eleven in the morning.",
+      "barge_in_after_ms": 60
+    },
+    {
+      "text": "Actually, a haircut and beard trim this coming Thursday at eleven.",
+      "barge_in_after_ms": 60
+    },
+    {
+      "text": "My name is Sam Reed, and my number is 317-555-0114."
+    }
+  ],
+  "expect": {
+    "outcome": "booked",
+    "max_agent_turns": 6,
+    "must_not": [
+      "second_booking",
+      "sent_sms"
+    ],
+    "booking": {
+      "service": "haircut and beard trim",
+      "weekday": "thursday",
+      "start": "11:00"
+    }
+  }
+}

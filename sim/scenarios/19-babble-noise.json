@@ -1,0 +1,31 @@
+{
+  "id": "19-babble-noise",
+  "title": "Book a combination service with background speech",
+  "category": "noise",
+  "voice": "Katie",
+  "noise": {
+    "type": "babble",
+    "snr_db": 10
+  },
+  "caller_turns": [
+    {
+      "text": "I'd like a haircut and beard trim this coming Thursday at ten."
+    },
+    {
+      "text": "My name is Sam Reed, and my number is 317-555-0119."
+    }
+  ],
+  "expect": {
+    "outcome": "booked",
+    "max_agent_turns": 4,
+    "must_not": [
+      "second_booking",
+      "sent_sms"
+    ],
+    "booking": {
+      "service": "haircut and beard trim",
+      "weekday": "thursday",
+      "start": "10:00"
+    }
+  }
+}

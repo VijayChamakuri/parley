@@ -1,0 +1,26 @@
+{
+  "id": "06-haircut-availability",
+  "title": "Haircut openings without booking",
+  "category": "availability",
+  "voice": "Lauren",
+  "noise": {
+    "type": "none",
+    "snr_db": 0
+  },
+  "caller_turns": [
+    {
+      "text": "Are there any haircut openings this coming Saturday morning?"
+    },
+    {
+      "text": "Thanks, I'm just checking."
+    }
+  ],
+  "expect": {
+    "outcome": "no_booking",
+    "max_agent_turns": 4,
+    "must_not": [
+      "booking",
+      "sent_sms"
+    ]
+  }
+}
