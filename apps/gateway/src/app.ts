@@ -3,9 +3,10 @@ import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import { createDb, DEMO_TENANT_ID, type Sql, schema } from "@parley/db";
 import { createRecordingStore, type RecordingStore } from "@parley/recordings";
-import { TWILIO_MEDIA_PATH, TWILIO_VOICE_PATH } from "@parley/shared";
+import { DEMO_TIME_ZONE, TWILIO_MEDIA_PATH, TWILIO_VOICE_PATH } from "@parley/shared";
 import Fastify, { type FastifyBaseLogger, type FastifyInstance, LogController } from "fastify";
 import type { Logger } from "pino";
+import { pinnedNow } from "./bench/calendar";
 import { readScenario } from "./bench/scenarios";
 import { prepareSimulationTenant, simulationTenantId } from "./bench/sim-tenant";
 import { CallSession, type CallSessionOptions } from "./call-session";
@@ -81,7 +82,13 @@ export async function buildApp({
   app.get("/readyz", async (_req, reply) => {
     try {
       await withTimeout(sql`select 1`, readyTimeoutMs);
-      return { service: SERVICE, status: "ok", database: "ok" };
+      return {
+        service: SERVICE,
+        status: "ok",
+        database: "ok",
+        bench: config.PARLEY_BENCH,
+        calendar_date: config.PARLEY_CALENDAR_DATE ?? null,
+      };
     } catch (error) {
       const { code, message } = error as NodeJS.ErrnoException;
       app.log.warn({ reason: code ?? (message || "unknown") }, "readiness check failed");
@@ -112,6 +119,7 @@ export async function buildApp({
         : undefined;
     const tenantId =
       phone && simulation ? simulationTenantId(phone.providerCallId) : DEMO_TENANT_ID;
+    const calendarDate = phone?.calendarDate ?? config.PARLEY_CALENDAR_DATE;
     return new CallSession({
       tenantId,
       providers: sessions.providers?.() ?? createProviders(config, scenario, sharedLlm, log),
@@ -123,6 +131,7 @@ export async function buildApp({
       tools: { bookings, sms: simulation ? new FakeSms() : sms },
       toolFillerMs: config.TOOL_FILLER_MS,
       templatedAnswers: config.TEMPLATED_AVAILABILITY,
+      calendarDate,
       ...sessions.options,
       phone,
       prepareTenant: simulation
@@ -131,6 +140,7 @@ export async function buildApp({
               db,
               tenantId,
               simulation.fixture === "slot_taken" || scenario?.category === "slot_taken",
+              calendarDate ? pinnedNow(calendarDate, DEMO_TIME_ZONE, new Date()) : undefined,
             )
         : undefined,
     });
@@ -198,6 +208,7 @@ export async function buildApp({
         maxCallMs: config.MAX_CALL_SECONDS * 1000,
         makeSession,
         providerMode: config.PARLEY_PROVIDERS,
+        benchAllowed: config.PARLEY_BENCH,
         simulationAllowed:
           req.headers["cf-connecting-ip"] === undefined &&
           ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? ""),

@@ -42,6 +42,7 @@ async function setup(o: {
   transcripts?: string[];
   toolFillerMs?: number;
   msPerChar?: number;
+  calendarDate?: string;
 }) {
   const transport = new FakeTransport();
   const llm = new FakeLlm({ firstTokenDelayMs: 5, tokenDelayMs: 1, ...o.llm });
@@ -61,6 +62,7 @@ async function setup(o: {
     },
     toolFillerMs: o.toolFillerMs ?? 0,
     templatedAnswers: o.templated ?? true,
+    calendarDate: o.calendarDate,
   });
   await session.start();
   open = session;
@@ -509,6 +511,75 @@ describe("time to answer (ADR 0009)", () => {
 });
 
 describe("closed day (ADR 0009, 09-outside-hours)", () => {
+  // ADR 0009 amendment: on a Sunday, "this coming Sunday" is today, and the
+  // shop is closed. The agent checks the day the caller named and offers a
+  // time on the next open day in the same reply, without asking which day.
+  const PINNED_SUNDAY = "2030-06-16";
+  const todayOf = (request: { systemContext?: string }) =>
+    /(\d{4}-\d{2}-\d{2}) \(today\)/.exec(request.systemContext ?? "")?.[1];
+  /** Resolves "this coming Sunday" to today when today is a Sunday, as the prompt asks. */
+  const comingSunday: FakeLlmOptions["script"] = (request, index) => {
+    if (index > 0) {
+      // The model path: offer the first next-open start from the tool result.
+      const result = JSON.parse(
+        String(
+          request.messages
+            .flatMap((m) => (Array.isArray(m.content) ? m.content : []))
+            .find((b) => b.type === "tool_result")?.content,
+        ),
+      ) as { next_open_day: string; next_open_starts: string[] };
+      return {
+        text: `We're closed that day. Would ${result.next_open_starts[0]} on ${result.next_open_day} work?`,
+      };
+    }
+    const today = todayOf(request);
+    return {
+      toolCalls: [{ name: "check_availability", input: { service: "haircut", date: today } }],
+    };
+  };
+
+  it('offers a time on the next open day for "this coming Sunday" said on a Sunday', async () => {
+    const { session, transport, llm } = await setup({
+      llm: { script: comingSunday },
+      transcripts: ["A haircut this coming Sunday?"],
+      calendarDate: PINNED_SUNDAY,
+    });
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 1);
+    expect(llm.requests[0]?.systemContext).toContain(`Sunday, ${PINNED_SUNDAY} (today)`);
+    expect(said(transport, 1)).toBe(
+      "We're closed on Sundays. Would 9 AM on Tuesday, June 18 work for you?",
+    );
+    expect(said(transport, 1)).not.toMatch(/which day/i);
+  });
+
+  it("gives the model path the next open day and its starts in the same turn", async () => {
+    const { session, transport, llm } = await setup({
+      llm: { script: comingSunday },
+      transcripts: ["A haircut this coming Sunday?"],
+      calendarDate: PINNED_SUNDAY,
+      templated: false,
+    });
+    callerTurn(session);
+    await waitFor(() => completed(transport) === 1);
+    expect(llm.requests).toHaveLength(2);
+    const result = JSON.parse(
+      String(
+        llm.requests[1]?.messages
+          .flatMap((m) => (Array.isArray(m.content) ? m.content : []))
+          .find((b) => b.type === "tool_result")?.content,
+      ),
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      date: PINNED_SUNDAY,
+      open: false,
+      next_open_date: "2030-06-18",
+    });
+    expect(result.next_open_starts[0]).toBe("09:00");
+    expect(said(transport, 1)).toBe("We're closed that day. Would 09:00 on Tuesday, June 18 work?");
+  });
+
   it("offers a concrete time on the next open date, records the offer, and keeps the history consistent", async () => {
     const SUNDAY = "2030-06-09";
     const script: FakeLlmOptions["script"] = (_request, index) =>

@@ -24,7 +24,13 @@ describe("http endpoints", () => {
     close = t.close;
     const res = await t.app.inject({ method: "GET", url: "/readyz" });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ service: "parley-gateway", status: "ok", database: "ok" });
+    expect(res.json()).toEqual({
+      service: "parley-gateway",
+      status: "ok",
+      database: "ok",
+      bench: false,
+      calendar_date: null,
+    });
   });
 
   it("GET /readyz returns 503 when the database is unreachable", async () => {

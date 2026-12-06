@@ -8,12 +8,15 @@ Fake-mode success is a regression check. Its outputs are available as CI artifac
 Percentiles use nearest rank. Each n counts observations with the required timestamps, or scenarios for task success.
 Turn latency measures caller speech end to the first agent frame sent. Barge-in measures caller speech onset to playback stop.
 Each run names its TTS provider. Runs with different TTS providers are separate baselines: their TTS stages and turn latency are not comparable (ADR 0007).
+Runs pin the calendar date the agent sees (PARLEY_CALENDAR_DATE, default the Wednesday 2026-12-09), so day words and closed days resolve the same in every run. Latency timestamps use the real clock. Runs before the ADR 0009 amendment used the real date.
 
 ## Real run real-02
 
 Source commit `b7df91a86b73286f7f11c6ef57db279085aa15c8`. [Results JSON](results/m4-bench-real-02.json) and [latency waterfall](docs/bench/waterfall-real-02.svg).
 
 TTS: not recorded in this report. Cartesia was the only real TTS provider before ADR 0007, so this run used Cartesia.
+
+Calendar date not pinned: the run used the real date.
 
 | Metric | p50 | p95 | Result | n | Commands |
 | --- | ---: | ---: | --- | ---: | --- |
@@ -31,6 +34,8 @@ Source commit `a8076ad7fb1edf621867991038378865b47d65ed`. [Results JSON](results
 
 TTS: not recorded in this report. Cartesia was the only real TTS provider before ADR 0007, so this run used Cartesia.
 
+Calendar date not pinned: the run used the real date.
+
 | Metric | p50 | p95 | Result | n | Commands |
 | --- | ---: | ---: | --- | ---: | --- |
 | Turn latency | 2904 ms | 3849 ms | — | 41 | ` uv run parley-sim run --mode real --scenarios all --max-calls 20 --run-id real-03 `<br>` pnpm bench:report --run real-03 ` |
@@ -46,6 +51,8 @@ TTS: not recorded in this report. Cartesia was the only real TTS provider before
 Source commit `c0607ad5003b77226932865fabb13c94709c7d07`. [Results JSON](results/m4-bench-real-04.json) and [latency waterfall](docs/bench/waterfall-real-04.svg).
 
 TTS: deepgram-aura (aura-2-thalia-en).
+
+Calendar date not pinned: the run used the real date.
 
 | Metric | p50 | p95 | Result | n | Commands |
 | --- | ---: | ---: | --- | ---: | --- |

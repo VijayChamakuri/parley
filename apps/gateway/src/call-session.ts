@@ -25,6 +25,7 @@ import {
   waterfallStages,
 } from "@parley/shared";
 import type { FastifyBaseLogger } from "fastify";
+import { pinnedNow } from "./bench/calendar";
 import { DEFAULT_OUTBOUND, OutboundAudio, type OutboundOptions, type Transport } from "./outbound";
 import {
   buildSystemContext,
@@ -97,11 +98,19 @@ export interface CallSessionOptions {
    * TEMPLATED_AVAILABILITY). Default false: every reply comes from the model.
    */
   templatedAnswers?: boolean;
+  /**
+   * Pinned calendar date (YYYY-MM-DD) for bench calls: tools and the system
+   * context see this date at the current local time; every latency timestamp
+   * stays on the real clock. Set only when PARLEY_BENCH=true.
+   */
+  calendarDate?: string;
   phone?: {
     providerCallId: string;
     callerPhone: string | null;
     finalizeRecording(callId: string, tenantId: string): Promise<void>;
     simulation?: { mode: "fake" | "real"; scenario?: string; fixture?: "slot_taken" };
+    /** Pinned calendar date sent by a local bench call (PARLEY_BENCH=true only). */
+    calendarDate?: string;
     close(status: CallStatus): void;
   };
   prepareTenant?: () => Promise<void>;
@@ -335,7 +344,11 @@ export class CallSession {
           callId: this.callId,
           bookings: this.o.tools.bookings,
           sms: this.o.tools.sms,
-          now: () => new Date(this.now()),
+          now: () => {
+            const now = new Date(this.now());
+            const pinned = this.o.calendarDate;
+            return pinned ? pinnedNow(pinned, tenant.timeZone, now) : now;
+          },
         };
         this.systemPrompt = this.o.systemPrompt ?? buildSystemPrompt(this.toolCtx.tenant);
       }
@@ -817,7 +830,7 @@ export class CallSession {
       turn.latencyDetails.answer_path = "model";
       const context = this.toolCtx
         ? {
-            systemContext: buildSystemContext(this.toolCtx.tenant, new Date(this.now())),
+            systemContext: buildSystemContext(this.toolCtx.tenant, this.toolCtx.now()),
             tools: toolDefinitions(),
           }
         : undefined;
