@@ -1,7 +1,7 @@
 import pino, { type Logger } from "pino";
 
 const SENSITIVE_KEY =
-  /(api[-_]?key|token|secret|password|passwd|authorization|cookie|auth[-_]?sid|credential)/i;
+  /(api[-_]?key|access[-_]?key[-_]?id|twilio[-_]?signature|token|secret|password|passwd|authorization|cookie|auth[-_]?sid|credential)/i;
 const CENSOR = "[REDACTED]";
 
 const VALUE_PATTERNS: [RegExp, string][] = [

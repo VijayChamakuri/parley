@@ -16,13 +16,20 @@ import {
 } from "@parley/shared";
 import { summarize } from "./stats";
 
-// Reads agent turns from browser sessions in Postgres and builds the M1
-// results document. Every number in it comes from stored timestamps.
+// Reads agent turns from browser and phone sessions in Postgres. Every number in it comes from stored timestamps.
 
 export type ModeFilter = "real" | "fake" | "all";
+export type ChannelFilter = "browser" | "phone" | "all";
+
+const filePrefixes: Record<ChannelFilter, string> = {
+  browser: "m1-browser-turns",
+  phone: "m3-phone-turns",
+  all: "m1-all-turns",
+};
 
 export interface M1Options {
   mode: ModeFilter;
+  channel?: ChannelFilter;
   /** Only calls started at or after this time. */
   since?: Date;
   command: string;
@@ -30,6 +37,7 @@ export interface M1Options {
 
 interface Row {
   call_id: string;
+  channel: "browser" | "phone";
   call_started_at: Date;
   providers: Record<string, unknown> | null;
   idx: number;
@@ -52,15 +60,17 @@ interface Row {
 const ms = (d: Date | null) => (d === null ? null : d.getTime());
 
 export async function collectM1Results(sql: Sql, options: M1Options) {
+  const channel = options.channel ?? "all";
   const rows = await sql<Row[]>`
-    select t.call_id, c.started_at as call_started_at, c.providers, t.idx, t.interrupted,
+    select t.call_id, c.started_at as call_started_at, c.channel, c.providers, t.idx, t.interrupted,
            t.end_reason, t.eot_trigger, t.barge_in_source,
            t.t_speech_end, t.t_asr_final, t.t_llm_first_token, t.t_tts_first_byte,
            t.t_playback_start, t.t_tool_start, t.t_tool_end, t.filler_spoken,
            t.t_barge_in_start, t.t_playback_stop
     from turns t
     join calls c on c.id = t.call_id and c.tenant_id = t.tenant_id
-    where c.channel = 'browser'
+    where c.channel in ('browser', 'phone')
+      ${channel === "all" ? sql`` : sql`and c.channel = ${channel}`}
       and t.role = 'agent'
       ${options.mode === "all" ? sql`` : sql`and c.providers->>'mode' = ${options.mode}`}
       ${options.since ? sql`and c.started_at >= ${options.since}` : sql``}
@@ -80,6 +90,7 @@ export async function collectM1Results(sql: Sql, options: M1Options) {
     const stop = ms(r.t_playback_stop);
     return {
       call_id: r.call_id,
+      channel: r.channel,
       idx: r.idx,
       interrupted: r.interrupted,
       end_reason: r.end_reason,
@@ -137,9 +148,9 @@ export async function collectM1Results(sql: Sql, options: M1Options) {
   );
 
   return {
-    schema: "parley.results.m1-browser-turns.v1",
-    channel: "browser",
-    note: "Browser sessions over WebSocket on a local machine. Not phone calls.",
+    schema: `parley.results.${filePrefixes[channel]}.v1`,
+    channel,
+    note: "Phone includes local Twilio media simulations. Fixed announcements have no caller speech or LLM timestamps.",
     generated_at: new Date().toISOString(),
     command: options.command,
     git_commit: gitCommit(),
@@ -157,7 +168,7 @@ export async function collectM1Results(sql: Sql, options: M1Options) {
       stages_ms:
         "asr = t_asr_final - t_speech_end; llm = t_llm_first_token - t_asr_final; tts = t_tts_first_byte - t_llm_first_token; transport = t_playback_start - t_tts_first_byte.",
       barge_in_latency_ms:
-        "t_playback_stop - t_barge_in_start (caller speech onset to playback.stop sent).",
+        "t_playback_stop - t_barge_in_start (caller speech onset to playback.stop or Twilio clear sent).",
       percentile: "Nearest rank over turns that have the value.",
       end_reason:
         "Why the agent turn ended: completed, barge_in (caller spoke over agent audio; the only case with interrupted = true), superseded (caller ended another turn before any agent audio), provider_error, call_ended. unknown = stored before end_reason existed.",
@@ -193,16 +204,16 @@ export async function collectM1Results(sql: Sql, options: M1Options) {
 
 export type M1Results = Awaited<ReturnType<typeof collectM1Results>>;
 
-/** results/m1-browser-turns-YYYYMMDD-HHMM.json, time in UTC. */
-export function resultsFileName(at: Date): string {
+/** The timestamp is in UTC. */
+export function resultsFileName(at: Date, channel: ChannelFilter): string {
   const p = (n: number) => String(n).padStart(2, "0");
   const stamp = `${at.getUTCFullYear()}${p(at.getUTCMonth() + 1)}${p(at.getUTCDate())}-${p(at.getUTCHours())}${p(at.getUTCMinutes())}`;
-  return `m1-browser-turns-${stamp}.json`;
+  return `${filePrefixes[channel]}-${stamp}.json`;
 }
 
 export function writeM1Results(dir: string, results: M1Results, at = new Date()): string {
   mkdirSync(dir, { recursive: true });
-  const path = join(dir, resultsFileName(at));
+  const path = join(dir, resultsFileName(at, results.channel));
   writeFileSync(path, `${JSON.stringify(results, null, 2)}\n`);
   return path;
 }

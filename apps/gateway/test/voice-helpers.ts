@@ -1,9 +1,4 @@
-import {
-  CLIENT_FRAME_SAMPLES,
-  type ServerMessage,
-  type TurnTimingsMessage,
-  wsMessageSchema,
-} from "@parley/shared";
+import { CLIENT_FRAME_SAMPLES, type ServerMessage, type TurnTimingsMessage } from "@parley/shared";
 import { CallSession, type CallSessionOptions } from "../src/call-session";
 import { createLogger } from "../src/logger";
 import type { OutboundOptions, Transport } from "../src/outbound";
@@ -26,15 +21,11 @@ export class FakeTransport implements Transport {
   buffered = 0;
   open = true;
 
-  send(data: string | Uint8Array): void {
-    if (typeof data === "string") {
-      this.log.push({
-        kind: "json",
-        message: wsMessageSchema.parse(JSON.parse(data)) as ServerMessage,
-      });
-    } else {
-      this.log.push({ kind: "audio", bytes: data.byteLength });
-    }
+  sendMessage(message: ServerMessage): void {
+    this.log.push({ kind: "json", message });
+  }
+  sendAudio(frame: Uint8Array): void {
+    this.log.push({ kind: "audio", bytes: frame.byteLength + 1 });
   }
   bufferedAmount(): number {
     return this.buffered;
