@@ -113,3 +113,11 @@ Barge-in latency is `t_playback_stop - t_barge_in_start`: from the caller's spee
 - The phone path (M3) only needs a mu-law to PCM bridge in front of the same session; the session code does not change.
 - Barge-in quality in real mode depends on Deepgram's VAD and the browser's echo cancellation. Headphones avoid self-interruption.
 - No auth in M1: every browser session belongs to the demo tenant.
+
+## Revision 3 — Hold incomplete Deepgram turns
+
+Deepgram uses 500 ms of acoustic silence for endpointing. Complete transcript segments can still end immediately on `speech_final`. When a finalized line looks incomplete, for example it ends in “this coming”, a partial scheduling phrase, or part of a phone number, the gateway holds the turn for up to 1.3 seconds after that fragment. Deepgram's endpoint and word-gap signals cannot end the turn during that window. New speech or interim words renew the window while the next final transcript arrives. The gateway extends the existing caller turn as more finalized text arrives and uses its ordinary end-of-turn triggers when the phrase is complete. If the caller stops mid-phrase, the continuation timer releases the buffered text.
+
+The default acoustic endpoint adds 200 ms to the silence required for ordinary Deepgram speech-final turns. The longer wait applies to likely incomplete fragments and can also delay a reply to a caller who intentionally stops at such a phrase. These are configured waits, not measured response times. See [Deepgram endpointing](https://developers.deepgram.com/docs/endpointing).
+
+An agent turn canceled before speaking keeps its existing `superseded` or `call_ended` reason in the stored timings. An LLM turn that finishes without any spoken reply or filler is a `provider_error`.

@@ -795,6 +795,10 @@ export class CallSession {
     const turn = this.current;
     if (!turn?.llmDone || !turn.ttsDone || this.outbound.queued > 0) return;
     if (turn.finishTimer || turn.playbackMark) return;
+    if (!turn.fixed && !turn.text.trim() && !turn.fillerSpoken) {
+      this.turnFailed(turn, "llm", new Error("turn finished without a spoken reply"));
+      return;
+    }
     if (this.o.transport.sendPlaybackMark) {
       if (turn.fixed === "notice" && !turn.audioMsSent) {
         this.turnFailed(turn, "tts", new Error("recording notice produced no audio"));

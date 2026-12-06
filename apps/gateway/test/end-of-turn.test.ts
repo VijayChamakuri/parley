@@ -28,10 +28,10 @@ function manualClock() {
   return { schedule, advance };
 }
 
-function gate(silenceMs = 500) {
+function gate(silenceMs = 500, continuationMs = 0) {
   const clock = manualClock();
   const fired: EotTrigger[] = [];
-  const g = new EndOfTurnGate(silenceMs, clock.schedule, (t) => fired.push(t));
+  const g = new EndOfTurnGate(silenceMs, clock.schedule, (t) => fired.push(t), continuationMs);
   return { g, fired, advance: clock.advance };
 }
 
@@ -97,6 +97,59 @@ describe("EndOfTurnGate", () => {
     g.speechFinal();
     expect(fired).toEqual(["speech_final", "speech_final"]);
   });
+});
+
+describe("Deepgram continuation window", () => {
+  it.each([
+    ["I'd like a haircut this coming", "Friday at ten in the morning."],
+    ["I'd like a haircut and beard trim this coming Thursday", "at eleven."],
+    ["My name is Sam Reed, and my number is 317.", "555-0103."],
+    ["Can you book me at", "eleven tomorrow?"],
+    ["My number is", "317-555-0103."],
+  ])("holds the incomplete fragment %s through a 1.2-second pause", (first, rest) => {
+    const { g, fired, advance } = gate(500, 1300);
+    g.final(first);
+    g.speechFinal();
+    advance(1000);
+    g.utteranceEnd();
+    advance(200);
+    expect(fired).toEqual([]);
+
+    g.speechStarted();
+    advance(200);
+    g.partial(rest);
+    advance(250);
+    expect(fired).toEqual([]);
+
+    g.final(rest);
+    g.speechFinal();
+    g.utteranceEnd();
+    advance(1500);
+    expect(fired).toEqual(["speech_final"]);
+  });
+
+  it("ends a genuinely abandoned fragment after the bounded window", () => {
+    const { g, fired, advance } = gate(500, 1300);
+    g.final("I'd like to come in at");
+    g.speechFinal();
+    advance(1299);
+    expect(fired).toEqual([]);
+    advance(1);
+    expect(fired).toEqual(["silence_timer"]);
+    g.final("No thanks.");
+    g.speechFinal();
+    expect(fired).toEqual(["silence_timer", "speech_final"]);
+  });
+
+  it.each(["No thanks.", "A haircut at ten in the morning.", "10.", "My number is 317-555-0103."])(
+    "keeps completed utterances on the fast path: %s",
+    (text) => {
+      const { g, fired } = gate(500, 1300);
+      g.final(text);
+      g.speechFinal();
+      expect(fired).toEqual(["speech_final"]);
+    },
+  );
 });
 
 // ---- FakeAsr stages each trigger on audio time -----------------------------

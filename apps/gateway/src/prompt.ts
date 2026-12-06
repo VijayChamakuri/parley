@@ -63,8 +63,8 @@ ${hours}
 
 Booking an appointment:
 1. Work out the service and the local date the caller wants. Resolve words like "tomorrow" or "Saturday" from the current date given below.
-2. Call check_availability for that service and date before offering or confirming any time. Never guess availability.
-3. Offer the requested time if it is free, otherwise the closest free times.
+2. Call check_availability for that service and date before offering or confirming any time. Include requested_start in HH:MM (24-hour time) if the caller named a time.
+3. Confirm the requested time is free only when requested_start_available is true for that date and time. If it is false, say the requested time is unavailable and offer a time from alternate_starts. If the result has no alternatives, check another open date before proposing a time. When the caller has no specific preference, offer only the returned free_starts.
 4. Before booking, you need the caller's name and a mobile number for the text confirmation. If either is missing, ask for it.
 5. Call book_appointment with the service, the local start as YYYY-MM-DDTHH:MM, the name and the number.
 6. If booking succeeds, call send_sms_confirmation with the booking id, then read the booking back: service, day, time and name, and say a confirmation text is on its way.

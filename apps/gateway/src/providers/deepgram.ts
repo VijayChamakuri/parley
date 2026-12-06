@@ -4,7 +4,7 @@ import { EndOfTurnGate, wallClock } from "./end-of-turn";
 import type { AsrEvents, AsrProvider, AsrStream } from "./types";
 
 // Deepgram live streaming (v1/listen) over a raw WebSocket.
-// End of turn (EndOfTurnGate, first wins, once per utterance):
+// End of turn (EndOfTurnGate, with a continuation window for incomplete finals):
 //   speech_final   a final result with speech_final=true (Deepgram endpointing)
 //   silence_timer  no new words for endOfTurnSilenceMs after a final with text
 //   utterance_end  Deepgram's UtteranceEnd, the slow fallback
@@ -12,6 +12,7 @@ import type { AsrEvents, AsrProvider, AsrStream } from "./types";
 
 const URL_BASE = "wss://api.deepgram.com/v1/listen";
 const KEEPALIVE_MS = 5000;
+const CONTINUATION_MS = 1300;
 
 export interface DeepgramOptions {
   apiKey: string;
@@ -65,12 +66,16 @@ class DeepgramStream implements AsrStream {
     format: AudioFormat,
   ) {
     this.maxPendingBytes = audioSampleRate(format) * (format === "mulaw8k" ? 1 : 2) * 5;
-    this.gate = new EndOfTurnGate(options.endOfTurnSilenceMs, wallClock, (trigger) =>
-      this.events.onEndOfTurn({
-        speechEndAudioOffsetMs:
-          this.lastWordEndS === undefined ? undefined : this.lastWordEndS * 1000,
-        trigger,
-      }),
+    this.gate = new EndOfTurnGate(
+      options.endOfTurnSilenceMs,
+      wallClock,
+      (trigger) =>
+        this.events.onEndOfTurn({
+          speechEndAudioOffsetMs:
+            this.lastWordEndS === undefined ? undefined : this.lastWordEndS * 1000,
+          trigger,
+        }),
+      CONTINUATION_MS,
     );
     const params = new URLSearchParams({
       model: options.model,
@@ -78,7 +83,7 @@ class DeepgramStream implements AsrStream {
       sample_rate: String(audioSampleRate(format)),
       channels: String(AUDIO_CHANNELS),
       interim_results: "true",
-      endpointing: String(options.endpointingMs ?? 300),
+      endpointing: String(options.endpointingMs ?? 500),
       utterance_end_ms: String(options.utteranceEndMs ?? 1000),
       vad_events: "true",
       smart_format: "true",
@@ -137,6 +142,7 @@ class DeepgramStream implements AsrStream {
     }
     switch (msg.type) {
       case "SpeechStarted":
+        this.gate.speechStarted();
         this.events.onSpeechStarted({
           audioOffsetMs: msg.timestamp === undefined ? undefined : msg.timestamp * 1000,
         });
@@ -162,7 +168,8 @@ class DeepgramStream implements AsrStream {
         return;
       }
       case "UtteranceEnd":
-        if (msg.last_word_end !== undefined && msg.last_word_end >= 0) {
+        if (msg.last_word_end !== undefined) {
+          if (msg.last_word_end < 0 || msg.last_word_end < (this.lastWordEndS ?? 0)) return;
           this.lastWordEndS = msg.last_word_end;
         }
         this.gate.utteranceEnd();
