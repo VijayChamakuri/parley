@@ -17,6 +17,8 @@
     "format": "biome check --write .",
     "db:up": "docker compose -f infra/docker-compose.yml up -d --wait",
     "db:down": "docker compose -f infra/docker-compose.yml down",
+    "obs:up": "docker compose -f infra/docker-compose.yml --profile observability up -d --wait otel-collector tempo prometheus grafana",
+    "obs:down": "docker compose -f infra/docker-compose.yml --profile observability rm --stop --force otel-collector tempo prometheus grafana",
     "db:migrate": "pnpm --filter @parley/db migrate",
     "db:seed": "pnpm --filter @parley/db seed",
     "user:create": "pnpm --filter @parley/db user:create",
