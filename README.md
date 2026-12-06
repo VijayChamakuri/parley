@@ -53,14 +53,12 @@ pnpm dev
 Then, in a second terminal tab:
 
 ```
-curl -s http://localhost:8787/healthz
-curl -s http://localhost:8787/readyz
+curl -s http://localhost:8788/healthz
+curl -s http://localhost:8788/readyz
 open http://localhost:3100
 ```
 
 Both curls should print JSON containing `"service":"parley-gateway"`. Stop `pnpm dev` with Ctrl+C, then stop Postgres with `pnpm db:down`.
-
-If port 8787 is already taken by another program, the gateway exits with a message saying so. Set `GATEWAY_PORT`, `NEXT_PUBLIC_GATEWAY_URL` and `PARLEY_GATEWAY_URL` in `.env` to a free port and restart.
 
 ## Talk to it and book an appointment
 
@@ -132,7 +130,7 @@ Parley avoids common default ports so it can run beside other local stacks. It n
 | Service | Host port |
 | --- | --- |
 | Postgres | 5433 |
-| Gateway | 8787 |
+| Gateway | 8788 |
 | Web | 3100 |
 | Redis (reserved) | 6380 |
 | OTel collector (reserved) | 14317, 14318 |

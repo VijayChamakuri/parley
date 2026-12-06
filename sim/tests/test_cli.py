@@ -39,7 +39,7 @@ def test_health_default_url(monkeypatch):
         cli.urllib.request, "urlopen", return_value=FakeResponse(OK_BODY)
     ) as urlopen:
         assert cli.main(["health"]) == 0
-    assert urlopen.call_args.args[0] == "http://localhost:8787/healthz"
+    assert urlopen.call_args.args[0] == "http://localhost:8788/healthz"
 
 
 def test_health_unreachable(monkeypatch, capsys):
