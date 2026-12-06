@@ -13,3 +13,5 @@ __pycache__/
 .ruff_cache/
 *.tsbuildinfo
 .DS_Store
+
+/data/recordings/

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { AUDIO_SAMPLE_RATE } from "@parley/shared";
+import { type AudioFormat, audioSampleRate } from "@parley/shared";
 import WebSocket from "ws";
 import type { TtsEvents, TtsProvider, TtsStream } from "./types";
 
@@ -33,8 +33,8 @@ export class CartesiaTts implements TtsProvider {
 
   constructor(private readonly options: CartesiaOptions) {}
 
-  start(events: TtsEvents): TtsStream {
-    const stream = new CartesiaStream(randomUUID(), events, this, this.options);
+  start(events: TtsEvents, format: AudioFormat): TtsStream {
+    const stream = new CartesiaStream(randomUUID(), events, this, this.options, format);
     this.contexts.set(stream.contextId, stream);
     return stream;
   }
@@ -109,6 +109,7 @@ class CartesiaStream implements TtsStream {
     private readonly events: TtsEvents,
     private readonly owner: CartesiaTts,
     private readonly options: CartesiaOptions,
+    private readonly format: AudioFormat,
   ) {}
 
   push(text: string): void {
@@ -162,7 +163,11 @@ class CartesiaStream implements TtsStream {
       voice: { id: this.options.voiceId },
       language: "en",
       context_id: this.contextId,
-      output_format: { container: "raw", encoding: "pcm_s16le", sample_rate: AUDIO_SAMPLE_RATE },
+      output_format: {
+        container: "raw",
+        encoding: this.format === "mulaw8k" ? "pcm_mulaw" : "pcm_s16le",
+        sample_rate: audioSampleRate(this.format),
+      },
       continue: more,
     };
   }

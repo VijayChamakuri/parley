@@ -1,30 +1,12 @@
 # Parley
 
-Parley is a real-time AI voice receptionist for small service businesses: barbershops, HVAC companies, restaurants, apartment leasing offices. It answers the phone, holds a natural conversation with sub-second turn latency, lets callers interrupt it (barge-in), books appointments and confirms them by SMS. It also ships with a call simulator that replays synthetic callers against every change and scores the result, so you can tell whether a prompt or provider change made calls better or worse, and how fast the agent really answers.
+Parley is a real-time AI voice receptionist for small service businesses. It handles interruptions, checks appointment availability, and books through voice. The dashboard shows transcripts, call outcomes, bookings, texts, and phone recordings.
 
 ## Status
 
-**Milestone M2: tools and dashboard.** You can book an appointment by voice in the browser at `/talk`:
+**M3 adds local phone media and recordings.** `pnpm phone:sim` sends a short synthetic caller clip through the Twilio Media Streams WebSocket. The gateway plays a recording notice, answers using the same pipeline as the browser, and saves a stereo recording. Open the call under `/calls` to play it.
 
-- The receptionist checks availability against the shop's hours and existing bookings.
-- It books the slot and texts a confirmation, then reads the booking back.
-- The dashboard at `/calls` and `/bookings` shows every call's transcript, outcome, bookings and texts.
-
-The M1 voice loop underneath is unchanged:
-
-- Streaming speech recognition with end-of-turn detection.
-- LLM replies spoken as they stream.
-- Interruptions that need real words.
-- A per-turn latency overlay.
-
-By default everything uses deterministic fakes, so it runs offline and costs nothing:
-
-- **Voice:** fake mode plays a scripted booking call, but the tools, bookings and dashboard are real.
-- **Texts:** they are recorded, never sent.
-
-Real mode uses Deepgram, Anthropic and Cartesia. Real texts (Twilio) are off until the owner approves them.
-
-No latency or success numbers have been published. They will come only from results files committed to `results/`. See [AGENTS.md](AGENTS.md) section 5 for the detailed current state and section 6 for the milestone plan.
+The browser booking demo is at `/talk`. The default voice and SMS providers are deterministic fakes for offline use and CI. Booking tools write to local Postgres. Real voice mode uses Deepgram, Anthropic, and Cartesia. See [AGENTS.md](AGENTS.md) for the current capabilities and roadmap.
 
 ## Prerequisites
 
@@ -55,7 +37,7 @@ Then, in a second terminal tab:
 ```
 curl -s http://localhost:8788/healthz
 curl -s http://localhost:8788/readyz
-open http://localhost:3100
+open http://127.0.0.1:3100
 ```
 
 Both curls should print JSON containing `"service":"parley-gateway"`. Stop `pnpm dev` with Ctrl+C, then stop Postgres with `pnpm db:down`.
@@ -66,7 +48,7 @@ Fake mode (the default, no keys, $0):
 
 ```
 pnpm dev
-open http://localhost:3100/talk
+open http://127.0.0.1:3100/talk
 ```
 
 Press Start, allow the microphone, and say three things, pausing after each; the words themselves don't matter. The fake speech recognizer "hears" a caller who:
@@ -78,8 +60,8 @@ Press Start, allow the microphone, and say three things, pausing after each; the
 The fake agent runs the real tools: it checks availability, books the slot, records a confirmation text and reads the booking back. Speak while it is answering to interrupt it. Then see the result:
 
 ```
-open http://localhost:3100/calls
-open http://localhost:3100/bookings
+open http://127.0.0.1:3100/calls
+open http://127.0.0.1:3100/bookings
 ```
 
 Run the same call again and the agent says 10 AM is taken. The database refuses overlapping bookings.
@@ -87,11 +69,11 @@ Run the same call again and the agent says 10 AM is taken. The database refuses 
 Real mode (calls paid APIs):
 
 1. In `.env`, set `PARLEY_PROVIDERS=real` and fill in `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `DEEPGRAM_API_KEY`, `CARTESIA_API_KEY` and `CARTESIA_VOICE_ID`. The gateway refuses to start in real mode if any of them is missing, and names the missing ones.
-2. Restart `pnpm dev` and open `http://localhost:3100/talk`. Use headphones so the agent does not hear itself.
+2. Restart `pnpm dev` and open `http://127.0.0.1:3100/talk`. Use headphones so the agent does not hear itself.
 3. Ask for an appointment in your own words: a service, a day and time, your name and a mobile number. Interrupt it a few times, then run:
 
 ```
-pnpm measure:m1
+pnpm measure:m1 --channel browser
 ```
 
 That writes `results/m1-browser-turns-YYYYMMDD-HHMM.json` with the raw per-turn timings, p50 and p95 turn latency and barge-in latencies from your real-mode browser sessions.
@@ -99,6 +81,46 @@ That writes `results/m1-browser-turns-YYYYMMDD-HHMM.json` with the raw per-turn 
 Tuning: `END_OF_TURN_SILENCE_MS` (default 500) sets how long the gateway waits for more words after a final transcript segment before it answers. Lower answers sooner but may cut slow speakers off. `0` turns the timer off and leaves end of turn to Deepgram alone. `BARGE_IN_MIN_WORDS` (default 2) is how many of your words it takes to interrupt the agent while it speaks. `BARGE_IN_ONSET_WINDOW_MS` (default 1500) limits how far before those words a detected speech onset still counts as the start of the interruption. `TOOL_FILLER_MS` (default 700) is how long a tool may run in silence before the agent says "One moment, let me check that." A breath or click never interrupts it, and higher values mean fewer false interruptions but slower real ones.
 
 Text messages stay fake (`PARLEY_SMS=fake`): they are stored and shown on the call page as "not actually sent". `PARLEY_SMS=twilio` sends real, paid texts and needs `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_PHONE_NUMBER`. Don't turn it on without the owner's written OK.
+
+## Test the phone pipeline locally
+
+1. Complete the database setup in Quickstart.
+2. Generate a stream secret with `openssl rand -hex 32` and save it as `TWILIO_STREAM_TOKEN_SECRET` in your gitignored `.env`. Keep `PARLEY_RECORDINGS=local` and `PARLEY_SMS=fake`. The gateway and simulator read the same file.
+3. For M3 acceptance, set `PARLEY_PROVIDERS=real` and configure the five voice-provider variables above. Set `ANTHROPIC_MODEL` to your Haiku model. The simulation uses voice API credits in real mode. For a free smoke test, use `PARLEY_PROVIDERS=fake`.
+4. Start the gateway and dashboard, then run the simulator from a second terminal.
+
+```zsh
+pnpm dev
+```
+
+```zsh
+pnpm phone:sim
+open http://127.0.0.1:3100/calls
+pnpm measure:m3 --mode real
+```
+
+The simulator waits for the disclosure and greeting to play, streams `sim/audio/haircut-request.wav`, acknowledges playback marks, then prints the saved call's local URL. The clip was generated with macOS `say`. The call is listed as `phone`, with a masked synthetic caller number and an audio player on the call detail page. Use `--mode fake` for measurements after a fake run. Phone results go to `results/m3-phone-turns-TIMESTAMP.json`.
+
+Local WAV files are private to the user running the gateway and are gitignored. `RECORDINGS_DIR` is relative to the repo root unless set to an absolute path. To use S3-compatible storage, select `PARLEY_RECORDINGS=s3` and set `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY`. Both the gateway and the dashboard use this configuration. `MAX_CALL_SECONDS` defaults to 300 and includes the short goodbye.
+
+### Optional Twilio setup — needs a paid Twilio account
+
+A real phone call is deferred to a later milestone. These steps require an owned, voice-capable number on a paid account. See [ADR 0004](docs/adr/0004-phone-line-local.md).
+
+1. Download the Apple Silicon `cloudflared` binary using [Cloudflare's macOS instructions](https://developers.cloudflare.com/tunnel/downloads/). Start a quick tunnel to the local gateway and keep the terminal open.
+
+```zsh
+cloudflared tunnel --url http://localhost:8788
+```
+
+2. Set `PUBLIC_BASE_URL` in `.env` to the printed HTTPS origin. Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, and `TWILIO_STREAM_TOKEN_SECRET`. Keep `PARLEY_SMS=fake` and start or restart `pnpm dev`.
+3. Link the owned number to the new tunnel URL. The quick tunnel URL changes on restart.
+
+```zsh
+pnpm phone:link
+```
+
+4. Call the linked number and find the call and recording at `http://127.0.0.1:3100/calls`. Stop the quick tunnel after testing.
 
 ## Simulator
 
@@ -121,7 +143,10 @@ uv run parley-sim health
 | `pnpm db:up` / `pnpm db:down` | Start or stop Postgres in Docker |
 | `pnpm db:migrate` | Apply SQL migrations |
 | `pnpm db:seed` | Create the demo tenant (safe to repeat) |
-| `pnpm measure:m1` | Write a results JSON from stored real-mode browser turns (with tool time) |
+| `pnpm measure:m1` | Export stored agent timings for `--channel browser\|phone\|all` (default all) |
+| `pnpm measure:m3` | Export stored phone-channel timings |
+| `pnpm phone:sim` | Run a local Twilio media simulation with the speech fixture |
+| `pnpm phone:link` | Point an owned Twilio number at the configured webhook (paid account) |
 
 ## Ports
 

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { type Db, eq, schema, sql } from "@parley/db";
+import { and, type Db, eq, schema, sql } from "@parley/db";
 import type { BargeInSource, EndReason, EotTrigger, TurnTimings } from "@parley/shared";
 
 // Persistence for calls and turns. The Postgres store is used for real
@@ -12,6 +12,11 @@ export interface NewCall {
   tenantId: string;
   channel: "browser" | "phone" | "sim";
   providers: schema.CallProviders;
+}
+
+export interface NewPhoneCall extends Omit<NewCall, "channel"> {
+  providerCallId: string;
+  callerPhone: string | null;
 }
 
 export interface TurnRecord {
@@ -40,6 +45,8 @@ export interface TurnRecord {
 
 export interface TurnStore {
   createCall(call: NewCall): Promise<string>;
+  /** The first stream owns the call and its turns. Retries get the existing ID. */
+  claimPhoneCall(call: NewPhoneCall): Promise<{ id: string; claimed: boolean }>;
   saveTurn(turn: TurnRecord): Promise<void>;
   /**
    * Mark the call ended and set its outcome: booked if it has a confirmed
@@ -61,6 +68,23 @@ export class PgTurnStore implements TurnStore {
       .returning({ id: schema.calls.id });
     if (!row) throw new Error("insert into calls returned no row");
     return row.id;
+  }
+
+  async claimPhoneCall(call: NewPhoneCall): Promise<{ id: string; claimed: boolean }> {
+    const c = schema.calls;
+    const [inserted] = await this.db
+      .insert(c)
+      .values({ ...call, channel: "phone" })
+      .onConflictDoNothing({ target: c.providerCallId })
+      .returning({ id: c.id });
+    if (inserted) return { id: inserted.id, claimed: true };
+
+    const [existing] = await this.db
+      .select({ id: c.id })
+      .from(c)
+      .where(and(eq(c.providerCallId, call.providerCallId), eq(c.tenantId, call.tenantId)));
+    if (!existing) throw new Error("could not resolve existing phone call");
+    return { id: existing.id, claimed: false };
   }
 
   async saveTurn(turn: TurnRecord): Promise<void> {
@@ -105,13 +129,28 @@ export class PgTurnStore implements TurnStore {
 }
 
 export class MemoryTurnStore implements TurnStore {
-  readonly calls = new Map<string, NewCall & { status: CallStatus; outcome?: CallOutcome }>();
+  readonly calls = new Map<
+    string,
+    NewCall & Partial<NewPhoneCall> & { status: CallStatus; outcome?: CallOutcome }
+  >();
   readonly turns: TurnRecord[] = [];
 
   async createCall(call: NewCall): Promise<string> {
     const id = randomUUID();
     this.calls.set(id, { ...call, status: "in_progress" });
     return id;
+  }
+
+  async claimPhoneCall(call: NewPhoneCall): Promise<{ id: string; claimed: boolean }> {
+    for (const [id, existing] of this.calls) {
+      if (existing.providerCallId !== call.providerCallId) continue;
+      if (existing.tenantId !== call.tenantId)
+        throw new Error("could not resolve existing phone call");
+      return { id, claimed: false };
+    }
+    const id = randomUUID();
+    this.calls.set(id, { ...call, channel: "phone", status: "in_progress" });
+    return { id, claimed: true };
   }
 
   async saveTurn(turn: TurnRecord): Promise<void> {

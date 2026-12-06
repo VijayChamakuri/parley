@@ -1,4 +1,4 @@
-import { AUDIO_CHANNELS, AUDIO_SAMPLE_RATE } from "@parley/shared";
+import { AUDIO_CHANNELS, type AudioFormat, audioSampleRate } from "@parley/shared";
 import WebSocket from "ws";
 import { EndOfTurnGate, wallClock } from "./end-of-turn";
 import type { AsrEvents, AsrProvider, AsrStream } from "./types";
@@ -12,8 +12,6 @@ import type { AsrEvents, AsrProvider, AsrStream } from "./types";
 
 const URL_BASE = "wss://api.deepgram.com/v1/listen";
 const KEEPALIVE_MS = 5000;
-/** Audio buffered while the socket is still connecting: 5 s of 16 kHz s16le. */
-const MAX_PENDING_BYTES = AUDIO_SAMPLE_RATE * 2 * 5;
 
 export interface DeepgramOptions {
   apiKey: string;
@@ -31,8 +29,8 @@ export class DeepgramAsr implements AsrProvider {
 
   constructor(private readonly options: DeepgramOptions) {}
 
-  start(events: AsrEvents): AsrStream {
-    return new DeepgramStream(events, this.options);
+  start(events: AsrEvents, format: AudioFormat): AsrStream {
+    return new DeepgramStream(events, this.options, format);
   }
 }
 
@@ -55,6 +53,7 @@ class DeepgramStream implements AsrStream {
   private readonly ws: WebSocket;
   private pending: Uint8Array[] = [];
   private pendingBytes = 0;
+  private readonly maxPendingBytes: number;
   private readonly keepAlive: NodeJS.Timeout;
   private readonly gate: EndOfTurnGate;
   private lastWordEndS: number | undefined;
@@ -63,7 +62,9 @@ class DeepgramStream implements AsrStream {
   constructor(
     private readonly events: AsrEvents,
     options: DeepgramOptions,
+    format: AudioFormat,
   ) {
+    this.maxPendingBytes = audioSampleRate(format) * (format === "mulaw8k" ? 1 : 2) * 5;
     this.gate = new EndOfTurnGate(options.endOfTurnSilenceMs, wallClock, (trigger) =>
       this.events.onEndOfTurn({
         speechEndAudioOffsetMs:
@@ -73,8 +74,8 @@ class DeepgramStream implements AsrStream {
     );
     const params = new URLSearchParams({
       model: options.model,
-      encoding: "linear16",
-      sample_rate: String(AUDIO_SAMPLE_RATE),
+      encoding: format === "mulaw8k" ? "mulaw" : "linear16",
+      sample_rate: String(audioSampleRate(format)),
       channels: String(AUDIO_CHANNELS),
       interim_results: "true",
       endpointing: String(options.endpointingMs ?? 300),
@@ -108,7 +109,7 @@ class DeepgramStream implements AsrStream {
     if (this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(pcm);
     } else if (this.ws.readyState === WebSocket.CONNECTING) {
-      if (this.pendingBytes + pcm.byteLength > MAX_PENDING_BYTES) return;
+      if (this.pendingBytes + pcm.byteLength > this.maxPendingBytes) return;
       this.pending.push(Uint8Array.from(pcm));
       this.pendingBytes += pcm.byteLength;
     }

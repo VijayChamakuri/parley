@@ -30,6 +30,7 @@ export default async function CallsPage() {
               <tr>
                 <th className="px-4 py-3 font-medium">Started</th>
                 <th className="px-4 py-3 font-medium">Channel</th>
+                <th className="px-4 py-3 font-medium">Caller</th>
                 <th className="px-4 py-3 font-medium">Duration</th>
                 <th className="px-4 py-3 font-medium">Turns</th>
                 <th className="px-4 py-3 font-medium">Outcome</th>
@@ -49,6 +50,9 @@ export default async function CallsPage() {
                       </Link>
                     </td>
                     <td className="px-4 py-3 text-zinc-600 dark:text-zinc-400">{c.channel}</td>
+                    <td className="px-4 py-3 tabular-nums">
+                      {c.callerLastFour ? `•••• ${c.callerLastFour}` : "—"}
+                    </td>
                     <td className="px-4 py-3 tabular-nums">{formatDuration(c.durationMs)}</td>
                     <td className="px-4 py-3 tabular-nums">{c.turnCount}</td>
                     <td className="px-4 py-3">

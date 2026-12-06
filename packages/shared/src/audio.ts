@@ -10,6 +10,19 @@ export const FRAME_KIND_AUDIO = 0x01;
 
 export const BYTES_PER_SAMPLE = 2;
 
+export type AudioFormat = "pcm16k" | "mulaw8k";
+export const MULAW_SAMPLE_RATE = 8000;
+export const MULAW_FRAME_BYTES = MULAW_SAMPLE_RATE / 50;
+export const MULAW_SILENCE = 0xff;
+
+export function audioSampleRate(format: AudioFormat): number {
+  return format === "mulaw8k" ? MULAW_SAMPLE_RATE : AUDIO_SAMPLE_RATE;
+}
+
+export function audioDurationMs(format: AudioFormat, byteLength: number): number {
+  return format === "mulaw8k" ? (byteLength * 1000) / MULAW_SAMPLE_RATE : pcmDurationMs(byteLength);
+}
+
 /** Largest PCM payload in one frame: 250 ms of 16 kHz mono s16le. */
 export const MAX_AUDIO_PAYLOAD_BYTES = (AUDIO_SAMPLE_RATE * AUDIO_CHANNELS * BYTES_PER_SAMPLE) / 4;
 

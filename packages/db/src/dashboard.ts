@@ -22,6 +22,7 @@ export interface CallSummary {
   endedAt: Date | null;
   durationMs: number | null;
   turnCount: number;
+  callerLastFour: string | null;
 }
 
 export interface TurnView {
@@ -64,11 +65,32 @@ export interface SmsView {
   createdAt: Date;
 }
 
+export interface RecordingView {
+  storage: "local" | "s3";
+  storageKey: string;
+  bytes: number;
+  durationMs: number;
+}
+
+export async function getRecording(
+  sql: Sql,
+  tenantId: string,
+  callId: string,
+): Promise<RecordingView | null> {
+  if (!UUID.test(callId)) return null;
+  const [row] = await sql<RecordingView[]>`
+    select r.storage, r.storage_key as "storageKey", r.bytes, r.duration_ms as "durationMs"
+    from recordings r join calls c on c.id = r.call_id and c.tenant_id = r.tenant_id
+    where c.tenant_id = ${tenantId} and c.id = ${callId} and r.format = 'wav'`;
+  return row ?? null;
+}
+
 export interface CallDetail {
   call: CallSummary & { providers: unknown };
   turns: TurnView[];
   bookings: BookingView[];
   sms: SmsView[];
+  recording: RecordingView | null;
 }
 
 export async function getTenantInfo(sql: Sql, tenantId: string): Promise<TenantInfo | null> {
@@ -81,6 +103,7 @@ export async function getTenantInfo(sql: Sql, tenantId: string): Promise<TenantI
 export async function listCalls(sql: Sql, tenantId: string, limit = 100): Promise<CallSummary[]> {
   return sql<CallSummary[]>`
     select c.id, c.channel, c.status, c.outcome,
+           right(c.caller_phone, 4) as "callerLastFour",
            c.started_at as "startedAt", c.ended_at as "endedAt",
            (extract(epoch from c.ended_at - c.started_at) * 1000)::int as "durationMs",
            (select count(*)::int from turns t where t.call_id = c.id and t.tenant_id = c.tenant_id) as "turnCount"
@@ -99,6 +122,7 @@ export async function getCallDetail(
   if (!UUID.test(callId)) return null;
   const [call] = await sql<(CallSummary & { providers: unknown })[]>`
     select c.id, c.channel, c.status, c.outcome, c.providers,
+           right(c.caller_phone, 4) as "callerLastFour",
            c.started_at as "startedAt", c.ended_at as "endedAt",
            (extract(epoch from c.ended_at - c.started_at) * 1000)::int as "durationMs",
            (select count(*)::int from turns t where t.call_id = c.id and t.tenant_id = c.tenant_id) as "turnCount"
@@ -131,7 +155,8 @@ export async function getCallDetail(
     join bookings b on b.id = s.booking_id and b.tenant_id = s.tenant_id
     where s.tenant_id = ${tenantId} and b.call_id = ${callId}
     order by s.created_at`;
-  return { call, turns: [...turns], bookings: [...bookings], sms: [...sms] };
+  const recording = await getRecording(sql, tenantId, callId);
+  return { call, turns: [...turns], bookings: [...bookings], sms: [...sms], recording };
 }
 
 /** Upcoming bookings soonest first; past bookings most recent first. */
