@@ -2,6 +2,7 @@ import { createSql, loadRootEnv } from "@parley/db";
 import { buildApp } from "./app";
 import { ConfigError, loadConfig } from "./config";
 import { createLogger } from "./logger";
+import { Telemetry } from "./telemetry/otel";
 
 loadRootEnv();
 
@@ -18,15 +19,36 @@ try {
 
 const logger = createLogger(config.LOG_LEVEL);
 const sql = createSql(config.DATABASE_URL_APP);
-const app = await buildApp({ config, sql, logger });
+const telemetry = Telemetry.create(config);
+if (telemetry.enabled) {
+  logger.info({ endpoint: config.OTEL_EXPORTER_OTLP_ENDPOINT }, "OpenTelemetry export on");
+}
+const app = await buildApp({ config, sql, logger, telemetry });
 
-let closing = false;
+// Graceful drain (M6, ADR 0011): the first SIGTERM or SIGINT stops new calls
+// (readyz 503, phone calls to voicemail, browser sessions refused), lets
+// active calls finish for DRAIN_TIMEOUT_MS, says the goodbye line on any still
+// open, waits for recordings and call rows, then exits 0. A second signal
+// exits at once with status 1.
+let draining = false;
 async function shutdown(signal: string) {
-  if (closing) return;
-  closing = true;
-  logger.info({ signal }, "shutting down");
-  await app.close();
-  await sql.end({ timeout: 5 });
+  if (draining) {
+    logger.warn({ signal }, "second signal: exiting now");
+    process.exit(1);
+  }
+  draining = true;
+  telemetry.drainStarted();
+  logger.info({ signal, drainTimeoutMs: config.DRAIN_TIMEOUT_MS }, "shutting down");
+  try {
+    const result = await app.lifecycle.drain(config.DRAIN_TIMEOUT_MS, app.log);
+    logger.info(result, "drained");
+    await app.close();
+    await sql.end({ timeout: 5 });
+    await telemetry.shutdown();
+  } catch (error) {
+    logger.error({ err: (error as Error).message }, "drain failed");
+    process.exit(1);
+  }
   process.exit(0);
 }
 process.on("SIGINT", () => void shutdown("SIGINT"));

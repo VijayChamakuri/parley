@@ -57,6 +57,27 @@ export const TOOL_NAMES = [
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
+// Call-control tools (M6, ADR 0011): offered on phone calls only. The call
+// session acts on them itself (hand-off or voicemail) instead of running them
+// as data tools.
+
+export const transferToHumanInputSchema = z.object({
+  reason: z
+    .string()
+    .min(1)
+    .max(160)
+    .describe("One short line for the staff member: what the caller needs. No phone numbers."),
+});
+
+export const leaveVoicemailInputSchema = z.object({});
+
+export const CONTROL_TOOL_NAMES = ["transfer_to_human", "leave_voicemail"] as const;
+export type ControlToolName = (typeof CONTROL_TOOL_NAMES)[number];
+
+export function isControlTool(name: string): name is ControlToolName {
+  return (CONTROL_TOOL_NAMES as readonly string[]).includes(name);
+}
+
 export type CheckAvailabilityInput = z.infer<typeof checkAvailabilityInputSchema>;
 export type BookAppointmentInput = z.infer<typeof bookAppointmentInputSchema>;
 export type SendSmsConfirmationInput = z.infer<typeof sendSmsConfirmationInputSchema>;

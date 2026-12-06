@@ -79,6 +79,7 @@ export async function fakeSubscriptionAction(form: FormData): Promise<void> {
     status: cancel ? "canceled" : "active",
     customerId: null,
     userId: session.userId,
+    eventCreatedAt: new Date(),
   });
   redirect(`/billing?checkout=${cancel ? "cancelled" : "success"}`);
 }

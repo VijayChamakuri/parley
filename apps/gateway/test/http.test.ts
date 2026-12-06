@@ -30,6 +30,9 @@ describe("http endpoints", () => {
       database: "ok",
       bench: false,
       calendar_date: null,
+      draining: false,
+      active_calls: 0,
+      max_concurrent_calls: 20,
     });
   });
 
@@ -42,8 +45,20 @@ describe("http endpoints", () => {
       service: "parley-gateway",
       status: "unavailable",
       database: "unreachable",
+      draining: false,
+      active_calls: 0,
+      max_concurrent_calls: 20,
     });
     expect(res.body).not.toContain("unused");
+  });
+
+  it("GET /readyz returns 503 with draining: true while the gateway drains (M6)", async () => {
+    const t = await makeApp();
+    close = t.close;
+    t.app.lifecycle.draining = true;
+    const res = await t.app.inject({ method: "GET", url: "/readyz" });
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toMatchObject({ status: "draining", draining: true, active_calls: 0 });
   });
 
   it("allows the web origin via CORS", async () => {

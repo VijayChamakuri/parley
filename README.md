@@ -4,6 +4,8 @@ Parley is a real-time AI voice receptionist for small service businesses. It han
 
 ## Status
 
+**M6 hardens Parley for a pilot.** A caller can ask for a person and is transferred to the business's number, or can leave a voicemail. When a speech or model provider drops, the gateway reconnects, or says a short fallback line and offers voicemail instead of going silent. A restart drains calls gracefully, calls past the capacity limit go to voicemail, `pnpm load` measures how many concurrent calls one gateway handles with fake providers, and local OpenTelemetry dashboards and a `/status` page show what the gateway is doing. See [ADR 0011](docs/adr/0011-pilot-hardening.md). Everything runs locally at no cost; no real phone call was made.
+
 **M5 makes it safe for more than one business.** The dashboard needs a login. Postgres row-level security keeps each business's calls, bookings and recordings to itself, and tests check it table by table. Logs and the dashboard mask personal data, an audit log records who saw or changed what, old calls are purged on a per-business schedule, the recording disclosure is per business, and billing runs in Stripe test mode only. See [ADR 0010](docs/adr/0010-tenancy-and-compliance.md).
 
 **M4 adds scripted voice evaluations.** The Python simulator replays booking, availability, interruption, pause, noise, and hang-up scenarios over the local phone transport. CI scores the scenarios with fakes, and [BENCHMARKS.md](BENCHMARKS.md) is generated from committed real-mode reports. The latest real run, real-06, passed 20/20 with turn latency p50 2256 ms and p95 2969 ms (n = 42), on a pinned bench date of 2026-12-09.
@@ -45,6 +47,8 @@ open http://127.0.0.1:3100
 ```
 
 Both curls should print JSON containing `"service":"parley-gateway"`. Stop `pnpm dev` with Ctrl+C, then stop Postgres with `pnpm db:down`.
+
+**Upgrading an existing `.env` (M6):** copy the new `MAX_CONCURRENT_CALLS` through `OTEL_SERVICE_NAME` block from `.env.example` too. The defaults are safe. Set `TALK_TOKEN_SECRET` (`openssl rand -hex 32`) so `/talk` runs as your tenant instead of the demo tenant.
 
 **Upgrading an existing `.env` (M5):** `cp -n` does not overwrite it, so copy these lines from `.env.example` into it, then run `pnpm db:migrate` again: `POSTGRES_APP_PASSWORD`, `DATABASE_URL_APP` and, for a demo login, `DEMO_OWNER_PASSWORD` (12 characters or more). The gateway refuses to start without `DATABASE_URL_APP`.
 
@@ -195,6 +199,37 @@ The run deletes older calls with their transcripts, recordings (rows and files) 
 
 With the `STRIPE_*` variables empty (the default), billing uses a fake provider: **Billing → Upgrade to pro** opens a local fake checkout that marks the business as pro, with an audit row. To try Stripe's own test checkout, set `STRIPE_SECRET_KEY` to a test key (`sk_test_...`), `STRIPE_PRICE_ID_PRO` to a test price and, for the webhook at `/api/stripe/webhook`, `STRIPE_WEBHOOK_SECRET`. The web app refuses to start with a live key. Call minutes per month are shown on the Billing page and not sent to Stripe.
 
+## Load test (capacity)
+
+```
+pnpm load --run-id LOAD_RUN_ID
+```
+
+This starts a bench gateway with fake providers on port 18789 and drives synthetic phone callers over the Twilio media protocol in real time. It steps through 1, 5, 10, 20, 40, 60, 80 and 100 concurrent calls, three turns each, and writes `results/m6-load-LOAD_RUN_ID.json`. That file records:
+
+- calls completed and failed;
+- turn latency p50 and p95;
+- event-loop lag, CPU and memory per step;
+- your machine and the commit.
+
+Capacity is the highest step with no failed call, p95 within 250 ms of the 1-call step, and event-loop lag p99 at most 50 ms ([ADR 0011](docs/adr/0011-pilot-hardening.md)). If every step passes, the result is a lower bound: the JSON sets `capacity_is_lower_bound: true` and `BENCHMARKS.md` says "at least N concurrent calls". Add higher steps (`--steps 1,50,100,150,200`) to find the actual limit.
+
+It measures the gateway alone, not provider rate limits or real telephony. A run id that already has a results file is refused before anything starts. `--steps 1,5,10` and `--turns 2` shorten the run. Commit the JSON from your own machine, then run `pnpm bench:md` to fill the capacity section of [BENCHMARKS.md](BENCHMARKS.md).
+
+## Observability and status
+
+```
+pnpm obs:up
+open http://localhost:3300
+pnpm obs:down
+```
+
+- **The stack:** `pnpm obs:up` starts an OpenTelemetry collector (127.0.0.1:14317 and 14318), Prometheus (9091), Tempo (3201) and Grafana (3300), with a provisioned "Parley gateway" dashboard: turn latency by stage, active calls, failures, voicemails, transfers and drains.
+- **Exporting:** start the gateway with `OTEL_ENABLED=true` to export spans and metrics. They carry ids and stages only, never caller words or numbers.
+- **Stopping:** `pnpm obs:down` stops the four containers and leaves Postgres running.
+- **Status page:** `http://localhost:3100/status` is public, with no login. It shows whether the gateway is ready or draining, the active call count, and when the last bench and load reports were committed.
+- **Draining:** stopping the gateway (Ctrl+C or SIGTERM) drains it. New phone calls go to voicemail, browser sessions are refused, and active calls get `DRAIN_TIMEOUT_MS` (30 s) before a goodbye line. A second Ctrl+C exits at once.
+
 ## Scripts
 
 | Command | What it does |
@@ -214,6 +249,8 @@ With the `STRIPE_*` variables empty (the default), billing uses a fake provider:
 | `pnpm phone:sim` | Run a local Twilio media simulation with the speech fixture |
 | `pnpm phone:link` | Point an owned Twilio number at the configured webhook (paid account) |
 | `pnpm bench --run-id RUN_ID` | Start a bench gateway, replay all scenarios (fake by default) and score them |
+| `pnpm load --run-id RUN_ID` | Step synthetic phone callers up against a fake-provider gateway and record capacity |
+| `pnpm obs:up` / `pnpm obs:down` | Start or stop the local collector, Prometheus, Tempo and Grafana |
 | `pnpm bench:report --run RUN_ID` | Score a saved simulator run against Postgres |
 | `pnpm bench:md` | Regenerate benchmarks and charts from committed real reports |
 | `pnpm sim:voices --dry-run` | Count caller TTS characters needed for missing WAVs |
@@ -228,10 +265,12 @@ Parley avoids common default ports so it can run beside other local stacks. It n
 | Gateway | 8788 |
 | Web | 3100 |
 | Redis (reserved) | 6380 |
-| OTel collector (reserved) | 14317, 14318 |
-| Grafana (reserved) | 3300 |
-| Prometheus (reserved) | 9091 |
-| Tempo (reserved) | 3201 |
+| OTel collector (`pnpm obs:up`) | 14317, 14318 |
+| Grafana (`pnpm obs:up`) | 3300 |
+| Prometheus (`pnpm obs:up`) | 9091 |
+| Tempo (`pnpm obs:up`) | 3201 |
+| Bench gateway (`pnpm bench`) | 18788 |
+| Load gateway (`pnpm load`) | 18789 |
 
 ## Repo layout
 

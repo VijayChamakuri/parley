@@ -1,4 +1,9 @@
-import { normalizePhone, TWILIO_MEDIA_PATH, twilioVoiceFormSchema } from "@parley/shared";
+import {
+  normalizePhone,
+  TWILIO_MEDIA_PATH,
+  twilioVoiceFormSchema,
+  UNKNOWN_NUMBER_LINE,
+} from "@parley/shared";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { PhoneConfig } from "../config";
 import { validTwilioSignature } from "./signature";
@@ -16,8 +21,11 @@ function parameter(name: string, value: string): string {
   return `<Parameter name="${name}" value="${value.replace(/[&<>"']/g, (c) => XML_ENTITIES[c] ?? c)}"/>`;
 }
 
-/** The tenant that owns a dialled number (M5); the gateway falls back to the demo tenant. */
-export type ResolveTenant = (dialled: string | null) => Promise<string>;
+/**
+ * The tenant that owns a dialled number (M5), or null for a number no tenant
+ * owns, which is rejected (M6).
+ */
+export type ResolveTenant = (dialled: string | null) => Promise<string | null>;
 
 export async function handleTwilioVoice(
   req: FastifyRequest,
@@ -49,6 +57,15 @@ export async function handleTwilioVoice(
   const { CallSid, From, To } = parsed.data;
   const callerPhone = normalizePhone(From);
   const tenantId = await resolveTenant(To ? normalizePhone(To) : null);
+  if (tenantId === null) {
+    // M6: a short spoken line and a hang-up; no stream, no call row.
+    return reply
+      .type("text/xml; charset=utf-8")
+      .header("Cache-Control", "no-store")
+      .send(
+        `<?xml version="1.0" encoding="UTF-8"?><Response><Say>${UNKNOWN_NUMBER_LINE}</Say><Hangup/></Response>`,
+      );
+  }
   const token = createStreamToken(
     CallSid,
     callerPhone,

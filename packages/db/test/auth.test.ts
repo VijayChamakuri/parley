@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { audit, listAudit } from "../src/audit";
 import {
   createUser,
+  emailHash,
   endSession,
   hashPassword,
   LOGIN_MAX_FAILURES,
@@ -128,6 +129,25 @@ describe("login, sessions and logout (as parley_app)", () => {
     // 15 minutes after the failures, the right password works again.
     const later = await login(app, email, PASSWORD, new Date(t0.getTime() + 16 * 60_000));
     expect(later.ok).toBe(true);
+  });
+
+  it("holds the limit under parallel attempts: at most 5 failures are counted (M6)", async () => {
+    await createUser(owner, {
+      tenantId: otherTenant,
+      email: "parallel@other.test",
+      password: PASSWORD,
+      role: "staff",
+    });
+    const t0 = new Date("2026-12-06T10:00:00Z");
+    const results = await Promise.all(
+      Array.from({ length: 12 }, () => login(app, "parallel@other.test", "a wrong password", t0)),
+    );
+    const reasons = results.map((r) => (r.ok ? "ok" : r.reason));
+    expect(reasons.filter((r) => r === "invalid")).toHaveLength(LOGIN_MAX_FAILURES);
+    expect(reasons.filter((r) => r === "rate_limited")).toHaveLength(12 - LOGIN_MAX_FAILURES);
+    const [row] = await owner<{ n: number }[]>`
+      select count(*)::int as n from login_failures where email_hash = ${emailHash("parallel@other.test")}`;
+    expect(row?.n).toBe(LOGIN_MAX_FAILURES);
   });
 
   it("counts failures for unknown emails too, without auditing them anywhere", async () => {

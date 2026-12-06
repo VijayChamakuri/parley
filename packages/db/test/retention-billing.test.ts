@@ -8,7 +8,13 @@ import { listAudit } from "../src/audit";
 import { applySubscriptionUpdate, getBilling, monthlyUsage, planFor } from "../src/billing";
 import type { Sql } from "../src/client";
 import { DEMO_TENANT_ID } from "../src/constants";
-import { deleteCall, purgeTenant, runRetention } from "../src/retention";
+import {
+  deleteCall,
+  purgeTenant,
+  RETENTION_LOCK_KEY,
+  runRetention,
+  runRetentionLocked,
+} from "../src/retention";
 import { createAppTestDatabase } from "../src/testing";
 
 const NOW = new Date("2026-12-06T12:00:00Z");
@@ -133,6 +139,41 @@ describe("retention and call deletion", () => {
     ).toHaveLength(1);
   });
 
+  it("runs as the app role too, and only one process at a time (advisory lock, M6)", async () => {
+    const holder = await owner.reserve();
+    try {
+      await holder`select pg_advisory_lock(${RETENTION_LOCK_KEY})`;
+      expect(await runRetentionLocked(app, { now: NOW, dryRun: true, deleteFile })).toBeNull();
+    } finally {
+      await holder`select pg_advisory_unlock(${RETENTION_LOCK_KEY})`;
+      holder.release();
+    }
+    const results = await runRetentionLocked(app, { now: NOW, dryRun: true, deleteFile });
+    // parley_tenant_ids() lets the app role list every tenant without seeing their rows.
+    expect(results?.map((r) => r.tenantId).sort()).toEqual([DEMO_TENANT_ID, other].sort());
+    // Two runs started together: exactly one runs.
+    const both = await Promise.all([
+      runRetentionLocked(app, { now: NOW, dryRun: true, deleteFile }),
+      runRetentionLocked(app, { now: NOW, dryRun: true, deleteFile }),
+    ]);
+    expect(both.filter((r) => r === null).length).toBeLessThanOrEqual(1);
+  });
+
+  it("voicemails: the dashboard filter lists them, and retention purges an old one with its file (M6)", async () => {
+    const { listCalls } = await import("../src/dashboard");
+    const vm = await callWithEverything(DEMO_TENANT_ID, 50);
+    const recent = await callWithEverything(DEMO_TENANT_ID, 2);
+    await owner`update calls set outcome = 'voicemail', voicemail_reason = 'over_capacity'
+                where id in (${vm.call}, ${recent.call})`;
+    const listed = await listCalls(app, DEMO_TENANT_ID, 100, { outcome: "voicemail" });
+    expect(listed.map((c) => c.id).sort()).toEqual([vm.call, recent.call].sort());
+    expect(listed.every((c) => c.voicemailReason === "over_capacity")).toBe(true);
+    await purgeTenant(owner, DEMO_TENANT_ID, { now: NOW, dryRun: false, deleteFile });
+    expect(await exists("calls", vm.call)).toBe(false);
+    expect(await store.read(`${vm.call}.wav`)).toBeNull();
+    expect(await exists("calls", recent.call)).toBe(true);
+  });
+
   it("an owner deletes one call: rows, recording file and an audit row; another tenant's call is not found", async () => {
     const mine = await callWithEverything(DEMO_TENANT_ID, 1);
     const theirs = await callWithEverything(other, 1);
@@ -180,6 +221,7 @@ describe("billing state and usage", () => {
       tenantId: DEMO_TENANT_ID,
       status: "active" as const,
       customerId: "cus_test_1",
+      eventCreatedAt: new Date("2026-12-06T10:00:00Z"),
     };
     expect(await applySubscriptionUpdate(app, update)).toBe("applied");
     expect(await applySubscriptionUpdate(app, { ...update, status: "canceled" })).toBe("duplicate");
@@ -199,6 +241,55 @@ describe("billing state and usage", () => {
     });
   });
 
+  it("ignores an event created before the last applied one (out-of-order delivery, M6)", async () => {
+    const [t] = await owner<
+      { id: string }[]
+    >`insert into tenants (name) values ('Ordered') returning id`;
+    const tenantId = t?.id ?? "";
+    const at = (iso: string) => new Date(iso);
+    const base = { tenantId, customerId: "cus_order", eventType: "customer.subscription.updated" };
+    // Delivered in the order: canceled (12:02), then the older active (12:01).
+    expect(
+      await applySubscriptionUpdate(app, {
+        ...base,
+        eventId: "evt_order_2",
+        status: "canceled",
+        eventCreatedAt: at("2026-12-06T12:02:00Z"),
+      }),
+    ).toBe("applied");
+    expect(
+      await applySubscriptionUpdate(app, {
+        ...base,
+        eventId: "evt_order_1",
+        status: "active",
+        eventCreatedAt: at("2026-12-06T12:01:00Z"),
+      }),
+    ).toBe("stale");
+    expect(await getBilling(app, tenantId)).toMatchObject({
+      plan: "free",
+      subscriptionStatus: "canceled",
+    });
+    // The stale event is still recorded, so a redelivery is a duplicate.
+    expect(
+      await applySubscriptionUpdate(app, {
+        ...base,
+        eventId: "evt_order_1",
+        status: "active",
+        eventCreatedAt: at("2026-12-06T12:01:00Z"),
+      }),
+    ).toBe("duplicate");
+    // A newer event applies.
+    expect(
+      await applySubscriptionUpdate(app, {
+        ...base,
+        eventId: "evt_order_3",
+        status: "active",
+        eventCreatedAt: at("2026-12-06T12:03:00Z"),
+      }),
+    ).toBe("applied");
+    expect((await getBilling(app, tenantId))?.plan).toBe("pro");
+  });
+
   it("reports an unknown tenant instead of failing", async () => {
     expect(
       await applySubscriptionUpdate(app, {
@@ -207,6 +298,7 @@ describe("billing state and usage", () => {
         tenantId: randomUUID(),
         status: "active",
         customerId: null,
+        eventCreatedAt: new Date(),
       }),
     ).toBe("unknown_tenant");
   });

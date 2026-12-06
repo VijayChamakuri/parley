@@ -2,8 +2,10 @@ import {
   addDays,
   type BusinessConfig,
   bookAppointmentInputSchema,
+  type ControlToolName,
   checkAvailabilityInputSchema,
   findService,
+  leaveVoicemailInputSchema,
   localDate,
   localTime,
   minutesOf,
@@ -12,6 +14,7 @@ import {
   spokenDate,
   spokenTime,
   type ToolName,
+  transferToHumanInputSchema,
   WEEKDAY_NAMES,
   weekdayOf,
   zonedToUtc,
@@ -69,14 +72,35 @@ const TOOLS = {
   },
 } satisfies Record<ToolName, { schema: z.ZodType; description: string }>;
 
-export function toolDefinitions(): LlmToolDefinition[] {
-  return (Object.keys(TOOLS) as ToolName[]).map((name) => {
-    const { $schema: _ignored, ...inputSchema } = z.toJSONSchema(TOOLS[name].schema) as Record<
-      string,
-      unknown
-    >;
-    return { name, description: TOOLS[name].description, inputSchema };
-  });
+/** Call-control tools (M6): the call session acts on these itself, on phone calls only. */
+const CONTROL_TOOLS = {
+  transfer_to_human: {
+    schema: transferToHumanInputSchema,
+    description:
+      "Hand the call to a person at the business. Use when the caller asks for a person. If nobody is available the caller can leave a message.",
+  },
+  leave_voicemail: {
+    schema: leaveVoicemailInputSchema,
+    description: "Let the caller leave a voicemail message. Use when they ask to leave a message.",
+  },
+} satisfies Record<ControlToolName, { schema: z.ZodType; description: string }>;
+
+function definition(name: string, schema: z.ZodType, description: string): LlmToolDefinition {
+  const { $schema: _ignored, ...inputSchema } = z.toJSONSchema(schema) as Record<string, unknown>;
+  return { name, description, inputSchema };
+}
+
+export function toolDefinitions(options: { control?: boolean } = {}): LlmToolDefinition[] {
+  const data = (Object.keys(TOOLS) as ToolName[]).map((name) =>
+    definition(name, TOOLS[name].schema, TOOLS[name].description),
+  );
+  if (!options.control) return data;
+  return [
+    ...data,
+    ...(Object.keys(CONTROL_TOOLS) as ControlToolName[]).map((name) =>
+      definition(name, CONTROL_TOOLS[name].schema, CONTROL_TOOLS[name].description),
+    ),
+  ];
 }
 
 const result = (ok: boolean, body: Record<string, unknown>): ToolResult => ({

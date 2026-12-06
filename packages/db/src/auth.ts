@@ -112,28 +112,39 @@ export async function login(
 ): Promise<LoginResult> {
   const key = emailHash(email);
   const since = new Date(now.getTime() - LOGIN_WINDOW_MS);
-  await sql`delete from login_failures where email_hash = ${key} and at < ${since}`;
-  const [{ failures } = { failures: 0 }] = await sql<{ failures: number }[]>`
-    select count(*)::int as failures from login_failures
-    where email_hash = ${key} and at >= ${since}`;
-  const [user] = await sql<
-    { id: string; tenant_id: string; password_hash: string; role: UserRole }[]
-  >`select id, tenant_id, password_hash, role from parley_login_lookup(${normalizeEmail(email)})`;
-
-  if (failures >= LOGIN_MAX_FAILURES) {
+  decoyHash ??= hashPassword(randomBytes(16).toString("hex"));
+  const decoy = await decoyHash;
+  // One transaction per attempt, serialized per email by an advisory lock
+  // (M6): count, check and record happen as one step, so parallel wrong
+  // guesses cannot slip past LOGIN_MAX_FAILURES.
+  const attempt = await sql.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+    await tx`delete from login_failures where email_hash = ${key} and at < ${since}`;
+    const [{ failures } = { failures: 0 }] = await tx<{ failures: number }[]>`
+      select count(*)::int as failures from login_failures
+      where email_hash = ${key} and at >= ${since}`;
+    const [user] = await tx<
+      { id: string; tenant_id: string; password_hash: string; role: UserRole }[]
+    >`select id, tenant_id, password_hash, role from parley_login_lookup(${normalizeEmail(email)})`;
+    if (failures >= LOGIN_MAX_FAILURES) return { user, outcome: "rate_limited" as const };
+    const valid = await verifyPassword(password, user?.password_hash ?? decoy);
+    if (!user || !valid) {
+      await tx`insert into login_failures (email_hash, at) values (${key}, ${now})`;
+      return { user, outcome: "invalid" as const };
+    }
+    await tx`delete from login_failures where email_hash = ${key}`;
+    return { user, outcome: "ok" as const };
+  });
+  const user = attempt.user;
+  if (attempt.outcome === "rate_limited") {
     if (user) await failureAudit(sql, user.tenant_id, user.id, "rate_limited");
     return { ok: false, reason: "rate_limited" };
   }
-
-  decoyHash ??= hashPassword(randomBytes(16).toString("hex"));
-  const valid = await verifyPassword(password, user?.password_hash ?? (await decoyHash));
-  if (!user || !valid) {
-    await sql`insert into login_failures (email_hash, at) values (${key}, ${now})`;
+  if (attempt.outcome === "invalid" || !user) {
     if (user) await failureAudit(sql, user.tenant_id, user.id, "bad_password");
     return { ok: false, reason: "invalid" };
   }
 
-  await sql`delete from login_failures where email_hash = ${key}`;
   const token = randomBytes(32).toString("base64url");
   const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
   const sessionId = await withTenantSql(sql, user.tenant_id, async (tx) => {

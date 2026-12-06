@@ -67,6 +67,13 @@ jobs:
         run: |
           export TWILIO_STREAM_TOKEN_SECRET="$(openssl rand -hex 32)"
           pnpm bench --run-id ci
+      - name: Small load test with fake providers (M6)
+        timeout-minutes: 5
+        env:
+          PARLEY_SMS: fake
+          PARLEY_RECORDINGS: local
+        # A tiny step plan only proves pnpm load works; CI never commits load numbers.
+        run: pnpm load --run-id ci --steps 1,2 --turns 2
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -74,6 +81,7 @@ jobs:
           path: |
             results/m4-sim-ci.json
             results/m4-bench-ci.json
+            results/m6-load-ci.json
           if-no-files-found: ignore
 
   python:

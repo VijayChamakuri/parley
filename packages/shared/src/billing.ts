@@ -57,6 +57,8 @@ export const stripeEventSchema = z.discriminatedUnion("type", [
     id: z.string().min(1),
     type: z.literal("checkout.session.completed"),
     livemode: z.literal(false),
+    /** Unix seconds when Stripe created the event. */
+    created: z.number().int().nonnegative(),
     data: z.object({
       object: z.object({
         client_reference_id: tenantId,
@@ -74,6 +76,7 @@ export const stripeEventSchema = z.discriminatedUnion("type", [
       "customer.subscription.deleted",
     ]),
     livemode: z.literal(false),
+    created: z.number().int().nonnegative(),
     data: z.object({
       object: z.object({
         customer: z.string().nullable(),
@@ -91,6 +94,8 @@ export interface BillingUpdate {
   tenantId: string;
   status: SubscriptionStatus;
   customerId: string | null;
+  /** When Stripe created the event; used to ignore out-of-order deliveries. */
+  eventCreatedAt: Date;
 }
 
 /** What a Stripe event changes, or null for an event Parley does not act on. */
@@ -104,6 +109,7 @@ export function billingUpdateFrom(event: StripeEvent): BillingUpdate | null {
       tenantId: s.client_reference_id,
       status: "active",
       customerId: s.customer,
+      eventCreatedAt: new Date(event.created * 1000),
     };
   }
   const sub = event.data.object;
@@ -113,5 +119,6 @@ export function billingUpdateFrom(event: StripeEvent): BillingUpdate | null {
     tenantId: sub.metadata.tenant_id,
     status: event.type === "customer.subscription.deleted" ? "canceled" : sub.status,
     customerId: sub.customer,
+    eventCreatedAt: new Date(event.created * 1000),
   };
 }
