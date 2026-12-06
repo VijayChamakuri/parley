@@ -1,4 +1,4 @@
-import { AUDIO_SAMPLE_RATE, type EotTrigger, pcmBytesToInt16 } from "@parley/shared";
+import { AUDIO_SAMPLE_RATE, type EotTrigger, pcmBytesToInt16, spokenTime } from "@parley/shared";
 import { EndOfTurnGate, type Schedule } from "./end-of-turn";
 import type {
   AsrEvents,
@@ -393,7 +393,7 @@ export function bookingDemoScript(request: LlmRequest): FakeLlmStep {
         }
         return {
           text: free.length
-            ? `Sorry, 10 AM is taken that day. The first opening is ${free[0]}. Would that work?`
+            ? `Sorry, 10 AM is taken that day. The first opening is ${spokenTime(free[0] ?? "")}. Would that work?`
             : "Sorry, there are no openings that day. Would another day work?",
         };
       }

@@ -536,10 +536,15 @@ export class CallSession {
           if (signal.aborted) return;
           if (turn.timings.t_llm_first_token === null) turn.timings.t_llm_first_token = this.now();
           if (event.type === "text") {
-            turn.text += event.text;
+            // A new round continues the same reply: keep a space between rounds.
+            const delta =
+              turn.roundText === "" && /\S$/.test(turn.text) && /^\S/.test(event.text)
+                ? ` ${event.text}`
+                : event.text;
+            turn.text += delta;
             turn.roundText += event.text;
-            this.send({ type: "agent.text", turnIdx: turn.idx, delta: event.text });
-            for (const sentence of splitter.push(event.text)) this.speak(turn, sentence);
+            this.send({ type: "agent.text", turnIdx: turn.idx, delta });
+            for (const sentence of splitter.push(delta)) this.speak(turn, sentence);
           } else if (event.type === "tool_use") {
             calls.push(event);
           } else if (event.type === "end") {
