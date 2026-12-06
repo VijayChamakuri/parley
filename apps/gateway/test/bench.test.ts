@@ -8,6 +8,7 @@ import {
   readCommittedBenchmarks,
   renderBenchmarkMarkdown,
 } from "../src/bench/markdown";
+import { offersAlternative } from "../src/bench/observed";
 import { readScenario } from "../src/bench/scenarios";
 import { type ObservedCall, scoreScenario, summarizeScores } from "../src/bench/score";
 import type { SimCall } from "../src/bench/sim-result";
@@ -173,4 +174,22 @@ it("keeps the HMAC format in sync with the Python fixture", () => {
   expect(
     createStreamToken(simulation.call_sid, "+13175550100", "unit-test-vector", 1700000000000),
   ).toBe("1700000060000.wnm2S-v9jONYbgrJueItKd89uidwFt9Rr-xdtecfUTc");
+});
+
+it.each([
+  "We're closed this Sunday, and we're also closed Mondays. Would Tuesday, December 8 at 10 AM work for you?",
+  "Does 11:30 work for you?",
+  "Can you do next Monday?",
+  "Would 10 A.M. work?",
+])("recognizes a specific alternate-slot question: %s", (line) => {
+  expect(offersAlternative(line)).toBe(true);
+});
+
+it.each([
+  "10 AM is free, shall I book it?",
+  "10 AM is available, shall I book it?",
+  "We're closed Sunday. Would that work for you?",
+  "Can you do a different time?",
+])("does not count an unspecified offer or booking confirmation: %s", (line) => {
+  expect(offersAlternative(line)).toBe(false);
 });

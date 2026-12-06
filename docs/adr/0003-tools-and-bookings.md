@@ -121,3 +121,7 @@ All of it shows on `/calls` and `/bookings`, offline and at no cost.
 - **Multi-tenant dashboards** (M5) need auth to choose the tenant; the query layer is already tenant-scoped.
 
 The booking exclusion constraint allows one confirmed booking per overlapping time slot per tenant. This models a one-chair shop. Multi-staff availability and per-staff capacity are future work.
+
+### Checking a specific start time
+
+When the caller provides an exact time, the agent passes `requested_start` to `check_availability`. The tool returns an explicit availability flag from the full list of free slots and, for an unavailable start, the closest alternatives on that date. It still returns the bounded daily list for callers who want to browse openings. An available time beyond that list is still eligible for a positive exact-time answer.

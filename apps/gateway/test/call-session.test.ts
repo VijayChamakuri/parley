@@ -46,6 +46,35 @@ describe("call session: normal turn", () => {
     );
   });
 
+  it("records a finished but empty provider reply as a provider error", async () => {
+    rig = await makeRig({ llm: { reply: () => "   " } });
+    const { session, transport, store } = rig;
+    callerTurn(session);
+    await waitFor(() => transport.timings().length === 1);
+    await session.idle();
+    expect(store.turns[1]).toMatchObject({ text: "", endReason: "provider_error" });
+    expect(transport.messages("error")[0]).toMatchObject({ code: "provider_error" });
+    expect(transport.audioFrames()).toBe(0);
+  });
+
+  it.each(["superseded", "call_ended"] as const)(
+    "records why an agent turn ended before speaking: %s",
+    async (reason) => {
+      rig = await makeRig({ llm: { firstTokenDelayMs: 1000 } });
+      const { session, store, llm } = rig;
+      callerTurn(session);
+      await waitFor(() => llm.requests.length === 1);
+      if (reason === "superseded") callerTurn(session);
+      else await session.end();
+      await session.idle();
+      expect(store.turns.find((turn) => turn.role === "agent")).toMatchObject({
+        text: "",
+        endReason: reason,
+        timings: { t_playback_start: null },
+      });
+    },
+  );
+
   it("starts TTS on the first complete sentence, before the LLM has finished", async () => {
     rig = await makeRig({ llm: { tokenDelayMs: 30 } });
     const { session, transport, tts, llm } = rig;

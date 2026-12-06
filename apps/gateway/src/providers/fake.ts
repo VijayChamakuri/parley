@@ -519,6 +519,7 @@ export function scenarioBookingScript(request: LlmRequest): FakeLlmStep {
             input: {
               service: appointment.service,
               date: appointment.day,
+              requested_start: appointment.time,
             },
           },
         ],
@@ -557,10 +558,11 @@ export function scenarioBookingScript(request: LlmRequest): FakeLlmStep {
   if (!first) return { text: "I can't find an opening. Would another day work for you?" };
   if (
     latest.result.date !== appointment.day ||
-    (appointment.time && !free.includes(appointment.time))
+    (appointment.time && latest.result.requested_start_available !== true)
   ) {
+    const alternative = (latest.result.alternate_starts as string[] | undefined)?.[0] ?? first;
     return {
-      text: `That slot is unavailable. I can offer ${spokenTime(first)} instead. Would that work for you?`,
+      text: `That slot is unavailable. I can offer ${spokenTime(alternative)} instead. Would that work for you?`,
     };
   }
   return {
