@@ -1,12 +1,13 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { loadRootEnv } from "@parley/db";
 import { benchmarkRunIdSchema, providerModeSchema } from "@parley/shared";
 import { runCalendarDate } from "../bench/calendar";
+import { existingRunFiles } from "../bench/run-files";
 import { REPO_ROOT } from "../bench/scenarios";
 import { benchStreamSecret } from "../bench/stream-secret";
 
@@ -50,6 +51,15 @@ async function bench(): Promise<number> {
     },
   });
   const runId = benchmarkRunIdSchema.parse(values["run-id"]);
+  // Stop before starting anything: the simulator would refuse this run id,
+  // and bench:report would then score the old file (M6).
+  const taken = existingRunFiles(REPO_ROOT, "bench", runId);
+  if (taken.length > 0) {
+    console.error(
+      `Run id ${runId} already has results (${taken.map((p) => basename(p)).join(", ")}). Choose a new --run-id; nothing was run.`,
+    );
+    return 1;
+  }
   const mode = providerModeSchema.parse(values.mode);
   const port = Number(values.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be a port");
