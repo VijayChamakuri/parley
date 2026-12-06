@@ -27,25 +27,41 @@ it("validates all 20 shared scenarios and the exact JSON Schema mirror", () => {
   ).toBe(false);
 });
 
-it("feeds the scenario's caller lines through the fake ASR in order", async () => {
+it("keeps natural pauses inside one scripted fake ASR turn", async () => {
   const scenario = readScenario("01-haircut-specific");
   const provider = createProviders(loadConfig(database), scenario);
   const heard: string[] = [];
+  const completed: string[] = [];
   const asr = provider.asr.start(
     {
       onSpeechStarted: () => {},
       onPartial: () => {},
       onFinal: (event) => heard.push(event.text),
-      onEndOfTurn: () => {},
+      onEndOfTurn: (event) => completed.push(event.trigger),
       onError: () => {},
     },
     "mulaw8k",
   );
   const speech = encodeMulaw(new Int16Array(MULAW_FRAME_BYTES).fill(4000));
   const silence = new Uint8Array(MULAW_FRAME_BYTES).fill(0xff);
-  for (const _turn of scenario.caller_turns) {
-    for (let frame = 0; frame < 12; frame++) asr.write(speech);
-    for (let frame = 0; frame < 50; frame++) asr.write(silence);
+  const feed = (samples: Uint8Array, frames: number) => {
+    for (let frame = 0; frame < frames; frame++) asr.write(samples);
+  };
+  for (const [index, turn] of scenario.caller_turns.entries()) {
+    feed(speech, 12);
+    // 580 ms and 540 ms reproduce the contact clip's pauses. The corpus
+    // also contains a 1.1 s mid-line gap.
+    for (const pause of [29, 27, 55]) {
+      feed(silence, pause);
+      expect(heard).toHaveLength(index);
+      expect(completed).toHaveLength(index);
+      feed(speech, 12);
+    }
+    feed(silence, 70);
+    expect(heard).toHaveLength(index + 1);
+    expect(heard.at(-1)).toBe(turn.text);
+    expect(completed).toHaveLength(index + 1);
+    expect(completed.at(-1)).toBe("speech_final");
   }
   expect(heard).toEqual(scenario.caller_turns.map((turn) => turn.text));
   await asr.close();
