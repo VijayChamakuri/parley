@@ -1,7 +1,7 @@
-import { getCallDetail, getTenantInfo } from "@parley/db/dashboard";
+import { getTenantInfo } from "@parley/db/dashboard";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { DASHBOARD_TENANT_ID, db } from "../../../lib/db";
+import { db } from "../../../lib/db";
 import {
   endReasonNote,
   formatDateTime,
@@ -10,20 +10,30 @@ import {
   formatTime,
   outcomeDisplay,
 } from "../../../lib/format";
+import { requirePageSession } from "../../../lib/session";
+import { viewCall } from "../../../lib/views";
 import { Badge, Empty, PageTitle } from "../../badge";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Call · Parley" };
 
-export default async function CallPage({ params }: { params: Promise<{ callId: string }> }) {
+export default async function CallPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ callId: string }>;
+  searchParams: Promise<{ reveal?: string }>;
+}) {
+  const session = await requirePageSession();
   const { callId } = await params;
-  const [tenant, detail] = await Promise.all([
-    getTenantInfo(db(), DASHBOARD_TENANT_ID),
-    getCallDetail(db(), DASHBOARD_TENANT_ID, callId),
-  ]);
+  const { reveal } = await searchParams;
+  const owner = session.role === "owner";
+  // Viewing is audited (call_view); an owner's reveal is audited too (phone_reveal).
+  const detail = await viewCall(session, callId, { reveal: owner && reveal === "phone" });
   if (!detail) notFound();
+  const tenant = await getTenantInfo(db(), session.tenantId);
   const tz = tenant?.timeZone ?? "UTC";
-  const { call, turns, bookings, sms, recording } = detail;
+  const { call, turns, bookings, sms, recording, revealedPhone } = detail;
   const outcome = outcomeDisplay(call.outcome, call.status);
 
   return (
@@ -36,8 +46,26 @@ export default async function CallPage({ params }: { params: Promise<{ callId: s
           title={`Call ${formatDateTime(call.startedAt, tz)}`}
           subtitle={`${call.channel} · ${formatDuration(call.durationMs)} · ${call.turnCount} turns`}
         />
-        <div>
+        <div className="flex flex-wrap items-center gap-3 text-sm">
           <Badge tone={outcome.tone}>{outcome.label}</Badge>
+          {call.callerLastFour && (
+            <span className="tabular-nums text-zinc-600 dark:text-zinc-400">
+              Caller {revealedPhone ?? `•••• ${call.callerLastFour}`}
+              {owner && !revealedPhone && (
+                <Link href={`/calls/${call.id}?reveal=phone`} className="ml-2 underline">
+                  Show full number
+                </Link>
+              )}
+            </span>
+          )}
+          {owner && (
+            <Link
+              href={`/calls/${call.id}/delete`}
+              className="ml-auto text-red-700 underline dark:text-red-400"
+            >
+              Delete call
+            </Link>
+          )}
         </div>
       </div>
 
