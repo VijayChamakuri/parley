@@ -84,6 +84,8 @@ export function scoreScenario(
     // from before ADR 0008 carry no path; their replies all came from the model.
     answer_path: turn.latency_details?.answer_path ?? null,
     turn_latency_ms: turnLatencyMs(turn),
+    // ADR 0009: caller speech end to the first audio of the actual answer.
+    answer_latency_ms: answerLatencyMs(turn),
     barge_in_latency_ms:
       turn.t_barge_in_start !== null && turn.t_playback_stop !== null
         ? turn.t_playback_stop - turn.t_barge_in_start
@@ -103,6 +105,11 @@ export function scoreScenario(
     passed: failures.length === 0,
     failures,
   };
+}
+
+function answerLatencyMs(turn: AgentInput): number | null {
+  const answer = turn.latency_details?.t_answer_audio;
+  return answer == null || turn.t_speech_end === null ? null : answer - turn.t_speech_end;
 }
 
 function toolUsage(turn: AgentInput): "tool" | "no-tool" {
@@ -177,6 +184,15 @@ export function summarizeScores(scores: readonly ScenarioScore[]) {
         turn.path === "model_with_tool" ? turn.turn_latency_ms : null,
       ),
       no_tool: metric((turn) => (turn.path === "no_tool" ? turn.turn_latency_ms : null)),
+    },
+    // Absent n (0) on runs recorded before ADR 0009.
+    answer_latency_ms: metric((turn) => turn.answer_latency_ms),
+    answer_latency_by_path: {
+      templated: metric((turn) => (turn.path === "templated" ? turn.answer_latency_ms : null)),
+      model_with_tool: metric((turn) =>
+        turn.path === "model_with_tool" ? turn.answer_latency_ms : null,
+      ),
+      no_tool: metric((turn) => (turn.path === "no_tool" ? turn.answer_latency_ms : null)),
     },
     cache: summarizeCache(turns.flatMap((turn) => turn.latency_details?.llm_usage ?? [])),
     task_success: {

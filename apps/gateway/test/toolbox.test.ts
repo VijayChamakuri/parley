@@ -70,6 +70,38 @@ describe("toolbox against Postgres", () => {
       ).content,
     );
 
+  it("names the next open date and its closest starts for a closed day (ADR 0009)", async () => {
+    const c = await ctx();
+    const check = async (input: Record<string, string>) =>
+      JSON.parse(
+        (await runTool(c, "check_availability", { service: "haircut", ...input })).content,
+      );
+    // Sunday 2026-12-13 and Monday 2026-12-14 are closed; Tuesday 2026-12-15 is open.
+    const sunday = await check({ date: "2026-12-13", requested_start: "10:00" });
+    expect(sunday).toMatchObject({
+      ok: true,
+      open: false,
+      free_starts: [],
+      requested_start_available: false,
+      alternate_starts: [],
+      next_open_date: "2026-12-15",
+      next_open_day: "Tuesday, December 15",
+    });
+    // The twelve starts closest to 10 AM, in time order.
+    expect(sunday.next_open_starts).toHaveLength(12);
+    expect(sunday.next_open_starts[0]).toBe("09:00");
+    expect(sunday.next_open_starts).toContain("10:00");
+    expect(sunday.next_open_starts.at(-1)).toBe("11:45");
+
+    const noTime = await check({ date: "2026-12-14" });
+    expect(noTime.next_open_date).toBe("2026-12-15");
+    expect(noTime.next_open_starts.slice(0, 2)).toEqual(["09:00", "09:15"]);
+
+    // An open day carries no next-open fields.
+    const open = await check({ date: "2026-12-12", requested_start: "10:00" });
+    expect(open).not.toHaveProperty("next_open_date");
+  });
+
   it("exposes three tools with JSON Schema inputs", () => {
     const defs = toolDefinitions();
     expect(defs.map((d) => d.name)).toEqual([

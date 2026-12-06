@@ -81,6 +81,19 @@ describe("Anthropic request", () => {
     expect(followUp.messages).toHaveLength(3);
   });
 
+  it("sends no sampling parameters: API version 2026-10-21 rejects them on every model (ADR 0009)", () => {
+    const params = buildAnthropicParams(
+      { ...OPTIONS, effort: "low" },
+      {
+        system: "s",
+        tools: toolDefinitions(),
+        messages: [{ role: "user", content: "hi" }],
+        signal,
+      },
+    );
+    for (const key of ["temperature", "top_p", "top_k"]) expect(params).not.toHaveProperty(key);
+  });
+
   it("passes effort only when set", () => {
     const base = { system: "s", messages: [{ role: "user" as const, content: "hi" }], signal };
     expect(buildAnthropicParams(OPTIONS, base)).not.toHaveProperty("output_config");

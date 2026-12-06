@@ -45,6 +45,17 @@ export function waterfallSvg(report: Benchmark): string {
       });
     }
   }
+  // ADR 0009: time to the answer's first audio, also from zero.
+  const answer = report.summary.answer_latency_ms;
+  if (answer && answer.n > 0) {
+    stages.push({
+      label: "Time to answer",
+      from: 0,
+      to: answer.p50 ?? 0,
+      p50: answer.p50,
+      n: answer.n,
+    });
+  }
   const cache = report.summary.cache;
   const height = 288 + 44 * (stages.length - WATERFALL_STAGES.length);
   const lower = Math.min(0, ...stages.map((s) => s.to));
