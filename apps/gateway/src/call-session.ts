@@ -52,6 +52,12 @@ export interface CallSessionOptions {
   playbackTailMs?: number;
   /** Caller words needed to interrupt the agent (BARGE_IN_MIN_WORDS). Default 2. */
   bargeInMinWords?: number;
+  /**
+   * A SpeechStarted onset counts as a barge-in's start only if it is at most
+   * this long before the confirming words' first word (BARGE_IN_ONSET_WINDOW_MS).
+   * Default 1500.
+   */
+  bargeInOnsetWindowMs?: number;
   now?: () => number;
 }
 
@@ -224,7 +230,10 @@ export class CallSession {
       this.o.log.debug({ reason: "before_playback" }, "barge-in candidate ignored");
       return;
     }
-    if (this.bargeInCandidate === null) this.bargeInCandidate = onset;
+    // Keep the earliest onset, but replace one too old to belong to this speech.
+    if (this.bargeInCandidate === null || onset - this.bargeInCandidate > this.onsetWindowMs()) {
+      this.bargeInCandidate = onset;
+    }
     this.o.log.debug({ reason: "speech_started_only" }, "barge-in candidate recorded");
   }
 
@@ -297,10 +306,22 @@ export class CallSession {
         : this.audioTimeToClock(audioStartOffsetMs, "start");
     const turn = this.current;
     if (!turn) return false;
-    const onset = this.bargeInCandidate ?? firstWordAt;
+    // Use the SpeechStarted onset only if it is shortly before the words;
+    // an older one was a breath or noise earlier in the agent turn.
+    const candidate = this.bargeInCandidate;
+    const onset =
+      candidate !== null &&
+      candidate <= firstWordAt &&
+      firstWordAt - candidate <= this.onsetWindowMs()
+        ? candidate
+        : firstWordAt;
     this.o.log.info({ turnIdx: turn.idx, source, words: q.words }, "barge-in");
     this.stopTurn(turn, "barge_in", onset, source);
     return true;
+  }
+
+  private onsetWindowMs(): number {
+    return this.o.bargeInOnsetWindowMs ?? 1500;
   }
 
   private qualify(text: string, audioStartOffsetMs: number | undefined): Qualification {

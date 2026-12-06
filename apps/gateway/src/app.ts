@@ -76,6 +76,7 @@ export async function buildApp({
       transport,
       log,
       bargeInMinWords: config.BARGE_IN_MIN_WORDS,
+      bargeInOnsetWindowMs: config.BARGE_IN_ONSET_WINDOW_MS,
       ...sessions.options,
     });
 
