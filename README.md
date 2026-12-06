@@ -8,7 +8,7 @@ Parley is a real-time AI voice receptionist for small service businesses. It han
 
 **Local phone media and recordings.** `pnpm phone:sim` sends a short synthetic caller clip through the Twilio Media Streams WebSocket. The gateway plays a recording notice, answers using the same pipeline as the browser, and saves a stereo recording. Open the call under `/calls` to play it.
 
-The browser booking demo is at `/talk`. The default voice and SMS providers are deterministic fakes for offline use and CI. Booking tools write to local Postgres. Real voice mode uses Deepgram, Anthropic, and Cartesia. See [AGENTS.md](AGENTS.md) for the current capabilities and roadmap.
+The browser booking demo is at `/talk`. The default voice and SMS providers are deterministic fakes for offline use and CI. Booking tools write to local Postgres. Real voice mode uses Deepgram for speech recognition, Anthropic for the model, and Deepgram Aura for the voice (Cartesia is optional; see ADR 0007). See [AGENTS.md](AGENTS.md) for the current capabilities and roadmap.
 
 ## Prerequisites
 
@@ -70,7 +70,7 @@ Run the same call again and the agent says 10 AM is taken. The database refuses 
 
 Real mode (calls paid APIs):
 
-1. In `.env`, set `PARLEY_PROVIDERS=real` and fill in `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `DEEPGRAM_API_KEY`, `CARTESIA_API_KEY` and `CARTESIA_VOICE_ID`. The gateway refuses to start in real mode if any of them is missing, and names the missing ones.
+1. In `.env`, set `PARLEY_PROVIDERS=real` and fill in `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` and `DEEPGRAM_API_KEY`. The voice is Deepgram Aura by default (`TTS_PROVIDER=deepgram`, voice from `DEEPGRAM_TTS_MODEL`, default `aura-2-thalia-en`), using the same Deepgram key. For Cartesia instead, set `TTS_PROVIDER=cartesia` plus `CARTESIA_API_KEY` and `CARTESIA_VOICE_ID`. The gateway refuses to start in real mode if a required variable is missing, and names the missing ones.
 2. Restart `pnpm dev` and open `http://127.0.0.1:3100/talk`. Use headphones so the agent does not hear itself.
 3. Ask for an appointment in your own words: a service, a day and time, your name and a mobile number. Interrupt it a few times, then run:
 
