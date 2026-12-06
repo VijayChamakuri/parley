@@ -1,7 +1,7 @@
 // Provider interfaces for the voice pipeline. Each has a deterministic fake
 // (the default, $0) and a real implementation behind PARLEY_PROVIDERS=real.
 
-import type { AudioFormat, EotTrigger } from "@parley/shared";
+import type { AudioFormat, EotTrigger, LlmUsage } from "@parley/shared";
 
 // ---- ASR ------------------------------------------------------------------
 
@@ -88,7 +88,8 @@ export type LlmEvent =
   /** A tool call has started streaming (its input is not complete yet). */
   | { type: "tool_use_start"; name: string }
   | { type: "tool_use"; id: string; name: string; input: unknown }
-  | { type: "end"; stopReason: LlmStopReason; message: LlmMessage };
+  /** usage: tokens the provider reported for this request, if it reports them. */
+  | { type: "end"; stopReason: LlmStopReason; message: LlmMessage; usage?: LlmUsage };
 
 export interface LlmProvider {
   readonly name: string;

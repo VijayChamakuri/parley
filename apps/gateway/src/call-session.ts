@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   AGENT_FRAME_SAMPLES,
   AUDIO_CHANNELS,
@@ -43,6 +44,13 @@ import type {
 import { SENTENCE_IDLE_MS, SentenceSplitter } from "./sentences";
 import { StateMachine } from "./state-machine";
 import type { BookingStore } from "./tools/booking-store";
+import {
+  type BookingConfirmation,
+  mentionsPhoneNumber,
+  noteBookings,
+  type RoundCall,
+  templatedAnswer,
+} from "./tools/templated-answers";
 import { runTool, type ToolContext, toolDefinitions } from "./tools/toolbox";
 import type { CallStatus, TurnStore } from "./turn-store";
 
@@ -80,6 +88,12 @@ export interface CallSessionOptions {
   tools?: { bookings: BookingStore; sms: SmsProvider };
   /** Speak TOOL_FILLER_LINE if a tool round runs this long with no agent audio; 0 disables. */
   toolFillerMs?: number;
+  /**
+   * Answer unambiguous availability results and a confirmed booking with a
+   * templated reply instead of another model round (ADR 0008,
+   * TEMPLATED_AVAILABILITY). Default false: every reply comes from the model.
+   */
+  templatedAnswers?: boolean;
   phone?: {
     providerCallId: string;
     callerPhone: string | null;
@@ -93,6 +107,9 @@ export interface CallSessionOptions {
 
 /** Tool rounds per agent turn; the round after the last must answer in words. */
 export const MAX_TOOL_ROUNDS = 4;
+
+/** A templated answer is released to TTS no sooner than this after the filler (ADR 0008). */
+export const FILLER_GAP_MS = 300;
 
 /** Without a first-word offset, caller words must arrive this long after playback start. */
 const NO_OFFSET_GRACE_MS = 300;
@@ -137,6 +154,8 @@ interface AgentTurn {
   replySpoken: boolean;
   fillerTimer: NodeJS.Timeout | null;
   fillerSpoken: boolean;
+  /** When the filler line went to TTS. */
+  fillerAt: number | null;
   tToolStart: number | null;
   tToolEnd: number | null;
 }
@@ -179,6 +198,8 @@ export class CallSession {
    * to history before the next user message, so every tool call has a result.
    */
   private toolWork: Promise<void> = Promise.resolve();
+  /** Bookings this call made, by id, for a templated confirmation. */
+  private readonly bookingsMade = new Map<string, BookingConfirmation>();
 
   constructor(private readonly o: CallSessionOptions) {
     this.now = o.now ?? Date.now;
@@ -568,6 +589,7 @@ export class CallSession {
       replySpoken: false,
       fillerTimer: null,
       fillerSpoken: false,
+      fillerAt: null,
       tToolStart: null,
       tToolEnd: null,
     };
@@ -647,6 +669,7 @@ export class CallSession {
       await this.toolWork;
       if (signal.aborted) return;
       turn.userMessageIndex = this.pushUser(turn.callerText);
+      turn.latencyDetails.answer_path = "model";
       const context = this.toolCtx
         ? {
             systemContext: buildSystemContext(this.toolCtx.tenant, new Date(this.now())),
@@ -695,12 +718,21 @@ export class CallSession {
               }, SENTENCE_IDLE_MS);
             }
           } else if (event.type === "tool_use_start") {
-            if (context && !turn.text.trim())
+            // With templated answers, wait for the result: a templated
+            // answer may be ready before a filler would finish.
+            const deferred = this.o.templatedAnswers && event.name === "check_availability";
+            if (context && !turn.text.trim() && !deferred)
               this.maybeFillAvailability(turn, event.name, requestAt);
           } else if (event.type === "tool_use") {
             calls.push(event);
           } else if (event.type === "end") {
             end = event;
+            if (event.usage) {
+              turn.latencyDetails.llm_usage = [
+                ...(turn.latencyDetails.llm_usage ?? []),
+                event.usage,
+              ];
+            }
           }
         }
         if (signal.aborted) return;
@@ -718,7 +750,12 @@ export class CallSession {
         turn.latencyDetails.tool_model_ms = (turn.latencyDetails.tool_model_ms ?? 0) + tookMs;
         const said = splitter.flush();
         if (said) this.speak(turn, said);
-        if (calls.some(({ name }) => name === "check_availability")) {
+        const loneAvailability = calls.length === 1 && calls[0]?.name === "check_availability";
+        const templating = this.o.templatedAnswers === true;
+        if (
+          calls.some(({ name }) => name === "check_availability") &&
+          !(templating && loneAvailability)
+        ) {
           this.maybeFillAvailability(turn, "check_availability", requestAt);
         }
         if (signal.aborted) return;
@@ -728,6 +765,28 @@ export class CallSession {
         });
         await this.toolWork;
         if (signal.aborted) return;
+
+        if (templating) {
+          const results = await work;
+          const round: RoundCall[] = calls.map((c, i) => {
+            const r = results[i];
+            return r?.type === "tool_result"
+              ? { name: c.name, input: c.input, content: r.content, isError: r.isError === true }
+              : { name: c.name, input: c.input, content: "", isError: true };
+          });
+          noteBookings(this.bookingsMade, round);
+          const answer = templatedAnswer(round, {
+            bookings: this.bookingsMade,
+            callerGavePhone: this.callerGavePhone(),
+          });
+          if (answer) {
+            await this.speakTemplated(turn, answer);
+            if (signal.aborted) return;
+            break;
+          }
+          // The model answers after all; the early filler applies again.
+          if (loneAvailability) this.maybeFillAvailability(turn, "check_availability", requestAt);
+        }
       }
 
       cancelIdle();
@@ -743,6 +802,39 @@ export class CallSession {
       cancelIdle();
       signal.removeEventListener("abort", cancelIdle);
     }
+  }
+
+  /**
+   * Speak a templated reply in place of the next model round, then record it
+   * in the history as the assistant's answer after the tool result, so the
+   * next model turn sees a consistent conversation (ADR 0008).
+   */
+  private async speakTemplated(turn: AgentTurn, answer: string): Promise<void> {
+    const signal = turn.abort.signal;
+    // Never release the answer right on the heels of the filler.
+    const wait = turn.fillerAt === null ? 0 : turn.fillerAt + FILLER_GAP_MS - this.now();
+    if (wait > 0) await sleep(wait, undefined, { signal });
+    if (signal.aborted || turn !== this.current) return;
+    turn.latencyDetails.answer_path = "templated";
+    turn.latencyDetails.t_llm_first_text ??= this.now();
+    const delta = /\S$/.test(turn.text) ? ` ${answer}` : answer;
+    turn.text += delta;
+    this.send({ type: "agent.text", turnIdx: turn.idx, delta });
+    for (const sentence of answer.split(/(?<=[.?!])\s+/)) this.speak(turn, sentence);
+    this.history.push({ role: "assistant", content: answer });
+  }
+
+  /** True once any caller message holds something shaped like a phone number. */
+  private callerGavePhone(): boolean {
+    return this.history.some(
+      (m) =>
+        m.role === "user" &&
+        mentionsPhoneNumber(
+          typeof m.content === "string"
+            ? m.content
+            : m.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join(" "),
+        ),
+    );
   }
 
   /** Run one round's tool calls in order. Always resolves, even after barge-in. */
@@ -822,6 +914,7 @@ export class CallSession {
       return;
     this.clearFiller(turn);
     turn.fillerSpoken = true;
+    turn.fillerAt = this.now();
     this.send({ type: "agent.text", turnIdx: turn.idx, delta: `${TOOL_FILLER_LINE} ` });
     this.pushTts(turn, TOOL_FILLER_LINE);
   }

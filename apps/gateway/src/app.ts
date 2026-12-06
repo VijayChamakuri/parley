@@ -122,6 +122,7 @@ export async function buildApp({
       bargeInOnsetWindowMs: config.BARGE_IN_ONSET_WINDOW_MS,
       tools: { bookings, sms: simulation ? new FakeSms() : sms },
       toolFillerMs: config.TOOL_FILLER_MS,
+      templatedAnswers: config.TEMPLATED_AVAILABILITY,
       ...sessions.options,
       phone,
       prepareTenant: simulation

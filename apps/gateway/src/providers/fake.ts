@@ -4,6 +4,7 @@ import {
   audioSampleRate,
   DEMO_BUSINESS_CONFIG,
   type EotTrigger,
+  type LlmUsage,
   nextWeekday,
   pcmBytesToInt16,
   spokenTime,
@@ -280,6 +281,8 @@ export interface FakeLlmOptions {
   script?: (request: LlmRequest, callIndex: number) => FakeLlmStep;
   firstTokenDelayMs?: number;
   tokenDelayMs?: number;
+  /** Token usage to report for the nth request; none by default, like a provider without usage. */
+  usage?: (callIndex: number) => LlmUsage;
 }
 
 export class FakeLlm implements LlmProvider {
@@ -324,6 +327,7 @@ export class FakeLlm implements LlmProvider {
       type: "end",
       stopReason: toolCalls.length > 0 ? "tool_use" : "end_turn",
       message: { role: "assistant", content: toolCalls.length > 0 ? blocks : (step.text ?? "") },
+      ...(this.options.usage ? { usage: this.options.usage(index) } : {}),
     };
   }
 }

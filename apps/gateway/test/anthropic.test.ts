@@ -21,7 +21,12 @@ describe("Anthropic request", () => {
     ]);
     expect(params).not.toHaveProperty("tools");
     expect(params.model).toBe("test-model");
-    expect(params.messages).toEqual([{ role: "user", content: "hi" }]);
+    expect(params.messages).toEqual([
+      {
+        role: "user",
+        content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral" } }],
+      },
+    ]);
   });
 
   it("marks the tool definitions as cacheable (breakpoint on the last tool)", () => {
@@ -118,9 +123,99 @@ describe("Anthropic request", () => {
         role: "user",
         content: [
           { type: "tool_result", tool_use_id: "toolu_1", content: '{"ok":false}', is_error: true },
-          { type: "text", text: "and also" },
+          { type: "text", text: "and also", cache_control: { type: "ephemeral" } },
         ],
       },
     ]);
+  });
+
+  describe("incremental caching (ADR 0008)", () => {
+    const cacheMarks = (params: ReturnType<typeof buildAnthropicParams>) =>
+      JSON.stringify(params).split('"cache_control"').length - 1;
+    const turn: LlmRequest = {
+      system: "s",
+      systemContext: "Today is Saturday.",
+      tools: toolDefinitions(),
+      messages: [
+        { role: "user", content: "Is Tuesday at ten open?" },
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "lookup", name: "check_availability", input: {} }],
+        },
+        {
+          role: "user",
+          content: [{ type: "tool_result", toolUseId: "lookup", content: '{"ok":true}' }],
+        },
+      ],
+      signal,
+    };
+
+    it("puts a breakpoint on the last message and keeps the tool and system breakpoints", () => {
+      const params = buildAnthropicParams(OPTIONS, turn);
+      expect(params.messages.at(-1)).toEqual({
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "lookup",
+            content: '{"ok":true}',
+            cache_control: { type: "ephemeral" },
+          },
+        ],
+      });
+      expect(params.messages.slice(0, -1)).toEqual([
+        { role: "user", content: "Is Tuesday at ten open?" },
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "lookup", name: "check_availability", input: {} }],
+        },
+      ]);
+      expect(params.tools?.at(-1)).toHaveProperty("cache_control");
+      expect(params.system).toEqual([
+        { type: "text", text: "s", cache_control: { type: "ephemeral" } },
+        { type: "text", text: "Today is Saturday." },
+      ]);
+      // tools, system and last message: within the API's limit of four.
+      expect(cacheMarks(params)).toBe(3);
+    });
+
+    it("leaves earlier messages unmarked so the previous request's prefix matches", () => {
+      const next = buildAnthropicParams(OPTIONS, {
+        ...turn,
+        messages: [
+          ...turn.messages,
+          { role: "assistant", content: "Tuesday at ten is open." },
+          { role: "user", content: "Great, book it." },
+        ],
+      });
+      expect(next.messages[2]).toEqual({
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "lookup", content: '{"ok":true}' }],
+      });
+      expect(cacheMarks(next)).toBe(3);
+    });
+
+    it("marks the last cacheable block of verbatim provider content, never a thinking block", () => {
+      const raw = [
+        { type: "text", text: "Let me check." },
+        { type: "thinking", thinking: "", signature: "sig" },
+      ];
+      const params = buildAnthropicParams(OPTIONS, {
+        system: "s",
+        messages: [
+          { role: "user", content: "hi" },
+          { role: "assistant", content: "Let me check.", providerContent: raw },
+        ],
+        signal,
+      });
+      expect(params.messages.at(-1)).toEqual({
+        role: "assistant",
+        content: [
+          { type: "text", text: "Let me check.", cache_control: { type: "ephemeral" } },
+          { type: "thinking", thinking: "", signature: "sig" },
+        ],
+      });
+      expect(raw[0]).not.toHaveProperty("cache_control");
+    });
   });
 });
