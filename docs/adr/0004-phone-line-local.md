@@ -4,7 +4,7 @@ Accepted for M3.
 
 ## Scope
 
-Parley adds Twilio bidirectional Media Streams to the existing receptionist pipeline. Vijay's trial account blocks Stream and has no owned number, and he declined a paid upgrade. M3 uses a local media simulation for acceptance. A real phone call and a Fly.io deployment are deferred. The paid-account setup stays documented with a temporary Cloudflare quick tunnel into the Mac. M3 requires no Twilio spend or public deployment.
+Parley adds Twilio bidirectional Media Streams to the existing receptionist pipeline. Vijay's trial account blocks Stream and has no owned number, and he declined a paid upgrade. M3 uses a local media simulation for acceptance. A real phone call and Fly.io deployment are out of scope for this milestone. A real call needs a paid Twilio account. The paid-account setup stays documented with a temporary Cloudflare quick tunnel into the Mac. M3 requires no Twilio spend or public deployment.
 
 M3 acceptance is a local `pnpm phone:sim` with Deepgram, Anthropic Haiku, and Cartesia. The synthetic caller asks for an appointment. Its reply, transcript, and recording appear under a phone-channel call in the dashboard. CI runs the same transport with fakes.
 
@@ -14,7 +14,7 @@ M3 acceptance is a local `pnpm phone:sim` with Deepgram, Anthropic Haiku, and Ca
 - `POST /twilio/voice` verifies Twilio's signature using the configured HTTPS origin and the received path and form fields. It returns `Connect/Stream` with a 60-second HMAC token bound to the CallSid and any E.164 caller number. `/twilio/media` checks the token before starting providers or saving a call. Anonymous or non-phone caller IDs leave the stored number empty.
 - A unique provider CallSid lets one stream own the call and recording. A duplicate event on its socket is ignored. A second socket for the same CallSid leaves the original stream in charge and closes. The simulator generates its own CallSid and token and connects over loopback.
 - Twilio marks acknowledge queued audio and end phone turns. A confirmed barge-in sends `clear`, cancels generation, and disregards echoes for canceled marks. The gateway reserves time for a short goodbye before `MAX_CALL_SECONDS` and closes the stream at the limit.
-- Requests marked by Cloudflare are limited to the two Twilio paths when their Host is external. The tunnel forwards the public Host. The dashboard listens on loopback and masks the caller number to its last four digits.
+- Requests marked by Cloudflare are limited to the two Twilio paths regardless of Host. The dashboard listens on loopback and masks the caller number to its last four digits.
 
 ## Disclosure and storage
 

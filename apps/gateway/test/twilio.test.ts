@@ -104,11 +104,11 @@ it("treats absent phone config as unavailable and restricts tunneled routes", as
   expect(
     (await app.inject({ url: "/healthz", headers: { ...tunnel, host: "127.0.0.1:8788" } }))
       .statusCode,
-  ).toBe(200);
+  ).toBe(404);
   expect(
     (await app.inject({ url: "/healthz", headers: { ...tunnel, host: "localhost:8788" } }))
       .statusCode,
-  ).toBe(200);
+  ).toBe(404);
   expect(
     (await app.inject({ url: "/healthz", headers: { host: "parley.example" } })).statusCode,
   ).toBe(200);

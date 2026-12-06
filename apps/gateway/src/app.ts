@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import { createDb, DEMO_TENANT_ID, type Sql, schema } from "@parley/db";
+import { createRecordingStore, type RecordingStore } from "@parley/recordings";
 import { TWILIO_MEDIA_PATH, TWILIO_VOICE_PATH } from "@parley/shared";
 import Fastify, { type FastifyBaseLogger, type FastifyInstance, LogController } from "fastify";
 import type { Logger } from "pino";
@@ -10,7 +11,6 @@ import { type Config, parseMediaConfig, parsePhoneConfig } from "./config";
 import { createProviders, createSms } from "./providers/router";
 import type { SmsProvider } from "./providers/sms/types";
 import type { Providers } from "./providers/types";
-import { createRecordingStore, type RecordingStore } from "./recordings/store";
 import { type CallSessionFactory, handleSession } from "./session";
 import { handleTwilioMedia } from "./telephony/twilio-media";
 import { handleTwilioVoice } from "./telephony/twilio-voice";
@@ -60,7 +60,6 @@ export async function buildApp({
     const route = req.url.split("?")[0];
     if (
       req.headers["cf-connecting-ip"] !== undefined &&
-      !/^(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(req.headers.host ?? "") &&
       route !== TWILIO_VOICE_PATH &&
       route !== TWILIO_MEDIA_PATH
     ) {

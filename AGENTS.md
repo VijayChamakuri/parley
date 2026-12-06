@@ -94,7 +94,7 @@ M0 (foundation), M1 (browser voice loop) and M2 (tools and dashboard) are done.
 - **M2 tools:** the agent can check availability, book an appointment and text a confirmation through tools.
 - **M2 dashboard:** `/calls`, `/calls/CALL_ID` and `/bookings` show calls, transcripts, outcomes, bookings and texts.
 
-- **M3 phone media.** `/twilio/voice` authenticates the webhook and issues a short-lived stream token. `/twilio/media` accepts 8 kHz mu-law, plays the recording disclosure before allowing interruption, and shares the browser's voice pipeline, tools and call store. Phone playback uses Twilio marks, barge-in sends clear, and the stream closes by `MAX_CALL_SECONDS` (default 300). External Cloudflare requests can reach the two Twilio routes.
+- **M3 phone media.** `/twilio/voice` authenticates the webhook and issues a short-lived stream token. `/twilio/media` accepts 8 kHz mu-law, plays the recording disclosure before allowing interruption, and shares the browser's voice pipeline, tools and call store. Phone playback uses Twilio marks, barge-in sends clear, and the stream closes by `MAX_CALL_SECONDS` (default 300). Requests with a Cloudflare connecting-IP header can reach the two Twilio routes.
 - **M3 recordings.** migration `0005` adds a unique provider CallSid, a nullable E.164 caller number and a tenant-scoped recording row per call. The stereo 8 kHz WAV stores caller on the left and agent on the right. Local files under `data/recordings` are the default, with S3 opt-in. The loopback dashboard displays the caller's last four digits and serves the demo tenant's audio from the call page. Recording failure marks the call failed.
 - **M3 local verification.** `pnpm phone:sim` streams a synthetic speech fixture and acknowledges playback marks. It can use fake or real voice providers. `pnpm measure:m1 --channel browser|phone|all` filters timings (default all), and `pnpm measure:m3` writes the phone results. The optional webhook relink and quick tunnel require a paid Twilio account for a real call. See ADR 0004.
 
@@ -223,7 +223,7 @@ How to use it:
 
 Known limits:
 
-- Real-provider runs use explicit opt-in and the owner’s approval for API usage. The M3 acceptance path is a simulated phone stream. Real PSTN calls and deployment are deferred. Section 7 stays placeholders until raw results JSON is committed.
+- Real-provider runs use explicit opt-in and the owner’s approval for API usage. The M3 acceptance path is a simulated phone stream. Real PSTN calls and Fly.io deployment are out of scope. Real calls need a paid Twilio account. Section 7 stays placeholders until raw results JSON is committed.
 - **Caching:** Anthropic only caches prompt prefixes above a model-specific minimum length; a short prompt plus tools may not reach it. Whether caching happened shows in the API's usage fields, which are not stored yet.
 - **What `t_playback_start` covers:** the gateway sending the first agent frame (section 3). It excludes network transit and the 80 ms browser jitter buffer. On a filler turn it is the filler's first frame.
 - **Tool time** falls inside the waterfall's llm or tts stage; `tool_ms` is reported beside it.
@@ -245,10 +245,10 @@ Each milestone is one PR. The next starts when the previous merges.
 - **M0 Foundation:** AGENTS.md, monorepo scaffold, Postgres in Docker on non-default ports, gateway health and WebSocket ping, web status page, simulator package, CI. Done when CI is green and the Mac verify commands pass.
 - **M1 Voice loop:** browser mic to gateway to streaming ASR to LLM to streaming TTS, with barge-in and an on-screen per-turn latency overlay; fake providers for tests; real providers behind env keys. Done when Vijay can talk to it in the browser and interrupt it.
 - **M2 Tools and dashboard:** calendar booking and SMS confirmation tools (fake by default), calls and turns persisted, Next.js transcript dashboard. Done when a booked appointment from a voice call appears in the dashboard.
-- **M3 Local phone media:** Twilio Media Streams, recording disclosure, gateway-side WAV recordings and dashboard playback. Done when `pnpm phone:sim` runs end to end on Deepgram, Haiku and Cartesia on Vijay’s Mac, with the resulting phone turn and recording in the dashboard. A real phone call requires a paid Twilio account and is deferred.
+- **M3 Local phone media:** Twilio Media Streams, recording disclosure, gateway-side WAV recordings and dashboard playback. Done when `pnpm phone:sim` runs end to end on Deepgram, Haiku and Cartesia on Vijay’s Mac, with the resulting phone turn and recording in the dashboard. A real phone call and Fly.io deployment are out of scope. Real calls need a paid Twilio account.
 - **M4 Simulator and benchmarks:** 20 scenarios with personas and scripted interruptions, latency waterfall chart, `BENCHMARKS.md` with p50 and p95 from results JSON. Done when `BENCHMARKS.md` is generated from committed results.
 - **M5 Multi-tenant and compliance:** auth, Postgres row-level security, isolation tests, PII redaction, audit log, retention and deletion, consent disclosure, Stripe.
-- **M6 Pilot hardening:** warm transfer, voicemail, load test with synthetic callers, reconnect and failure handling, OpenTelemetry dashboards, and deployment planning (Fly.io deferred from M3).
+- **M6 Pilot hardening:** warm transfer, voicemail, load test with synthetic callers, reconnect and failure handling, OpenTelemetry dashboards, and deployment planning.
 
 ## 7. Results (placeholders until measured)
 
