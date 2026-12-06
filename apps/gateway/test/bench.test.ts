@@ -8,7 +8,7 @@ import {
   readCommittedBenchmarks,
   renderBenchmarkMarkdown,
 } from "../src/bench/markdown";
-import { offersAlternative } from "../src/bench/observed";
+import { type CallRow, offersAlternative, runProviders, ttsLabel } from "../src/bench/observed";
 import { readScenario } from "../src/bench/scenarios";
 import { type ObservedCall, scoreScenario, summarizeScores } from "../src/bench/score";
 import type { SimCall } from "../src/bench/sim-result";
@@ -255,4 +255,53 @@ it.each([
   "Can you do a different time?",
 ])("does not count an unspecified offer or booking confirmation: %s", (line) => {
   expect(offersAlternative(line)).toBe(false);
+});
+
+it("labels each real run's TTS, inferring Cartesia for reports from before ADR 0007", () => {
+  const legacy = { ...benchmark, mode: "real" as const, run_id: "real-03" };
+  const aura = {
+    ...benchmark,
+    mode: "real" as const,
+    run_id: "real-04",
+    providers: {
+      asr: ["deepgram"],
+      llm: ["anthropic (m)"],
+      tts: ["deepgram-aura (aura-2-thalia-en)"],
+    },
+  };
+  const markdown = renderBenchmarkMarkdown([legacy, aura]);
+  expect(markdown).toContain(
+    "TTS: not recorded in this report. Cartesia was the only real TTS provider before ADR 0007, so this run used Cartesia.",
+  );
+  expect(markdown).toContain("TTS: deepgram-aura (aura-2-thalia-en).");
+  expect(markdown).toContain("Runs with different TTS providers are separate baselines");
+});
+
+it("summarizes the distinct providers of a run's calls", () => {
+  const row = (providers: CallRow["providers"]): CallRow => ({
+    id: "c",
+    provider_call_id: "s",
+    outcome: null,
+    channel: "sim",
+    mode: "real",
+    status: "completed",
+    timezone: "UTC",
+    real_sms_sent: 0,
+    providers,
+  });
+  const aura = {
+    asr: "deepgram",
+    llm: "anthropic",
+    llmModel: "m",
+    tts: "deepgram-aura",
+    ttsModel: "aura-2-thalia-en",
+  };
+  expect(ttsLabel(aura)).toBe("deepgram-aura (aura-2-thalia-en)");
+  expect(ttsLabel({ tts: "cartesia" })).toBe("cartesia");
+  expect(ttsLabel(null)).toBeNull();
+  expect(runProviders([row(aura), row(aura), row(null)])).toEqual({
+    asr: ["deepgram"],
+    llm: ["anthropic (m)"],
+    tts: ["deepgram-aura (aura-2-thalia-en)"],
+  });
 });
