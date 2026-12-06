@@ -1,5 +1,9 @@
 # Local Postgres for Parley. Host port 5433 so it can run beside other stacks
 # that use 5432. Defaults match .env.example; override them in your shell.
+#
+# Profile "observability" (M6, ADR 0011; pnpm obs:up / pnpm obs:down): an
+# OpenTelemetry collector, Prometheus, Tempo and Grafana on the reserved host
+# ports of AGENTS.md section 8, bound to 127.0.0.1, images pinned by digest.
 name: parley
 
 services:
@@ -20,5 +24,63 @@ services:
       timeout: 3s
       retries: 30
 
+  otel-collector:
+    profiles: ["observability"]
+    # otel/opentelemetry-collector-contrib:0.166.0
+    image: otel/opentelemetry-collector-contrib@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "127.0.0.1:14317:4317"
+      - "127.0.0.1:14318:4318"
+    depends_on:
+      - tempo
+
+  tempo:
+    profiles: ["observability"]
+    # grafana/tempo:2.10.10
+    image: grafana/tempo@sha256:12b0820f13ffa10ce956b6e9acc3b03f3cffded99109be6cc09d106fe56e5d38
+    restart: unless-stopped
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./observability/tempo.yaml:/etc/tempo.yaml:ro
+      - tempodata:/var/tempo
+    ports:
+      - "127.0.0.1:3201:3200"
+
+  prometheus:
+    profiles: ["observability"]
+    # prom/prometheus:v3.16.0
+    image: prom/prometheus@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    restart: unless-stopped
+    volumes:
+      - ./observability/prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:9091:9090"
+    depends_on:
+      - otel-collector
+
+  grafana:
+    profiles: ["observability"]
+    # grafana/grafana:12.4.16
+    image: grafana/grafana@sha256:982fa6bf18cc38280a30bf08c3b673486067d4805b25a9d4756688a689a993c7
+    restart: unless-stopped
+    environment:
+      # Local only (127.0.0.1): anonymous viewers see the provisioned dashboard.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/parley.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3300:3000"
+    depends_on:
+      - prometheus
+      - tempo
+
 volumes:
   pgdata:
+  tempodata:
