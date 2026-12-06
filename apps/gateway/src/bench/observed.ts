@@ -1,5 +1,11 @@
 import type { Sql } from "@parley/db";
-import { localDate, localTime, WEEKDAY_NAMES, weekdayOf } from "@parley/shared";
+import {
+  localDate,
+  localTime,
+  type TurnLatencyDetails,
+  WEEKDAY_NAMES,
+  weekdayOf,
+} from "@parley/shared";
 import type { AgentInput, ObservedCall } from "./score";
 
 export interface CallRow {
@@ -70,6 +76,21 @@ export function offersAlternative(text: string | null): boolean {
   );
 }
 
+/**
+ * Did the agent offer an alternative slot in this call? Turns recorded since
+ * ADR 0009 carry offered_starts, the tool-backed times the agent spoke; when
+ * any turn has it, that decides. Older calls fall back to the wording match.
+ */
+export function callOffersAlternative(
+  turns: readonly { text: string | null; latency_details?: TurnLatencyDetails | null }[],
+): boolean {
+  const structured = turns.filter((t) => t.latency_details?.offered_starts !== undefined);
+  if (structured.length) {
+    return structured.some((t) => (t.latency_details?.offered_starts?.length ?? 0) > 0);
+  }
+  return turns.some(({ text }) => offersAlternative(text));
+}
+
 export async function readCallRows(sql: Sql, callSids: string[]): Promise<CallRow[]> {
   return sql<CallRow[]>`
     select c.id, c.provider_call_id, c.outcome, c.channel, c.providers->>'mode' as mode,
@@ -119,7 +140,7 @@ export async function readObserved(sql: Sql, calls: CallRow[]): Promise<Map<stri
           outcome: c.outcome,
           mode: c.mode,
           real_sms_sent: c.real_sms_sent,
-          offers_alternative: callTurns.some(({ text }) => offersAlternative(text)),
+          offers_alternative: callOffersAlternative(callTurns),
           turns: callTurns.map(({ call_id: _callId, text: _text, ...turn }) => turn),
           bookings: bookings
             .filter((b) => b.call_id === c.id)

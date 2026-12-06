@@ -259,7 +259,7 @@ describe("tool loop", () => {
         .slice(stopAt)
         .filter((e) => e.kind === "json" && e.message.type === "agent.text"),
     ).toHaveLength(0);
-    expect(tts.streams[0]?.pushed.join(" ")).not.toContain("Booked");
+    expect(tts.streams.flatMap((t) => t.pushed).join(" ")).not.toContain("Booked");
 
     // The caller's words become the next turn; the same booking request returns the same booking.
     await session.idle();
@@ -294,7 +294,10 @@ describe("tool loop", () => {
     });
     callerTurn(session);
     await waitFor(() => completed(transport) === 1, { label: "answer", timeoutMs: 5000 });
-    expect(tts.streams[0]?.pushed).toEqual([TOOL_FILLER_LINE, "Saturday is wide open."]);
+    expect(tts.streams.flatMap((t) => t.pushed)).toEqual([
+      TOOL_FILLER_LINE,
+      "Saturday is wide open.",
+    ]);
     expect(transport.timings()[0]).toMatchObject({ fillerSpoken: true });
     expect(transport.timings()[0]?.toolMs).toBeGreaterThanOrEqual(300);
   });
@@ -304,7 +307,7 @@ describe("tool loop", () => {
     let heardAtLookup: string[] = [];
     class ObservedBookingStore extends MemoryBookingStore {
       override async confirmedBetween(...args: Parameters<MemoryBookingStore["confirmedBetween"]>) {
-        heardAtLookup = [...(tts.streams[0]?.pushed ?? [])];
+        heardAtLookup = tts.streams.flatMap((t) => t.pushed);
         return super.confirmedBetween(...args);
       }
     }
@@ -327,7 +330,10 @@ describe("tool loop", () => {
     callerTurn(session);
     await waitFor(() => completed(transport) === 1);
     expect(heardAtLookup).toEqual([TOOL_FILLER_LINE]);
-    expect(tts.streams[0]?.pushed).toEqual([TOOL_FILLER_LINE, "Saturday is wide open."]);
+    expect(tts.streams.flatMap((t) => t.pushed)).toEqual([
+      TOOL_FILLER_LINE,
+      "Saturday is wide open.",
+    ]);
     await session.idle();
     const detail = store.turns[1]?.latencyDetails;
     expect(detail?.tool_model_ms).toBeGreaterThanOrEqual(50);
@@ -353,7 +359,7 @@ describe("tool loop", () => {
     });
     callerTurn(session);
     await waitFor(() => completed(transport) === 1);
-    expect(tts.streams[0]?.pushed).toEqual(["Saturday is wide open."]);
+    expect(tts.streams.flatMap((t) => t.pushed)).toEqual(["Saturday is wide open."]);
     expect(transport.timings()[0]).toMatchObject({ fillerSpoken: false });
   });
 

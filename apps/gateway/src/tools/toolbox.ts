@@ -1,4 +1,5 @@
 import {
+  addDays,
   type BusinessConfig,
   bookAppointmentInputSchema,
   checkAvailabilityInputSchema,
@@ -46,6 +47,9 @@ export interface ToolResult {
 
 /** At most this many free slots go back to the LLM; it says how many more exist. */
 const MAX_SLOTS = 12;
+
+/** How far ahead a closed day's result looks for the next open date. */
+const NEXT_OPEN_DAYS = 14;
 
 const TOOLS = {
   check_availability: {
@@ -129,29 +133,53 @@ async function checkAvailability(
   if (!service) {
     return result(false, { reason: "unknown_service", services: serviceNames(config) });
   }
-  const { from, to } = localDayBounds(input.date, timeZone);
-  const busy = await ctx.bookings.confirmedBetween(ctx.tenant.id, from, to);
-  const slots = freeSlots({
-    config,
-    timeZone,
-    date: input.date,
-    durationMinutes: service.durationMinutes,
-    busy,
-    now: ctx.now(),
-  });
+  const slotsOn = async (date: string) => {
+    const { from, to } = localDayBounds(date, timeZone);
+    const busy = await ctx.bookings.confirmedBetween(ctx.tenant.id, from, to);
+    return freeSlots({
+      config,
+      timeZone,
+      date,
+      durationMinutes: service.durationMinutes,
+      busy,
+      now: ctx.now(),
+    });
+  };
+  const slots = await slotsOn(input.date);
   const open = config.weeklyHours[weekdayOf(input.date)].length > 0;
   const requestedStart = input.requested_start;
   const requestedAvailable = requestedStart !== undefined && slots.includes(requestedStart);
   const closest =
     requestedStart !== undefined && !requestedAvailable
-      ? slots
-          .toSorted(
-            (a, b) =>
-              Math.abs(minutesOf(a) - minutesOf(requestedStart)) -
-              Math.abs(minutesOf(b) - minutesOf(requestedStart)),
-          )
-          .slice(0, 3)
+      ? nearest(slots, requestedStart).slice(0, 3)
       : [];
+
+  // A closed day (ADR 0009): name the next open date with free starts, so the
+  // agent can offer a concrete time instead of "another day".
+  let nextOpen: Record<string, unknown> = {};
+  if (!open) {
+    for (
+      let i = 1, date = addDays(input.date, 1);
+      i <= NEXT_OPEN_DAYS;
+      i++, date = addDays(date, 1)
+    ) {
+      if (config.weeklyHours[weekdayOf(date)].length === 0) continue;
+      const free = await slotsOn(date);
+      if (!free.length) continue;
+      const starts =
+        requestedStart === undefined
+          ? free.slice(0, MAX_SLOTS)
+          : nearest(free, requestedStart)
+              .slice(0, MAX_SLOTS)
+              .toSorted((a, b) => minutesOf(a) - minutesOf(b));
+      nextOpen = {
+        next_open_date: date,
+        next_open_day: spokenDate(date),
+        next_open_starts: starts,
+      };
+      break;
+    }
+  }
 
   return result(true, {
     date: input.date,
@@ -168,7 +196,16 @@ async function checkAvailability(
       : {}),
     free_starts: slots.slice(0, MAX_SLOTS),
     more_free_starts: Math.max(0, slots.length - MAX_SLOTS),
+    ...nextOpen,
   });
+}
+
+/** Starts ordered by distance from `target` (earlier first on a tie). */
+function nearest(starts: string[], target: string): string[] {
+  return starts.toSorted(
+    (a, b) =>
+      Math.abs(minutesOf(a) - minutesOf(target)) - Math.abs(minutesOf(b) - minutesOf(target)),
+  );
 }
 
 async function bookAppointment(

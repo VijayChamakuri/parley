@@ -118,6 +118,24 @@ describe("barge-in needs confirmed words", () => {
     ]);
   });
 
+  it.each([
+    [100, true],
+    [400, false],
+  ])(
+    "words starting %i ms before playback start interrupt: %s (ADR 0009 tolerance)",
+    async (earlyMs, interrupts) => {
+      rig = await makeRig(LONG_VOICE);
+      const { session, transport } = rig;
+      callerTurn(session);
+      await waitFor(() => session.state === "speaking");
+      // The first loud frames reached the gateway just before playback began.
+      const before = Date.now() - earlyMs;
+      for (let i = 0; i < 3; i++) session.handleAudio(frame(4000), before + i * 20);
+      speak(session, 400);
+      expect(transport.messages("playback.stop")).toHaveLength(interrupts ? 1 : 0);
+    },
+  );
+
   it("barges in at an end of turn whose combined words qualify (source end_of_turn)", async () => {
     rig = await makeRig({
       ...LONG_VOICE,
