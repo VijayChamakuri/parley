@@ -1,4 +1,8 @@
-import type { BusinessConfig, TurnLatencyDetails } from "@parley/shared";
+import {
+  type BusinessConfig,
+  PHONE_RECORDING_NOTICE,
+  type TurnLatencyDetails,
+} from "@parley/shared";
 import { sql } from "drizzle-orm";
 import {
   boolean,
@@ -16,7 +20,12 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
-// Every tenant-owned table carries tenant_id. Row-level security arrives in M5.
+// Every tenant-owned table carries tenant_id. Since M5 (ADR 0010) row-level
+// security limits each of them, and tenants itself, to the tenant set with
+// set_config('app.tenant_id', ...) for the app role (migration 0008 and
+// withTenant in tenant.ts). A new tenant-owned table must be added to
+// TENANT_TABLES in tenant.ts and to the RLS migration; the isolation test
+// fails otherwise.
 
 const timestamptz = (name: string) => timestamp(name, { withTimezone: true, precision: 3 });
 
@@ -50,15 +59,45 @@ export const eotTrigger = pgEnum("eot_trigger", ["speech_final", "silence_timer"
 /** What confirmed a barge-in. Set exactly when end_reason = barge_in. */
 export const bargeInSource = pgEnum("barge_in_source", ["partial", "final", "end_of_turn"]);
 
-export const tenants = pgTable("tenants", {
-  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
-  name: text("name").notNull(),
-  /** IANA time zone of the business; all hours and bookings are local to it. */
-  timezone: text("timezone").notNull().default("America/Indiana/Indianapolis"),
-  /** Hours, slot length and services (Zod: businessConfigSchema in @parley/shared). */
-  businessConfig: jsonb("business_config").$type<BusinessConfig>(),
-  createdAt: timestamptz("created_at").notNull().defaultNow(),
-});
+export const tenantPlan = pgEnum("tenant_plan", ["free", "pro"]);
+/** Stripe subscription statuses (ADR 0010). */
+export const subscriptionStatus = pgEnum("subscription_status", [
+  "incomplete",
+  "incomplete_expired",
+  "trialing",
+  "active",
+  "past_due",
+  "canceled",
+  "unpaid",
+  "paused",
+]);
+
+export const tenants = pgTable(
+  "tenants",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    name: text("name").notNull(),
+    /** IANA time zone of the business; all hours and bookings are local to it. */
+    timezone: text("timezone").notNull().default("America/Indiana/Indianapolis"),
+    /** Hours, slot length and services (Zod: businessConfigSchema in @parley/shared). */
+    businessConfig: jsonb("business_config").$type<BusinessConfig>(),
+    createdAt: timestamptz("created_at").notNull().defaultNow(),
+    /** Calls older than this many days are purged by pnpm retention:run (M5). */
+    retentionDays: integer("retention_days").notNull().default(30),
+    /** Played before the greeting on every phone call (M5, docs/consent.md). */
+    disclosureText: text("disclosure_text").notNull().default(PHONE_RECORDING_NOTICE),
+    /** The business's own line (E.164); routes inbound phone calls to the tenant. */
+    phoneNumber: text("phone_number").unique(),
+    plan: tenantPlan("plan").notNull().default("free"),
+    stripeCustomerId: text("stripe_customer_id").unique(),
+    subscriptionStatus: subscriptionStatus("subscription_status"),
+  },
+  (t) => [
+    check("tenants_retention_days_min", sql`${t.retentionDays} >= 1`),
+    check("tenants_disclosure_text_not_blank", sql`btrim(${t.disclosureText}) <> ''`),
+    check("tenants_phone_number_e164", sql`${t.phoneNumber} ~ '^\\+[1-9][0-9]{7,14}$'`),
+  ],
+);
 
 export const calls = pgTable(
   "calls",
@@ -76,6 +115,8 @@ export const calls = pgTable(
     outcome: callOutcome("outcome"),
     providerCallId: text("provider_call_id").unique(),
     callerPhone: text("caller_phone"),
+    /** When the disclosure's audio finished playing (phone calls, M5). */
+    disclosedAt: timestamptz("disclosed_at"),
   },
   (t) => [
     index("calls_tenant_id_idx").on(t.tenantId),
@@ -235,4 +276,113 @@ export const recordings = pgTable(
       foreignColumns: [calls.id, calls.tenantId],
     }).onDelete("cascade"),
   ],
+);
+
+// ---- M5: auth, audit, billing (ADR 0010) -----------------------------------
+
+export const userRole = pgEnum("user_role", ["owner", "staff"]);
+
+export const users = pgTable(
+  "users",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id),
+    /** Stored lowercased; unique across all tenants. */
+    email: text("email").notNull().unique(),
+    /** scrypt$N$r$p$salt$hash (auth.ts). Never the password. */
+    passwordHash: text("password_hash").notNull(),
+    role: userRole("role").notNull(),
+    createdAt: timestamptz("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("users_tenant_id_idx").on(t.tenantId),
+    // Target of the sessions (user_id, tenant_id) foreign key.
+    unique("users_id_tenant_id_unique").on(t.id, t.tenantId),
+    check("users_email_lowercase", sql`${t.email} = lower(${t.email})`),
+  ],
+);
+
+export const sessions = pgTable(
+  "sessions",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    userId: uuid("user_id").notNull(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id),
+    /** SHA-256 (hex) of the cookie token. The token itself is never stored. */
+    tokenHash: text("token_hash").notNull().unique(),
+    expiresAt: timestamptz("expires_at").notNull(),
+    createdAt: timestamptz("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("sessions_tenant_id_idx").on(t.tenantId),
+    foreignKey({
+      name: "sessions_user_id_tenant_id_users_fk",
+      columns: [t.userId, t.tenantId],
+      foreignColumns: [users.id, users.tenantId],
+    }).onDelete("cascade"),
+  ],
+);
+
+/** What an audit row records (ADR 0010). */
+export const auditAction = pgEnum("audit_action", [
+  "login_success",
+  "login_failure",
+  "logout",
+  "call_view",
+  "recording_play",
+  "phone_reveal",
+  "call_delete",
+  "retention_purge",
+  "billing_change",
+]);
+
+export const auditLog = pgTable(
+  "audit_log",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id),
+    /** The acting user; null for system actions (retention, webhooks). No FK: rows outlive users. */
+    userId: uuid("user_id"),
+    action: auditAction("action").notNull(),
+    targetType: text("target_type").notNull(),
+    targetId: text("target_id"),
+    at: timestamptz("at").notNull().defaultNow(),
+    /** Counts and codes only, never PII. */
+    meta: jsonb("meta").$type<Record<string, unknown>>().notNull().default({}),
+  },
+  (t) => [index("audit_log_tenant_id_at_idx").on(t.tenantId, t.at)],
+);
+
+/** Stripe webhook events already applied, so a redelivery changes nothing. */
+export const stripeEvents = pgTable(
+  "stripe_events",
+  {
+    eventId: text("event_id").primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id),
+    type: text("type").notNull(),
+    processedAt: timestamptz("processed_at").notNull().defaultNow(),
+  },
+  (t) => [index("stripe_events_tenant_id_idx").on(t.tenantId)],
+);
+
+/**
+ * Failed logins by SHA-256 of the lowercased email, for the login rate limit.
+ * Not tenant-owned: a failure for an unknown email has no tenant.
+ */
+export const loginFailures = pgTable(
+  "login_failures",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    emailHash: text("email_hash").notNull(),
+    at: timestamptz("at").notNull().defaultNow(),
+  },
+  (t) => [index("login_failures_email_hash_at_idx").on(t.emailHash, t.at)],
 );

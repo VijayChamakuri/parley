@@ -29,6 +29,10 @@ export class LocalRecordingStore implements RecordingStore {
     }
   }
 
+  async delete(key: string): Promise<void> {
+    await rm(this.path(key), { force: true });
+  }
+
   private path(key: string): string {
     if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.wav$/i.test(key)) {
       throw new Error("Invalid local recording key");

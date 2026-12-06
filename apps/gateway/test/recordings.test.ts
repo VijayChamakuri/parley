@@ -46,9 +46,9 @@ it("writes a stereo 8 kHz WAV with silence, ordered burst audio and a cleared ta
 });
 
 it("requires S3 variables only for S3 recordings", () => {
-  const DATABASE_URL = "postgres://fixture@localhost:5433/parley";
-  expect(loadConfig({ DATABASE_URL }).PARLEY_RECORDINGS).toBe("local");
-  expect(() => loadConfig({ DATABASE_URL, PARLEY_RECORDINGS: "s3" })).toThrow(
+  const DATABASE_URL_APP = "postgres://fixture@localhost:5433/parley";
+  expect(loadConfig({ DATABASE_URL_APP }).PARLEY_RECORDINGS).toBe("local");
+  expect(() => loadConfig({ DATABASE_URL_APP, PARLEY_RECORDINGS: "s3" })).toThrow(
     /S3_ENDPOINT[\s\S]*S3_SECRET_ACCESS_KEY/,
   );
 });

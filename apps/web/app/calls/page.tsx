@@ -1,20 +1,28 @@
 import { getTenantInfo, listCalls } from "@parley/db/dashboard";
 import Link from "next/link";
-import { DASHBOARD_TENANT_ID, db } from "../../lib/db";
+import { db } from "../../lib/db";
 import { formatDateTime, formatDuration, outcomeDisplay } from "../../lib/format";
+import { requirePageSession } from "../../lib/session";
 import { Badge, Empty, PageTitle } from "../badge";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Calls · Parley" };
 
-export default async function CallsPage() {
-  const tenant = await getTenantInfo(db(), DASHBOARD_TENANT_ID);
-  const calls = await listCalls(db(), DASHBOARD_TENANT_ID);
+export default async function CallsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ deleted?: string }>;
+}) {
+  const session = await requirePageSession();
+  const { deleted } = await searchParams;
+  const tenant = await getTenantInfo(db(), session.tenantId);
+  const calls = await listCalls(db(), session.tenantId);
   const tz = tenant?.timeZone ?? "UTC";
 
   return (
     <main className="mx-auto flex max-w-4xl flex-col gap-6 px-4 py-10">
       <PageTitle title="Calls" subtitle={`${tenant?.name ?? "Unknown tenant"} · times in ${tz}`} />
+      {deleted && <p className="text-sm text-zinc-500">The call and its recording were deleted.</p>}
       {calls.length === 0 ? (
         <Empty>
           No calls yet. Talk to the receptionist on{" "}

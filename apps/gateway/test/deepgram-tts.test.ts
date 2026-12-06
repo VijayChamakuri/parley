@@ -309,7 +309,7 @@ describe("DeepgramTts", () => {
 describe("TTS provider selection", () => {
   const DB = "postgres://parley:x@localhost:5433/parley";
   const REAL = {
-    DATABASE_URL: DB,
+    DATABASE_URL_APP: DB,
     PARLEY_PROVIDERS: "real",
     ANTHROPIC_API_KEY: "a",
     ANTHROPIC_MODEL: "m",

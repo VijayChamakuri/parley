@@ -1,6 +1,11 @@
 export { and, eq, gt, lt, sql } from "drizzle-orm";
+export * from "./audit";
+export * from "./auth";
+export * from "./billing";
 export * from "./client";
 export * from "./env";
 export * from "./migrate";
+export * from "./retention";
 export * as schema from "./schema";
 export * from "./seed";
+export * from "./tenant";

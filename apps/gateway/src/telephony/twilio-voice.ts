@@ -16,7 +16,15 @@ function parameter(name: string, value: string): string {
   return `<Parameter name="${name}" value="${value.replace(/[&<>"']/g, (c) => XML_ENTITIES[c] ?? c)}"/>`;
 }
 
-export function handleTwilioVoice(req: FastifyRequest, reply: FastifyReply, config: PhoneConfig) {
+/** The tenant that owns a dialled number (M5); the gateway falls back to the demo tenant. */
+export type ResolveTenant = (dialled: string | null) => Promise<string>;
+
+export async function handleTwilioVoice(
+  req: FastifyRequest,
+  reply: FastifyReply,
+  config: PhoneConfig,
+  resolveTenant: ResolveTenant,
+) {
   const signature = req.headers["x-twilio-signature"];
   if (typeof signature !== "string" || typeof req.body !== "string") return reply.code(403).send();
 
@@ -38,9 +46,16 @@ export function handleTwilioVoice(req: FastifyRequest, reply: FastifyReply, conf
   }
   const parsed = twilioVoiceFormSchema.safeParse(Object.fromEntries(fields));
   if (!parsed.success) return reply.code(400).send();
-  const { CallSid, From } = parsed.data;
+  const { CallSid, From, To } = parsed.data;
   const callerPhone = normalizePhone(From);
-  const token = createStreamToken(CallSid, callerPhone, config.TWILIO_STREAM_TOKEN_SECRET);
+  const tenantId = await resolveTenant(To ? normalizePhone(To) : null);
+  const token = createStreamToken(
+    CallSid,
+    callerPhone,
+    config.TWILIO_STREAM_TOKEN_SECRET,
+    Date.now(),
+    tenantId,
+  );
   const url = new URL(TWILIO_MEDIA_PATH, config.PUBLIC_BASE_URL);
   url.protocol = "wss:";
   return reply
@@ -51,6 +66,7 @@ export function handleTwilioVoice(req: FastifyRequest, reply: FastifyReply, conf
         `<Response><Connect><Stream url="${url.href}">` +
         parameter("callSid", CallSid) +
         parameter("token", token) +
+        parameter("tenantId", tenantId) +
         (callerPhone ? parameter("callerPhone", callerPhone) : "") +
         "</Stream></Connect></Response>",
     );

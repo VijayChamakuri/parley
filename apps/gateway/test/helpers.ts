@@ -12,7 +12,7 @@ export async function makeApp(
   databaseUrl = requireDatabaseUrl(),
   sessions: AppDeps["sessions"] = {},
 ) {
-  const config = loadConfig({ DATABASE_URL: databaseUrl, PARLEY_ENV: "test" });
+  const config = loadConfig({ DATABASE_URL_APP: databaseUrl, PARLEY_ENV: "test" });
   const sql = createSql(databaseUrl, { max: 1, connectTimeout: 2 });
   const store = new MemoryTurnStore();
   const app = await buildApp({

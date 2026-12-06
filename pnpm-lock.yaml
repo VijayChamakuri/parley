@@ -97,6 +97,9 @@ importers:
 
   packages/db:
     dependencies:
+      '@parley/recordings':
+        specifier: workspace:*
+        version: link:../recordings
       '@parley/shared':
         specifier: workspace:*
         version: link:../shared

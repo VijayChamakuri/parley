@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { type Db, schema } from "@parley/db";
+import { type Db, schema, withTenant } from "@parley/db";
 import {
   DEMO_BUSINESS_CONFIG,
   DEMO_TIME_ZONE,
@@ -20,7 +20,9 @@ export async function prepareSimulationTenant(
   slotTaken: boolean,
   now = new Date(),
 ): Promise<void> {
-  await db.transaction(async (tx) => {
+  // Inserting the tenant row itself is allowed under RLS because app.tenant_id
+  // is set to the new tenant's id.
+  await withTenant(db, tenantId, async (tx) => {
     const [tenant] = await tx
       .insert(schema.tenants)
       .values({

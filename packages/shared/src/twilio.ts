@@ -15,6 +15,8 @@ const streamSid = z.string().regex(/^MZ[0-9a-f]{32}$/i);
 export const twilioVoiceFormSchema = z.looseObject({
   CallSid: twilioCallSidSchema,
   From: z.string().min(1),
+  /** The dialled number; routes the call to the tenant that owns it (M5). */
+  To: z.string().min(1).optional(),
 });
 
 const seq = z.string().regex(/^\d+$/);
@@ -41,6 +43,8 @@ export const twilioIncomingSchema = z.discriminatedUnion("event", [
         scenario: scenarioIdSchema.optional(),
         simMode: providerModeSchema.optional(),
         fixture: z.literal("slot_taken").optional(),
+        /** The tenant the voice webhook resolved from the dialled number; signed in the token. */
+        tenantId: z.uuid().optional(),
         /** Pinned calendar date for a local bench call; refused unless PARLEY_BENCH=true. */
         calendarDate: calendarDateSchema.optional(),
         callerPhone: z

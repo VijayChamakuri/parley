@@ -1,4 +1,9 @@
-import { GetObjectCommand, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  PutObjectCommand,
+  type S3Client,
+} from "@aws-sdk/client-s3";
 import type { RecordingStore } from "./store";
 
 export class S3RecordingStore implements RecordingStore {
@@ -27,5 +32,12 @@ export class S3RecordingStore implements RecordingStore {
       if ((error as Error).name === "NoSuchKey") return null;
       throw error;
     }
+  }
+
+  async delete(key: string): Promise<void> {
+    // S3 DeleteObject succeeds for a missing key.
+    await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }), {
+      abortSignal: AbortSignal.timeout(15_000),
+    });
   }
 }
