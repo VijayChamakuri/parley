@@ -31,6 +31,22 @@ export function readCommittedLoadReports(root: string): LoadReport[] {
 
 const ms = (v: number | null) => (v === null ? "—" : `${v} ms`);
 
+const machineOf = (r: LoadReport) =>
+  `${r.machine.cpu_model}, ${r.machine.cpu_cores} cores, ${r.machine.memory_gb} GB`;
+
+/**
+ * The capacity sentence. When every step passed, the plan ran out first, so
+ * the number is a lower bound: "at least N".
+ */
+export function capacityLine(r: LoadReport): string {
+  const n = r.capacity.concurrent_calls;
+  if (n === null)
+    return `Capacity: none: the 1-call step failed on ${machineOf(r)} (fake providers).`;
+  return r.capacity_is_lower_bound
+    ? `Capacity: **at least ${n}** concurrent calls on ${machineOf(r)} (fake providers). Every step passed, so this is a lower bound, not a measured ceiling.`
+    : `Capacity: **${n}** concurrent calls on ${machineOf(r)} (fake providers); the next step failed.`;
+}
+
 export function renderCapacityMarkdown(reports: readonly LoadReport[]): string {
   const lines = [
     "## Capacity (load test)",
@@ -55,7 +71,7 @@ export function renderCapacityMarkdown(reports: readonly LoadReport[]): string {
       "",
       `Machine: ${r.machine.cpu_model}, ${r.machine.cpu_cores} cores, ${r.machine.memory_gb} GB, ${r.machine.os}, Node ${r.machine.node}.`,
       "",
-      `Capacity: **${r.capacity.concurrent_calls ?? "none"}** concurrent calls (fake providers). Command: \`${r.command}\`.`,
+      `${capacityLine(r)} Command: \`${r.command}\`.`,
       "",
       "| Calls | Completed | Failed | Turn p50 | Turn p95 | Turns (n) | Loop lag p99 | CPU mean | RSS max | Passed |",
       "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",

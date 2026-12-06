@@ -18,8 +18,16 @@ export function failedChecks(step: StepMeasure, baselineP95: number | null): str
   return failed;
 }
 
-/** Judge every step and find capacity: the last step of the unbroken passing run. */
-export function judge(steps: StepMeasure[]): { steps: LoadStep[]; capacity: number | null } {
+/**
+ * Judge every step and find capacity: the last step of the unbroken passing
+ * run. When the last step passed too, the plan ran out before the gateway
+ * did, so capacity is only a lower bound.
+ */
+export function judge(steps: StepMeasure[]): {
+  steps: LoadStep[];
+  capacity: number | null;
+  lowerBound: boolean;
+} {
   const baseline = steps[0]?.turn_latency_ms.p95 ?? null;
   const judged = steps.map((s) => {
     const failed_checks = failedChecks(s, baseline);
@@ -30,5 +38,5 @@ export function judge(steps: StepMeasure[]): { steps: LoadStep[]; capacity: numb
     if (!s.passed) break;
     capacity = s.concurrent_calls;
   }
-  return { steps: judged, capacity };
+  return { steps: judged, capacity, lowerBound: judged.at(-1)?.passed === true };
 }
