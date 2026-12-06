@@ -1,5 +1,6 @@
 import { TURN_TIMING_FIELDS } from "@parley/shared";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { FakeAsr, FakeLlm, FakeTts } from "../src/providers/fake";
 import { callerTurn, makeRig, pause, type Rig, silence, speak, waitFor } from "./voice-helpers";
 
 let rig: Rig | undefined;
@@ -41,9 +42,34 @@ describe("call session: normal turn", () => {
       [1, "agent", false],
     ]);
     expect(store.turns[1]?.timings).toEqual(t);
+    const detail = store.turns[1]?.latencyDetails;
+    expect(detail).toBeDefined();
+    const milestones = [
+      detail?.t_end_of_turn,
+      detail?.t_llm_request,
+      detail?.t_llm_first_text,
+      detail?.t_tts_text_release,
+      t.t_tts_first_byte,
+    ] as number[];
+    expect(milestones).toEqual(milestones.map(() => expect.any(Number)));
+    expect([...milestones].sort((a, b) => a - b)).toEqual(milestones);
     expect(store.turns[1]?.text).toBe(
       "Thanks for calling Demo Barbershop. This is the test voice. How can I help you today?",
     );
+  });
+
+  it("warms speech synthesis before the first model request", async () => {
+    const llm = new FakeLlm();
+    const tts = Object.assign(new FakeTts({ msPerChar: 5 }), { warmUp: vi.fn() });
+    rig = await makeRig({ session: { providers: { mode: "fake", asr: new FakeAsr(), llm, tts } } });
+    expect(tts.warmUp).toHaveBeenCalledOnce();
+    expect(llm.requests).toHaveLength(0);
+    expect(tts.streams).toHaveLength(0);
+    callerTurn(rig.session);
+    await waitFor(() => rig?.transport.timings().length === 1);
+    expect(llm.requests).toHaveLength(1);
+    expect(tts.streams).toHaveLength(1);
+    expect(tts.warmUp).toHaveBeenCalledOnce();
   });
 
   it("records a finished but empty provider reply as a provider error", async () => {
@@ -84,6 +110,17 @@ describe("call session: normal turn", () => {
     // The LLM is still streaming the rest.
     expect(transport.timings()).toHaveLength(0);
     expect(llm.requests[0]?.signal.aborted).toBe(false);
+  });
+
+  it("releases trailing punctuation on idle while the model is still streaming", async () => {
+    rig = await makeRig({ llm: { reply: () => "I can help.", tokenDelayMs: 200 } });
+    const { session, transport, tts } = rig;
+    callerTurn(session);
+    await waitFor(() => transport.messages("agent.text").some((m) => m.delta === "help."));
+    expect(tts.streams[0]?.pushed).toEqual([]);
+    await waitFor(() => tts.streams[0]?.pushed.length === 1, { timeoutMs: 170 });
+    expect(tts.streams[0]?.pushed).toEqual(["I can help."]);
+    expect(transport.timings()).toHaveLength(0);
   });
 
   it("sends the caller and agent history to the LLM on the next turn", async () => {

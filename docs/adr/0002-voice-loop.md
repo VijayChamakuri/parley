@@ -121,3 +121,9 @@ Deepgram uses 500 ms of acoustic silence for endpointing. Complete transcript se
 The default acoustic endpoint adds 200 ms to the silence required for ordinary Deepgram speech-final turns. The longer wait applies to likely incomplete fragments and can also delay a reply to a caller who intentionally stops at such a phrase. These are configured waits, not measured response times. See [Deepgram endpointing](https://developers.deepgram.com/docs/endpointing).
 
 An agent turn canceled before speaking keeps its existing `superseded` or `call_ended` reason in the stored timings. An LLM turn that finishes without any spoken reply or filler is a `provider_error`.
+
+## Revision 4 — Shorter acoustic endpoint and earlier synthesis
+
+[ADR 0006](0006-latency-round.md) restores Deepgram's 300 ms acoustic endpoint. The incomplete-fragment continuation window from revision 3 stays in effect. A pause after a phrase that looks complete can still trigger a reply. Real-mode scenario scoring will check for regressions.
+
+The gateway sends the first substantial opening clause at a comma or the first complete sentence to TTS. When punctuation ends a token, a short idle window lets more text arrive before the gateway releases the sentence. Cartesia opens at call start and synthesizes complete chunks as they arrive.
