@@ -86,7 +86,7 @@ The TypeScript type for these fields is `TurnTimings` in `packages/shared`. The 
 
 ## 5. Current state
 
-Every PR updates this section. Last updated by the real-08 publication (ADR 0012 outcome after fixes).
+Every PR updates this section. Last updated by the portfolio pass (README and docs/portfolio.md).
 
 M0 (foundation), M1 (browser voice loop), M2 (tools and dashboard), M3 (local phone media), M4 (simulator and benchmarks), the M4.5 rounds and M5 (multi-tenant and compliance) are merged. M6 (pilot hardening), the last roadmap milestone, is merged too.
 
