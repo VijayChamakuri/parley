@@ -1,7 +1,7 @@
 import type { EotTrigger } from "@parley/shared";
 import { CLIENT_FRAME_SAMPLES } from "@parley/shared";
 import { describe, expect, it } from "vitest";
-import { EndOfTurnGate, type Schedule } from "../src/providers/end-of-turn";
+import { type EndOfTurnDetails, EndOfTurnGate, type Schedule } from "../src/providers/end-of-turn";
 import { FakeAsr } from "../src/providers/fake";
 import type { AsrEvents } from "../src/providers/types";
 
@@ -25,14 +25,25 @@ function manualClock() {
       }
     }
   };
-  return { schedule, advance };
+  return { schedule, advance, now: () => now };
 }
 
-function gate(silenceMs = 500, continuationMs = 0) {
+function gate(silenceMs = 500, continuationMs = 0, completeMs = 0) {
   const clock = manualClock();
   const fired: EotTrigger[] = [];
-  const g = new EndOfTurnGate(silenceMs, clock.schedule, (t) => fired.push(t), continuationMs);
-  return { g, fired, advance: clock.advance };
+  const details: EndOfTurnDetails[] = [];
+  const g = new EndOfTurnGate(
+    silenceMs,
+    clock.schedule,
+    (t, d) => {
+      fired.push(t);
+      details.push(d);
+    },
+    continuationMs,
+    completeMs,
+    clock.now,
+  );
+  return { g, fired, details, advance: clock.advance };
 }
 
 describe("EndOfTurnGate", () => {
@@ -215,5 +226,122 @@ describe("FakeAsr end-of-turn triggers", () => {
     feed(0, 3000);
     expect(ends.map((e) => e.trigger)).toEqual(["silence_timer"]);
     expect(ends[0]?.speechEnd).toBe(1200);
+  });
+});
+
+describe("EndOfTurnGate: END_OF_TURN_COMPLETE_MS (ADR 0012)", () => {
+  // Deepgram-style setup: 500 ms silence, 1300 ms continuation, 250 ms after a complete line.
+  const real = () => gate(500, 1300, 250);
+
+  it.each([
+    "What openings do you have for a haircut this coming Wednesday morning?", // 13
+    "That's enough, I'm just checking.", // 13
+    "I'd like a haircut this coming Friday at ten in the morning.", // 15
+    "My name is Sam Reed, and my number is 317-555-0115.", // 15
+    "I'd like a haircut and beard trim this coming Thursday at ten.", // 19
+  ])("ends a complete sentence after 250 ms: %s", (line) => {
+    const { g, fired, details, advance } = real();
+    g.final(line);
+    advance(249);
+    expect(fired).toEqual([]);
+    advance(1);
+    expect(fired).toEqual(["silence_timer"]);
+    expect(details).toEqual([{ reason: "silence_timer", waitMs: 250 }]);
+  });
+
+  it.each([
+    [
+      "the 15-pause-time split before the time",
+      "I'd like a haircut this coming Friday at.",
+      "Ten in the morning.",
+    ],
+    ["a split day", "I'd like a haircut this coming Friday.", "At ten in the morning."],
+    [
+      "a phone number split across finals (19)",
+      "My name is Sam Reed, and my number is 317.",
+      "555-0119.",
+    ],
+    ["a phone number split mid-group (15)", "And my number is 317-555.", "0115."],
+  ])(
+    "keeps the continuation window for %s, so a short wait never cuts the caller off",
+    (_label, first, rest) => {
+      const { g, fired, details, advance } = real();
+      g.final(first);
+      // The caller pauses longer than both the complete and the ordinary window.
+      advance(1200);
+      expect(fired).toEqual([]);
+      g.final(rest);
+      advance(249);
+      expect(fired).toEqual([]);
+      advance(1);
+      expect(fired).toEqual(["silence_timer"]);
+      expect(details[0]?.reason).toBe("silence_timer");
+    },
+  );
+
+  it("ends at the normal silence deadline when a speech onset yields no words", () => {
+    const { g, fired, details, advance } = real();
+    g.final("Thursday morning.");
+    advance(210);
+    g.speechStarted();
+    advance(40);
+    expect(fired).toEqual([]);
+    g.partial(" ");
+    advance(249);
+    expect(fired).toEqual([]);
+    g.speechStarted();
+    advance(1);
+    expect(fired).toEqual(["silence_timer"]);
+    expect(details).toEqual([{ reason: "silence_timer", waitMs: 500 }]);
+  });
+
+  it("cancels the normal timer on interim words and waits for the new final", () => {
+    const { g, fired, details, advance } = real();
+    g.final("Thursday morning.");
+    advance(210);
+    g.speechStarted();
+    advance(90);
+    g.partial("Actually, Friday");
+    advance(300);
+    expect(fired).toEqual([]);
+    g.final("Actually, Friday morning.");
+    advance(249);
+    expect(fired).toEqual([]);
+    advance(1);
+    expect(details).toEqual([{ reason: "silence_timer", waitMs: 250 }]);
+  });
+
+  it("reports continuation when the continuation window itself ends the turn", () => {
+    const { g, fired, details, advance } = real();
+    g.final("My number is 317-555.");
+    advance(1300);
+    expect(fired).toEqual(["silence_timer"]);
+    expect(details).toEqual([{ reason: "continuation", waitMs: 1300 }]);
+  });
+
+  it("a line without sentence punctuation keeps the ordinary 500 ms window", () => {
+    const { g, fired, advance } = real();
+    g.final("yeah sure");
+    advance(499);
+    expect(fired).toEqual([]);
+    advance(1);
+    expect(fired).toEqual(["silence_timer"]);
+  });
+
+  it("with END_OF_TURN_COMPLETE_MS=0 a complete sentence waits the full 500 ms (the M6 behavior)", () => {
+    const { g, fired, advance } = gate(500, 1300, 0);
+    g.final("That's enough, I'm just checking.");
+    advance(499);
+    expect(fired).toEqual([]);
+    advance(1);
+    expect(fired).toEqual(["silence_timer"]);
+  });
+
+  it("records the wait from the last final for speech_final too", () => {
+    const { g, details, advance } = real();
+    g.final("Hello there.");
+    advance(40);
+    g.speechFinal();
+    expect(details).toEqual([{ reason: "speech_final", waitMs: 40 }]);
   });
 });

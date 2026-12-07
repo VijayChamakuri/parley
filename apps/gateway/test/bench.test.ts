@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { EMPTY_LATENCY_DETAILS } from "@parley/shared";
 import { expect, it } from "vitest";
 import {
   type Benchmark,
@@ -479,4 +480,99 @@ it("reports time to answer overall and by path from t_answer_audio (ADR 0009)", 
   // Old reports render without the rows.
   expect(renderBenchmarkMarkdown([benchmark])).not.toContain("Time to answer");
   expect(waterfallSvg(benchmark)).not.toContain("Time to answer");
+});
+
+it("reports raw request timing, endpoint mix and the templated answer waterfall", () => {
+  const timing = {
+    t_request: 250,
+    t_first_event: 260,
+    t_first_text: null,
+    t_tool_ready: 350,
+    t_message_stop: 400,
+    thinking_blocks: 1,
+    output_tokens: 12,
+    effort: "low",
+  };
+  const turn = actual.turns[0];
+  if (!turn) throw new Error("missing turn fixture");
+  const observed: ObservedCall = {
+    ...actual,
+    discarded_llm_timing: [{ ...timing, discarded: true }],
+    turns: [
+      {
+        ...turn,
+        filler_spoken: true,
+        latency_details: {
+          ...EMPTY_LATENCY_DETAILS,
+          answer_path: "templated",
+          eot_trigger: "continuation",
+          eot_wait_ms: 30,
+          t_end_of_turn: 230,
+          t_answer_audio: 1100,
+          t_answer_tts_release: 750,
+          t_answer_tts_byte: 850,
+          tool_execution_ms: 50,
+          llm_timing: [timing],
+        },
+      },
+    ],
+  };
+  const report = {
+    ...benchmark,
+    summary: summarizeScores([scoreScenario(scenario, observed, simulation, "fake")]),
+  };
+  expect(report.summary).toMatchObject({
+    llm_ttft_ms: { n: 2, p95: 10 },
+    llm_tool_ready_ms: { n: 2, p95: 100 },
+    llm_output_tokens: { n: 2, p50: 12 },
+    llm_requests_with_thinking: 2,
+    speculative_discarded: 1,
+    eot_by_trigger: {
+      continuation: { count: 1, speech_to_eot: { p50: 130 }, final_to_eot: { p50: 30 } },
+    },
+    answer_waterfall: {
+      templated: {
+        first_model_round: { p50: 150 },
+        tool_execution: { p50: 50 },
+        filler_gate: { p50: 250 },
+        answer_tts: { p50: 100 },
+      },
+    },
+  });
+  expect(renderBenchmarkMarkdown([report])).toContain("LLM output tokens | 12 | 12");
+  expect(waterfallSvg(report)).toContain("templated · Answer synthesis");
+  expect(renderBenchmarkMarkdown([benchmark])).not.toContain("LLM output tokens");
+});
+
+it("reports speculative head start only when measurements are present", () => {
+  const turn = actual.turns[0];
+  if (!turn) throw new Error("missing turn fixture");
+  const score = scoreScenario(
+    scenario,
+    {
+      ...actual,
+      turns: [
+        turn,
+        ...[0, 70].map((headStart) => ({
+          ...turn,
+          latency_details: {
+            ...EMPTY_LATENCY_DETAILS,
+            speculative: "used" as const,
+            speculative_head_start_ms: headStart,
+          },
+        })),
+      ],
+    },
+    simulation,
+    "fake",
+  );
+  const summary = summarizeScores([score]);
+  expect(summary.speculative_head_start_ms).toMatchObject({ n: 2, p50: 0, p95: 70 });
+  expect(renderBenchmarkMarkdown([{ ...benchmark, summary }])).toContain(
+    "| Speculative request head start | 0 ms | 70 ms | — | 2 |",
+  );
+
+  const olderScore = scoreScenario(scenario, actual, simulation, "fake");
+  expect(summarizeScores([olderScore])).not.toHaveProperty("speculative_head_start_ms");
+  expect(renderBenchmarkMarkdown([benchmark])).not.toContain("Speculative request head start");
 });

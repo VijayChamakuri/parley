@@ -1,4 +1,5 @@
 import {
+  ANSWER_STAGES,
   type Benchmark,
   cacheLine,
   DETAILED_WATERFALL_STAGES,
@@ -56,11 +57,27 @@ export function waterfallSvg(report: Benchmark): string {
       n: answer.n,
     });
   }
+  const answerWaterfall = report.summary.answer_waterfall;
+  if (answerWaterfall) {
+    for (const [path] of PATHS) {
+      for (const [key, label] of ANSWER_STAGES) {
+        const { p50, n } = answerWaterfall[path][key];
+        if (n > 0)
+          stages.push({
+            label: `${path.replaceAll("_", " ")} · ${label}`,
+            from: 0,
+            to: p50 ?? 0,
+            p50,
+            n,
+          });
+      }
+    }
+  }
   const cache = report.summary.cache;
   const height = 288 + 44 * (stages.length - WATERFALL_STAGES.length);
   const lower = Math.min(0, ...stages.map((s) => s.to));
   const upper = Math.max(1, ...stages.map((s) => s.to));
-  const barStart = detail ? 260 : 221;
+  const barStart = answerWaterfall ? 340 : detail ? 260 : 221;
   const position = (ms: number) =>
     barStart + Math.round(((ms - lower) * (621 - barStart)) / (upper - lower));
   const rows = stages.map((stage, i) => {
