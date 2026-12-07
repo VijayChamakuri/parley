@@ -8,7 +8,7 @@ Parley is a real-time AI voice receptionist for small service businesses. It han
 
 **M5 makes it safe for more than one business.** The dashboard needs a login. Postgres row-level security keeps each business's calls, bookings and recordings to itself, and tests check it table by table. Logs and the dashboard mask personal data, an audit log records who saw or changed what, old calls are purged on a per-business schedule, the recording disclosure is per business, and billing runs in Stripe test mode only. See [ADR 0010](docs/adr/0010-tenancy-and-compliance.md).
 
-**M4 adds scripted voice evaluations.** The Python simulator replays booking, availability, interruption, pause, noise, and hang-up scenarios over the local phone transport. CI scores the scenarios with fakes, and [BENCHMARKS.md](BENCHMARKS.md) is generated from committed real-mode reports. The latest real run, real-07, passed 17/20 with time to first audio p50 / p95 of 1,586 / 4,971 ms and time to answer p50 / p95 of 6,263 / 14,194 ms. Real-06 remains the best run for task success at 20/20.
+**M4 adds scripted voice evaluations.** The Python simulator replays booking, availability, interruption, pause, noise, and hang-up scenarios over the local phone transport. CI scores the scenarios with fakes, and [BENCHMARKS.md](BENCHMARKS.md) is generated from committed real-mode reports. The latest and recommended real run, real-08, passed 20/20 with time to first audio p50 / p95 of 1,891 / 2,910 ms (the best p95 of any published run) and time to answer p50 / p95 of 2,454 / 10,226 ms (the best median). Real-07 has the lowest time to first audio p50 (1,586 ms) but failed 3 of 20 scenarios. The section 3 latency goals (p50 800 ms, p95 1,500 ms) are not met.
 
 **Local phone media and recordings.** `pnpm phone:sim` sends a short synthetic caller clip through the Twilio Media Streams WebSocket. The gateway plays a recording notice, answers using the same pipeline as the browser, and saves a stereo recording. Open the call under `/calls` to play it.
 
@@ -108,7 +108,7 @@ Text messages stay fake (`PARLEY_SMS=fake`): they are stored and shown on the ca
 
 ### Latency round 3 settings
 
-[ADR 0012](docs/adr/0012-latency-round-3.md) describes what the benchmark measures and compares real-07 with the published baseline.
+[ADR 0012](docs/adr/0012-latency-round-3.md) describes what the benchmark measures and compares real-06, real-07 and real-08. Latency round 3 is closed.
 
 | Variable | Default | What it controls | M6 rollback |
 | --- | --- | --- | --- |
