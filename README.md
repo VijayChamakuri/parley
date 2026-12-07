@@ -1,18 +1,68 @@
 # Parley
 
-Parley is a real-time AI voice receptionist for small service businesses. It handles interruptions, checks appointment availability, and books through voice. The dashboard shows transcripts, call outcomes, bookings, texts, and phone recordings.
+Parley is a real-time AI voice receptionist for small service businesses: it answers a caller, checks availability and books appointments over voice, and stops talking when the caller interrupts. It was built and benchmarked end to end at zero cost, with fake providers by default, a scripted caller simulator, and every published number backed by a committed results file.
 
-## Status
+## Results
 
-**M6 hardens Parley for a pilot.** A caller can ask for a person and is transferred to the business's number, or can leave a voicemail. When a speech or model provider drops, the gateway reconnects, or says a short fallback line and offers voicemail instead of going silent. A restart drains calls gracefully, calls past the capacity limit go to voicemail, `pnpm load` measures how many concurrent calls one gateway handles with fake providers, and local OpenTelemetry dashboards and a `/status` page show what the gateway is doing. See [ADR 0011](docs/adr/0011-pilot-hardening.md). Everything runs locally at no cost; no real phone call was made.
+| Metric | Value | Source |
+| --- | --- | --- |
+| Task success, real-08 | 20/20 scripted scenarios | [results/m4-bench-real-08.json](results/m4-bench-real-08.json) |
+| Time to first audio p50 / p95, real-08 | 1891 ms / 2910 ms (n = 42) | [results/m4-bench-real-08.json](results/m4-bench-real-08.json) |
+| Time to answer p50 / p95, real-08 | 2454 ms / 10226 ms (n = 42) | [results/m4-bench-real-08.json](results/m4-bench-real-08.json) |
+| Barge-in latency p50, real-08 | 1380 ms (n = 4) | [results/m4-bench-real-08.json](results/m4-bench-real-08.json) |
+| Capacity, load-m6 | 150 concurrent simulated calls on Apple M2, fake providers | [results/m6-load-load-m6.json](results/m6-load-load-m6.json) |
+| Turn latency p95 at 150 calls, load-m6 | 508 ms | [results/m6-load-load-m6.json](results/m6-load-load-m6.json) |
+| Failed calls at 150 calls, load-m6 | 0 of 150 | [results/m6-load-load-m6.json](results/m6-load-load-m6.json) |
 
-**M5 makes it safe for more than one business.** The dashboard needs a login. Postgres row-level security keeps each business's calls, bookings and recordings to itself, and tests check it table by table. Logs and the dashboard mask personal data, an audit log records who saw or changed what, old calls are purged on a per-business schedule, the recording disclosure is per business, and billing runs in Stripe test mode only. See [ADR 0010](docs/adr/0010-tenancy-and-compliance.md).
+The latency goals (p50 800 ms, p95 1500 ms) are not met; see [ADR 0012](docs/adr/0012-latency-round-3.md#outcome-after-fixes-real-08).
 
-**M4 adds scripted voice evaluations.** The Python simulator replays booking, availability, interruption, pause, noise, and hang-up scenarios over the local phone transport. CI scores the scenarios with fakes, and [BENCHMARKS.md](BENCHMARKS.md) is generated from committed real-mode reports. The latest and recommended real run, real-08, passed 20/20 with time to first audio p50 / p95 of 1,891 / 2,910 ms (the best p95 of any published run) and time to answer p50 / p95 of 2,454 / 10,226 ms (the best median). Real-07 has the lowest time to first audio p50 (1,586 ms) but failed 3 of 20 scenarios. The section 3 latency goals (p50 800 ms, p95 1,500 ms) are not met.
+Real-08 used Deepgram ASR, Anthropic Claude Haiku 5.5 and Deepgram Aura TTS against simulated callers over the local phone transport. Time to first audio is caller speech end to the first agent audio frame sent (a reply or a filler line); time to answer ends at the actual answer's audio. All runs are in [BENCHMARKS.md](BENCHMARKS.md).
 
-**Local phone media and recordings.** `pnpm phone:sim` sends a short synthetic caller clip through the Twilio Media Streams WebSocket. The gateway plays a recording notice, answers using the same pipeline as the browser, and saves a stereo recording. Open the call under `/calls` to play it.
+## How it works
 
-The browser booking demo is at `/talk`. The default voice and SMS providers are deterministic fakes for offline use and CI. Booking tools write to local Postgres. Real voice mode uses Deepgram for speech recognition, Anthropic for the model, and Deepgram Aura for the voice (Cartesia is optional; see ADR 0007). See [AGENTS.md](AGENTS.md) for the current capabilities and roadmap.
+```mermaid
+flowchart LR
+  caller["Caller audio: browser /talk or local Twilio Media Streams sim"] --> gw["Gateway, Fastify"]
+  gw --> asr["Deepgram nova-3 streaming ASR"]
+  asr --> eot["End-of-turn gate"]
+  eot --> llm["Anthropic Claude Haiku with tools: check_availability, book_appointment, transfer_to_human, leave_voicemail"]
+  llm --> answer{"Templated answer or model text"}
+  answer --> tts["Deepgram Aura TTS"]
+  tts --> out["Caller"]
+  gw --- pg[("Postgres with row-level security")]
+  pg --- dash["Dashboard, Next.js"]
+  gw -.-> otel["OpenTelemetry"]
+```
+
+What is hard about it:
+
+- **Turn taking.** The gateway must decide when the caller has finished without cutting off a pause, and stop playback when the caller talks over it without stopping on noise or stale events. Barge-in needs confirmed words, and an end-of-turn gate holds incomplete phrases such as a half-spoken phone number. See [ADR 0002](docs/adr/0002-voice-loop.md) and [ADR 0012](docs/adr/0012-latency-round-3.md).
+- **Overlapping the model with the caller.** A model request can start speculatively at a complete-sounding final and stay buffered until the turn is confirmed, and a tool starts as soon as its block is complete. See [ADR 0012](docs/adr/0012-latency-round-3.md).
+- **Templated availability answers.** An unambiguous availability result is spoken as a deterministic sentence, skipping a second model round. See [ADR 0008](docs/adr/0008-latency-round-2.md).
+- **Measuring it honestly.** Every turn stores its timestamps, and a Python simulator replays 20 scripted callers with pauses, noise and interruptions over the phone protocol; reports and charts are generated only from committed JSON. See [ADR 0005](docs/adr/0005-simulator-and-benchmarks.md).
+- **Multi-tenant data.** Postgres row-level security is forced on every tenant table and the app role cannot bypass it, with PII masking, an audit log, retention and a recording disclosure. See [ADR 0010](docs/adr/0010-tenancy-and-compliance.md).
+- **Pilot hardening.** Provider drops reconnect or fall back to a spoken line and voicemail, a restart drains active calls, and a capacity cap sends overflow to voicemail. See [ADR 0011](docs/adr/0011-pilot-hardening.md).
+
+## Honest limitations
+
+- **No real phone call was made.** Vijay's Twilio trial account blocks Stream and has no owned number, and he declined a paid upgrade, so calls are simulated over the local Media Streams protocol. A real call needs a paid Twilio account. The Twilio transfer is unit-tested only. ([ADR 0004](docs/adr/0004-phone-line-local.md), [ADR 0011](docs/adr/0011-pilot-hardening.md))
+- **No hosted deployment.** There was no deploy, and there is no hosted status page, alerting or paging. ([ADR 0011](docs/adr/0011-pilot-hardening.md))
+- **Latency goals are not met.** Real-08 time to first audio p50 is 1891 ms against the 800 ms goal, and p95 is 2910 ms against the 1500 ms goal. ([ADR 0012](docs/adr/0012-latency-round-3.md#outcome-after-fixes-real-08))
+- **Barge-in is slow.** Real-08 barge-in p50 is 1380 ms (n = 4), slower than real-06's 1082 ms and far above the 200 ms goal. ([ADR 0012](docs/adr/0012-latency-round-3.md#outcome-after-fixes-real-08))
+- **Answer latency tail.** Real-08 time to answer p95 is 10226 ms and the maximum is 22322 ms. ([ADR 0012](docs/adr/0012-latency-round-3.md#outcome-after-fixes-real-08))
+- **Fake SMS and Stripe test mode only.** Texts are recorded, not sent, and billing refuses any key that is not a Stripe test key. ([ADR 0003](docs/adr/0003-tools-and-bookings.md), [ADR 0010](docs/adr/0010-tenancy-and-compliance.md))
+- **Capacity was measured with fake providers only.** It says nothing about provider rate limits, provider latency, network or real telephony, so `MAX_CONCURRENT_CALLS` stays 20. ([ADR 0011](docs/adr/0011-pilot-hardening.md))
+
+## Milestones
+
+- **M1 and M2, voice loop, tools and dashboard.** The browser demo at `/talk` streams the mic to the gateway, books through tools against local Postgres and shows calls, transcripts and bookings in the dashboard. ([ADR 0002](docs/adr/0002-voice-loop.md), [ADR 0003](docs/adr/0003-tools-and-bookings.md))
+- **M3, local phone media and recordings.** `pnpm phone:sim` streams a synthetic caller through the Twilio Media Streams WebSocket, and the gateway plays a recording notice, answers through the same pipeline and saves a stereo recording. ([ADR 0004](docs/adr/0004-phone-line-local.md))
+- **M4, scripted voice evaluations.** The Python simulator replays 20 scenarios over the local phone transport, CI scores them with fakes, and [BENCHMARKS.md](BENCHMARKS.md) is generated from committed real-mode reports. ([ADR 0005](docs/adr/0005-simulator-and-benchmarks.md))
+- **Latency rounds.** Three rounds added stage timings, templated answers, speculative requests and early tool execution; real-08 is the latest and recommended run, and latency round 3 is closed. ([ADR 0006](docs/adr/0006-latency-round.md), [ADR 0008](docs/adr/0008-latency-round-2.md), [ADR 0009](docs/adr/0009-real-run-variance.md), [ADR 0012](docs/adr/0012-latency-round-3.md))
+- **M5, multi-tenant and compliance.** Logins, Postgres row-level security with table-by-table isolation tests, PII masking, an audit log, retention, a per-business disclosure and Stripe test-mode billing. ([ADR 0010](docs/adr/0010-tenancy-and-compliance.md))
+- **M6, pilot hardening.** Warm transfer, voicemail, reconnect and fallback, graceful drain, a capacity cap with a load test, OpenTelemetry dashboards and a local `/status` page, all run locally at no cost. ([ADR 0011](docs/adr/0011-pilot-hardening.md))
+
+Default voice and SMS providers are deterministic fakes for offline use and CI; real voice mode uses Deepgram, Anthropic and Deepgram Aura (Cartesia is optional, [ADR 0007](docs/adr/0007-deepgram-aura-tts.md)). See [AGENTS.md](AGENTS.md) for the current capabilities.
 
 ## Prerequisites
 
