@@ -84,6 +84,10 @@ export interface FakeAsrOptions {
   eotSilenceMs?: number;
   /** Silence after the last speech before UtteranceEnd. Default 1000. */
   utteranceEndMs?: number;
+  /** END_OF_TURN_COMPLETE_MS on the audio clock (ADR 0012). Default 0: off. */
+  eotCompleteMs?: number;
+  /** The gate's continuation window for unfinished lines. Default 0: off, as before. */
+  continuationMs?: number;
 }
 
 /**
@@ -145,12 +149,26 @@ export class FakeAsrStream implements AsrStream {
       speechFinal: typeof sf === "function" ? sf : () => sf,
       eotSilenceMs: options.eotSilenceMs ?? 500,
       utteranceEndMs: options.utteranceEndMs ?? 1000,
+      eotCompleteMs: options.eotCompleteMs ?? 0,
+      continuationMs: options.continuationMs ?? 0,
     };
     // Same gate as the Deepgram provider, but on the audio clock.
-    this.gate = new EndOfTurnGate(this.o.eotSilenceMs, this.audioSchedule, (trigger) => {
-      this.triggers.push(trigger);
-      this.events.onEndOfTurn({ speechEndAudioOffsetMs: this.speechEndForTurn, trigger });
-    });
+    this.gate = new EndOfTurnGate(
+      this.o.eotSilenceMs,
+      this.audioSchedule,
+      (trigger, details) => {
+        this.triggers.push(trigger);
+        this.events.onEndOfTurn({
+          speechEndAudioOffsetMs: this.speechEndForTurn,
+          trigger,
+          reason: details.reason,
+          waitMs: details.waitMs,
+        });
+      },
+      this.o.continuationMs,
+      this.o.eotCompleteMs,
+      () => this.offsetMs,
+    );
   }
 
   write(pcm: Uint8Array): void {
@@ -283,16 +301,26 @@ export interface FakeLlmOptions {
   tokenDelayMs?: number;
   /** Token usage to report for the nth request; none by default, like a provider without usage. */
   usage?: (callIndex: number) => LlmUsage;
+  /**
+   * Wall-clock pause after the tool calls and before the end event, so tests
+   * can interrupt a round between a complete tool_use and message stop (ADR 0012).
+   */
+  toolTailMs?: number;
+  /** Effort to report (ADR 0012); the fake sends nothing anywhere. */
+  effort?: string | null;
 }
 
 export class FakeLlm implements LlmProvider {
   readonly name = "fake";
   readonly model = "fake-llm";
+  readonly effort: string | null;
   /** Every request seen, so tests can check signals and history. */
   readonly requests: LlmRequest[] = [];
   private toolIds = 0;
 
-  constructor(private readonly options: FakeLlmOptions = {}) {}
+  constructor(private readonly options: FakeLlmOptions = {}) {
+    this.effort = options.effort ?? null;
+  }
 
   async *stream(request: LlmRequest): AsyncIterable<LlmEvent> {
     request.onRequestSent?.();
@@ -309,8 +337,11 @@ export class FakeLlm implements LlmProvider {
     const toolCalls = request.toolChoice === "none" ? [] : (step.toolCalls ?? []);
 
     await sleep(this.options.firstTokenDelayMs ?? 30, request.signal);
+    // Like message_start: the response began, before any token (ADR 0012).
+    yield { type: "start" };
     // Split into word tokens that keep their trailing whitespace.
-    for (const token of step.text?.match(/\S+\s*/g) ?? []) {
+    const tokens = step.text?.match(/\S+\s*/g) ?? [];
+    for (const token of tokens) {
       if (request.signal.aborted) throw abortError();
       yield { type: "text", text: token };
       await sleep(this.options.tokenDelayMs ?? 10, request.signal);
@@ -320,14 +351,26 @@ export class FakeLlm implements LlmProvider {
       if (request.signal.aborted) throw abortError();
       const id = `toolu_fake_${++this.toolIds}`;
       yield { type: "tool_use_start", name: call.name };
-      yield { type: "tool_use", id, name: call.name, input: call.input };
       blocks.push({ type: "tool_use", id, name: call.name, input: call.input });
+      yield {
+        type: "tool_use",
+        id,
+        name: call.name,
+        input: call.input,
+        partial: { role: "assistant", content: [...blocks] },
+      };
+    }
+    if (toolCalls.length > 0 && this.options.toolTailMs) {
+      await sleep(this.options.toolTailMs, request.signal);
     }
     yield {
       type: "end",
       stopReason: toolCalls.length > 0 ? "tool_use" : "end_turn",
       message: { role: "assistant", content: toolCalls.length > 0 ? blocks : (step.text ?? "") },
       ...(this.options.usage ? { usage: this.options.usage(index) } : {}),
+      // A rough count: one token per word, plus a few per tool call.
+      outputTokens: tokens.length + toolCalls.length * 10,
+      thinkingBlocks: 0,
     };
   }
 }

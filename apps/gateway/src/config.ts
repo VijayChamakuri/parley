@@ -74,6 +74,34 @@ const configSchema = z
      * at the current local time. Latency timestamps stay real.
      */
     PARLEY_CALENDAR_DATE: calendarDateSchema.optional(),
+    // ---- Latency round 3 (ADR 0012). Each off value restores the M6 behavior. ----
+    /** Start each tool when its tool_use block is complete, not at message stop. */
+    EARLY_TOOL_START: z.stringbool().default(true),
+    /** Start the model request at a complete-sounding final, before the end of turn. */
+    SPECULATIVE_LLM: z.stringbool().default(true),
+    /**
+     * Silence after a final that ends in sentence punctuation and does not sound
+     * unfinished; 0 uses END_OF_TURN_SILENCE_MS for every line (the M6 behavior).
+     */
+    END_OF_TURN_COMPLETE_MS: z.coerce.number().int().min(0).max(5000).default(250),
+    /** Reconnect the TTS socket as soon as it closes, so the next turn finds it open. */
+    TTS_KEEP_WARM: z.stringbool().default(true),
+    /** Release the first clause at a semicolon, colon or dash too, not only a comma. */
+    EARLY_CLAUSE: z.stringbool().default(true),
+    /**
+     * Skip the filler once the tool result is back, and only add the post-filler
+     * gap while the filler is still playing.
+     */
+    FILLER_TIMING: z.stringbool().default(true),
+    /** Output token cap per model request, thinking included (M6 used 4096). */
+    ANTHROPIC_MAX_TOKENS: z.coerce.number().int().min(256).max(64_000).default(1024),
+    /**
+     * adaptive sends no thinking setting (the model's default, the M6
+     * behavior); disabled and between_tools turn thinking off where the
+     * model allows it, at effort high or below.
+     */
+    ANTHROPIC_THINKING: z.enum(["adaptive", "disabled", "between_tools"]).default("adaptive"),
+
     // ---- M6 pilot hardening (ADR 0011) ----
     /** Concurrent calls this gateway takes; phone calls past it go to voicemail. */
     MAX_CONCURRENT_CALLS: z.coerce.number().int().min(1).max(10_000).default(20),
@@ -159,6 +187,16 @@ const configSchema = z
     if (cfg.PARLEY_SMS === "twilio") {
       requireAll(TWILIO_VARS, "is required when PARLEY_SMS=twilio");
     }
+    if (
+      cfg.ANTHROPIC_THINKING !== "adaptive" &&
+      (cfg.ANTHROPIC_EFFORT === "xhigh" || cfg.ANTHROPIC_EFFORT === "max")
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["ANTHROPIC_THINKING"],
+        message: "turns thinking off only at ANTHROPIC_EFFORT high or below",
+      });
+    }
     if (cfg.PARLEY_TELEPHONY === "twilio") {
       requireAll(
         [
@@ -179,7 +217,10 @@ const configSchema = z
     }
   });
 
-export type Config = z.infer<typeof configSchema>;
+export type Config = z.infer<typeof configSchema> & {
+  /** ANTHROPIC_EFFORT was set to an empty value: send no effort at all (ADR 0012). */
+  ANTHROPIC_EFFORT_NONE: boolean;
+};
 
 export class ConfigError extends Error {
   override name = "ConfigError";
@@ -193,7 +234,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   // Treat empty strings like unset, matching how .env.example leaves blanks.
   const cleaned = Object.fromEntries(Object.entries(env).filter(([, v]) => v !== ""));
   const result = configSchema.safeParse(cleaned);
-  if (result.success) return result.data;
+  if (result.success) {
+    return { ...result.data, ANTHROPIC_EFFORT_NONE: env.ANTHROPIC_EFFORT === "" };
+  }
 
   const problems = result.error.issues.map((issue) => {
     const name = issue.path.join(".");
