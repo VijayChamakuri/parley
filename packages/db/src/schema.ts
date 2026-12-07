@@ -1,5 +1,6 @@
 import {
   type BusinessConfig,
+  type LlmTiming,
   PHONE_RECORDING_NOTICE,
   type TurnLatencyDetails,
 } from "@parley/shared";
@@ -30,6 +31,8 @@ import {
 const timestamptz = (name: string) => timestamp(name, { withTimezone: true, precision: 3 });
 
 export interface CallProviders {
+  /** Timing for speculation discarded when the call ended before another turn. */
+  discardedLlmTiming?: LlmTiming[];
   mode: "fake" | "real";
   asr: string;
   llm: string;

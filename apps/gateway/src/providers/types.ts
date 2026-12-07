@@ -71,6 +71,10 @@ export interface LlmToolDefinition {
   inputSchema: Record<string, unknown>;
 }
 
+export type LlmTimingEvent =
+  | { type: "first_event" | "first_text" | "tool_ready" | "thinking" }
+  | { type: "message_stop"; outputTokens?: number };
+
 export interface LlmRequest {
   /** Stable instructions. Providers may cache this across turns. */
   system: string;
@@ -82,6 +86,8 @@ export interface LlmRequest {
   messages: LlmMessage[];
   /** Fired by the provider immediately before dispatching the request. */
   onRequestSent?: () => void;
+  /** Provider milestones independent of when the pipeline releases an event. */
+  onTiming?: (event: LlmTimingEvent) => void;
   /** Aborting must stop the stream promptly and release the request. */
   signal: AbortSignal;
 }

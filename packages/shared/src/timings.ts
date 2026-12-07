@@ -106,6 +106,7 @@ export const llmTimingSchema = z.object({
   effort: z.string().nullable(),
   /** Started before the end of turn (SPECULATIVE_LLM). */
   speculative: z.boolean().optional(),
+  discarded: z.boolean().optional(),
 });
 export type LlmTiming = z.infer<typeof llmTimingSchema>;
 
@@ -153,6 +154,9 @@ export const turnLatencyDetailsSchema = z.object({
   eot_trigger: z.enum(EOT_REASONS).optional(),
   /** ADR 0012: ms from the caller's last final segment to the end of turn. */
   eot_wait_ms: z.number().nullable().optional(),
+  /** The answer segment's own synthesis timestamps, including when buffered. */
+  t_answer_tts_release: epochMs.optional(),
+  t_answer_tts_byte: epochMs.optional(),
   /** ADR 0012: whether a speculative request served this turn. */
   speculative: z.enum(SPECULATIVE_OUTCOMES).optional(),
   /** ADR 0012: speculative requests discarded since the previous agent turn. */

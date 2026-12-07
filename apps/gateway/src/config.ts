@@ -100,7 +100,7 @@ const configSchema = z
      * behavior); disabled and between_tools turn thinking off where the
      * model allows it, at effort high or below.
      */
-    ANTHROPIC_THINKING: z.enum(["adaptive", "disabled", "between_tools"]).default("adaptive"),
+    ANTHROPIC_THINKING: z.enum(["auto", "adaptive", "disabled", "between_tools"]).default("auto"),
 
     // ---- M6 pilot hardening (ADR 0011) ----
     /** Concurrent calls this gateway takes; phone calls past it go to voicemail. */
@@ -188,7 +188,7 @@ const configSchema = z
       requireAll(TWILIO_VARS, "is required when PARLEY_SMS=twilio");
     }
     if (
-      cfg.ANTHROPIC_THINKING !== "adaptive" &&
+      (cfg.ANTHROPIC_THINKING === "disabled" || cfg.ANTHROPIC_THINKING === "between_tools") &&
       (cfg.ANTHROPIC_EFFORT === "xhigh" || cfg.ANTHROPIC_EFFORT === "max")
     ) {
       ctx.addIssue({
