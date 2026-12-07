@@ -72,10 +72,10 @@ def calendar_date(value: str | None) -> str | None:
     return chosen
 
 
-def check_bench_gateway(port: int, pinned: str | None, timeout: float = 3.0) -> None:
+def check_bench_gateway(port: int, pinned: str | None, timeout: float = 3.0) -> str | None:
     """A pinned date needs a gateway started with PARLEY_BENCH=true; say so up front."""
     if pinned is None:
-        return
+        return None
     url = f"http://localhost:{port}/readyz"
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
@@ -88,6 +88,17 @@ def check_bench_gateway(port: int, pinned: str | None, timeout: float = 3.0) -> 
             f"refuses the pinned calendar date {pinned}. Restart it with PARLEY_BENCH=true, "
             "or pass --calendar-date today to use the real date."
         )
+
+    # The gateway owns the clock, including overrides in its environment.
+    local_start = payload.get("calendar_time")
+    if local_start is None:
+        return None
+    if (
+        not isinstance(local_start, str)
+        or re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", local_start) is None
+    ):
+        raise ValueError(f"{url} returned an invalid bench calendar time")
+    return local_start
 
 
 def config_value(name: str, default: str = "") -> str:
@@ -129,7 +140,7 @@ async def simulate(args: argparse.Namespace, argv: list[str]) -> int:
     if not 1 <= port <= 65535:
         raise ValueError("GATEWAY_PORT must be a valid TCP port")
     pinned = calendar_date(args.calendar_date)
-    check_bench_gateway(port, pinned)
+    pinned_time = check_bench_gateway(port, pinned)
     destination = ROOT / "results" / f"m4-sim-{args.run_id}.json"
     if destination.exists():
         raise ValueError(f"{destination.name} already exists; choose a new --run-id")
@@ -148,6 +159,7 @@ async def simulate(args: argparse.Namespace, argv: list[str]) -> int:
         "git_sha": commit,
         "command": command,
         "calendar_date": pinned,
+        "calendar_time": pinned_time,
         "scenario_ids": selected,
         "calls": [],
     }

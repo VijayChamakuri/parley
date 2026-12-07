@@ -35,7 +35,6 @@ import {
   waterfallStages,
 } from "@parley/shared";
 import type { FastifyBaseLogger } from "fastify";
-import { pinnedNow } from "./bench/calendar";
 import { DEFAULT_OUTBOUND, OutboundAudio, type OutboundOptions, type Transport } from "./outbound";
 import {
   buildSystemContext,
@@ -43,7 +42,7 @@ import {
   DEMO_SYSTEM_PROMPT,
   TOOL_FILLER_LINE,
 } from "./prompt";
-import { soundsIncomplete } from "./providers/end-of-turn";
+import { hasTrailingPhoneFragment, soundsIncomplete } from "./providers/end-of-turn";
 import type { SmsProvider } from "./providers/sms/types";
 import type {
   AsrEvents,
@@ -121,12 +120,8 @@ export interface CallSessionOptions {
    * TEMPLATED_AVAILABILITY). Default false: every reply comes from the model.
    */
   templatedAnswers?: boolean;
-  /**
-   * Pinned calendar date (YYYY-MM-DD) for bench calls: tools and the system
-   * context see this date at the current local time; every latency timestamp
-   * stays on the real clock. Set only when PARLEY_BENCH=true.
-   */
-  calendarDate?: string;
+  /** Bench clock for tools and system context. Latency uses now(). */
+  calendarNow?: (timeZone: string, now: number) => Date;
   phone?: {
     providerCallId: string;
     callerPhone: string | null;
@@ -161,6 +156,8 @@ export interface CallSessionOptions {
   speculativeLlm?: boolean;
   /** EARLY_CLAUSE: the first clause may also end at a semicolon, colon or dash. */
   earlyClause?: boolean;
+  /** First-text window for detecting an availability tool before releasing text. */
+  templateHoldMs?: number;
   /** FILLER_TIMING: no filler once the tool result is back; gap only while it plays. */
   fillerTiming?: boolean;
 }
@@ -352,6 +349,8 @@ export class CallSession {
   private asr: AsrStream | null = null;
   private current: AgentTurn | null = null;
   private callerText: string[] = [];
+  private callerTurnIdx: number | undefined;
+  private pendingPhoneCaller: { idx: number; text: string; trigger: EotTrigger } | null = null;
   private callerAsrFinal: number | null = null;
   /** First-word offset of the caller words collected in callerText. */
   private callerStartOffsetMs: number | undefined;
@@ -476,9 +475,8 @@ export class CallSession {
           bookings: this.o.tools.bookings,
           sms: this.o.tools.sms,
           now: () => {
-            const now = new Date(this.now());
-            const pinned = this.o.calendarDate;
-            return pinned ? pinnedNow(pinned, tenant.timeZone, now) : now;
+            const now = this.now();
+            return this.o.calendarNow?.(tenant.timeZone, now) ?? new Date(now);
           },
         };
         this.systemPrompt =
@@ -664,6 +662,9 @@ export class CallSession {
     await this.callCreation?.catch(() => {});
     try {
       if (this.voicemail && this.callId) this.saveVoicemailTurn();
+      if (this.callerTurnIdx !== undefined && this.callerText.length > 0) {
+        this.recordCallerTurn(this.callerText.join(" ").trim(), null, this.callerTurnIdx);
+      }
       await this.idle();
       if (!this.callId) return;
       try {
@@ -744,6 +745,20 @@ export class CallSession {
     if (this.ended || !text.trim()) return;
     this.clearAsrReplay();
     if (this.callerText.length === 0) this.callerStartOffsetMs = audioStartOffsetMs;
+    const turn = this.current;
+    const fragment = this.pendingPhoneCaller;
+    if (turn && fragment && !this.agentAudible()) {
+      this.pendingPhoneCaller = null;
+      this.callerTurnIdx = fragment.idx;
+      this.stopTurn(turn, "superseded");
+      if (
+        turn.userMessageIndex === this.history.length - 1 &&
+        this.history.at(-1)?.content === turn.callerText
+      ) {
+        this.history.pop();
+      }
+      this.callerText.unshift(fragment.text.replace(/\.(?=\s*$)/, ""));
+    }
     this.callerText.push(text);
     this.callerAsrFinal = this.now();
     if (this.agentAudible()) this.tryBargeIn("final", text, audioStartOffsetMs);
@@ -766,6 +781,8 @@ export class CallSession {
     const startOffset = this.callerStartOffsetMs;
     this.callerAsrFinal = null;
     this.callerText = [];
+    const callerIdx = this.callerTurnIdx;
+    this.callerTurnIdx = undefined;
     this.callerStartOffsetMs = undefined;
     if (!said) return;
 
@@ -804,7 +821,13 @@ export class CallSession {
       }
     }
 
-    this.recordCallerTurn(said, trigger);
+    if (eot?.reason === "continuation" && hasTrailingPhoneFragment(said)) {
+      // Commit an incomplete caller row only once its reply becomes audible
+      // or ends. A late final can still complete the same caller turn.
+      this.pendingPhoneCaller = { idx: callerIdx ?? this.nextIdx++, text: said, trigger };
+    } else {
+      this.recordCallerTurn(said, trigger, callerIdx);
+    }
     const answer = [...this.held.map((h) => h.text), said].join(" ");
     this.held = [];
     // A speculative request for exactly these words becomes this turn's first round.
@@ -869,8 +892,11 @@ export class CallSession {
 
   // ---- Agent turn ---------------------------------------------------------
 
-  private recordCallerTurn(said: string, eotTrigger: EotTrigger): void {
-    const callerIdx = this.nextIdx++;
+  private recordCallerTurn(
+    said: string,
+    eotTrigger: EotTrigger | null,
+    callerIdx = this.nextIdx++,
+  ): void {
     this.send({ type: "transcript.final", turnIdx: callerIdx, text: said });
     this.saveTurn({
       idx: callerIdx,
@@ -887,6 +913,13 @@ export class CallSession {
       tBargeInStart: null,
       tPlaybackStop: null,
     });
+  }
+
+  private commitPhoneFragment(): void {
+    const pending = this.pendingPhoneCaller;
+    if (!pending) return;
+    this.pendingPhoneCaller = null;
+    this.recordCallerTurn(pending.text, pending.trigger, pending.idx);
   }
 
   /** Answer caller words that were held while the agent was speaking. */
@@ -1152,8 +1185,13 @@ export class CallSession {
     const signal = turn.abort.signal;
     let sentenceIdle: NodeJS.Timeout | undefined;
     let roundTimer: NodeJS.Timeout | undefined;
+    let templateTimer: NodeJS.Timeout | undefined;
     const cancelIdle = () => clearTimeout(sentenceIdle);
-    signal.addEventListener("abort", cancelIdle, { once: true });
+    const cancelTextTimers = () => {
+      cancelIdle();
+      clearTimeout(templateTimer);
+    };
+    signal.addEventListener("abort", cancelTextTimers, { once: true });
     try {
       // Results from an interrupted turn's tools must precede the new words.
       await this.toolWork;
@@ -1171,6 +1209,33 @@ export class CallSession {
         turn.earlyTools = null;
         turn.earlyPartial = null;
         turn.roundInHistory = false;
+        const holdMs = this.o.templateHoldMs ?? 0;
+        let textMode: "probing" | "availability" | "streaming" =
+          this.o.templatedAnswers && context && round < MAX_TOOL_ROUNDS && holdMs > 0
+            ? "probing"
+            : "streaming";
+        let holdDeadline: number | undefined;
+        const publishText = (text: string, startsRound: boolean) => {
+          if (signal.aborted) return;
+          cancelIdle();
+          const delta =
+            startsRound && /\S$/.test(turn.text) && /^\S/.test(text) ? ` ${text}` : text;
+          turn.text += delta;
+          this.send({ type: "agent.text", turnIdx: turn.idx, delta });
+          for (const sentence of splitter.push(delta)) this.speak(turn, sentence);
+          if (splitter.hasIdleBoundary) {
+            sentenceIdle = setTimeout(() => {
+              const sentence = splitter.flush();
+              if (sentence) this.speak(turn, sentence);
+            }, SENTENCE_IDLE_MS);
+          }
+        };
+        const releaseHeldText = () => {
+          if (textMode === "streaming") return;
+          textMode = "streaming";
+          clearTimeout(templateTimer);
+          if (turn.roundText) publishText(turn.roundText, true);
+        };
         let requestAt = this.now();
         // M6: a round that goes quiet for llmTimeoutMs fails (and the caller
         // hears the fallback line) instead of the call going silent.
@@ -1224,29 +1289,29 @@ export class CallSession {
           armTimeout();
           turn.latencyDetails.t_llm_request ??= requestAt;
           const eventAt = this.now();
+          if (textMode === "probing" && holdDeadline !== undefined && eventAt >= holdDeadline) {
+            releaseHeldText();
+            if (signal.aborted) return;
+          }
           if (!prefetch) noteLlmTiming(timing, event, eventAt);
           // "start" is not a token: the first LLM token stays as in section 3.
           if (event.type === "start") continue;
           turn.timings.t_llm_first_token ??= eventAt;
           if (event.type === "text") {
             if (event.text.trim()) turn.latencyDetails.t_llm_first_text ??= eventAt;
-            cancelIdle();
-            // A new round continues the same reply: keep a space between rounds.
-            const delta =
-              turn.roundText === "" && /\S$/.test(turn.text) && /^\S/.test(event.text)
-                ? ` ${event.text}`
-                : event.text;
-            turn.text += delta;
+            const startsRound = turn.roundText === "";
             turn.roundText += event.text;
-            this.send({ type: "agent.text", turnIdx: turn.idx, delta });
-            for (const sentence of splitter.push(delta)) this.speak(turn, sentence);
-            if (splitter.hasIdleBoundary) {
-              sentenceIdle = setTimeout(() => {
-                const sentence = splitter.flush();
-                if (sentence) this.speak(turn, sentence);
-              }, SENTENCE_IDLE_MS);
+            if (textMode === "streaming") {
+              publishText(event.text, startsRound);
+            } else if (textMode === "probing" && holdDeadline === undefined) {
+              holdDeadline = eventAt + holdMs;
+              templateTimer = setTimeout(releaseHeldText, holdMs);
             }
           } else if (event.type === "tool_use_start") {
+            if (event.name === "check_availability" && textMode === "probing") {
+              textMode = "availability";
+              clearTimeout(templateTimer);
+            }
             // With templated answers, wait for the result: a templated
             // answer may be ready before a filler would finish.
             const deferred = this.o.templatedAnswers && event.name === "check_availability";
@@ -1295,12 +1360,14 @@ export class CallSession {
           (end?.stopReason !== "tool_use" || !calls.length || !this.toolCtx)
         ) {
           rememberRound();
+          releaseHeldText();
           break;
         }
 
         // Transfer or voicemail (M6): the call acts, no data tools run.
         const control = calls.find((c) => isControlTool(c.name));
         if (control && this.o.phone) {
+          releaseHeldText();
           cancelIdle();
           const said = splitter.flush();
           if (said) this.speak(turn, said);
@@ -1328,7 +1395,8 @@ export class CallSession {
           break;
         }
 
-        // Anything said so far in this round is spoken before the tools run.
+        // Only a detected availability lookup can hold text through the tools.
+        if (textMode !== "availability") releaseHeldText();
         cancelIdle();
         const tookMs = this.now() - requestAt;
         turn.latencyDetails.tool_model_ms = (turn.latencyDetails.tool_model_ms ?? 0) + tookMs;
@@ -1384,6 +1452,12 @@ export class CallSession {
             this.speakTemplated(turn, answer);
             break;
           }
+          // No template can replace the model's reply. Release its original
+          // words before the next round, keeping the transcript and audio aligned.
+          releaseHeldText();
+          cancelIdle();
+          const prefix = splitter.flush();
+          if (prefix) this.speak(turn, prefix);
           // The model answers after all; the early filler applies again.
           if (loneAvailability && !this.o.fillerTiming) {
             this.maybeFillAvailability(turn, "check_availability", requestAt);
@@ -1402,9 +1476,9 @@ export class CallSession {
       if (signal.aborted) return;
       this.turnFailed(turn, "llm", error as Error);
     } finally {
-      cancelIdle();
+      cancelTextTimers();
       clearTimeout(roundTimer);
-      signal.removeEventListener("abort", cancelIdle);
+      signal.removeEventListener("abort", cancelTextTimers);
     }
   }
 
@@ -1782,6 +1856,7 @@ export class CallSession {
       this.disclosureStartedAt = this.now();
     }
     if (turn.timings.t_playback_start === null) {
+      this.commitPhoneFragment();
       // AGENTS.md section 3: playback start = first agent audio byte sent.
       turn.timings.t_playback_start = this.now();
       this.sm.to("speaking");
@@ -1886,7 +1961,7 @@ export class CallSession {
     // The caller heard part of the round that was still streaming, so it
     // belongs in the history. Finished rounds are already there.
     const paired = this.pairEarlyTools(turn);
-    if (!paired && audible && turn.roundOpen && turn.roundText.trim()) {
+    if (!paired && audible && turn.roundOpen && turn.roundSpoke && turn.roundText.trim()) {
       this.history.push({ role: "assistant", content: turn.roundText.trim() });
     }
     const isBargeIn = reason === "barge_in";
@@ -2123,6 +2198,7 @@ export class CallSession {
     playbackStop: number | null,
     bargeInSource: BargeInSource | null,
   ): void {
+    this.commitPhoneFragment();
     const interrupted = endReason === "barge_in";
     const bargeInLatencyMs =
       bargeInStart !== null && playbackStop !== null ? playbackStop - bargeInStart : null;

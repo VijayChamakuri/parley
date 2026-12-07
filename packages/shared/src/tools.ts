@@ -19,6 +19,8 @@ export const calendarDateSchema = localDate.refine((v) => {
  * so "tomorrow", "Saturday" and closed days resolve the same in every run.
  */
 export const DEFAULT_BENCH_CALENDAR_DATE = "2026-12-09";
+export const DEFAULT_BENCH_CALENDAR_TIME = "10:00";
+export const calendarTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "must be HH:MM");
 
 const localDateTime = z
   .string()

@@ -82,9 +82,11 @@ def test_calendar_date_defaults_to_the_pinned_wednesday(monkeypatch):
 
 
 def test_pinned_date_needs_a_bench_gateway():
-    bench = FakeResponse(b'{"service":"parley-gateway","status":"ok","bench":true}')
+    bench = FakeResponse(
+        b'{"service":"parley-gateway","status":"ok","bench":true,"calendar_time":"10:30"}'
+    )
     with mock.patch.object(cli.urllib.request, "urlopen", return_value=bench) as urlopen:
-        cli.check_bench_gateway(18788, "2026-12-09")
+        assert cli.check_bench_gateway(18788, "2026-12-09") == "10:30"
     assert urlopen.call_args.args[0] == "http://localhost:18788/readyz"
     plain = FakeResponse(b'{"service":"parley-gateway","status":"ok","bench":false}')
     with (

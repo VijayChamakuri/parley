@@ -576,3 +576,12 @@ it("reports speculative head start only when measurements are present", () => {
   expect(summarizeScores([olderScore])).not.toHaveProperty("speculative_head_start_ms");
   expect(renderBenchmarkMarkdown([benchmark])).not.toContain("Speculative request head start");
 });
+
+it("renders the pinned local start for new reports and retains the older date-only wording", () => {
+  const dateOnly = { ...benchmark, calendar_date: "2026-12-09" };
+  expect(renderBenchmarkMarkdown([dateOnly])).toContain("Calendar date pinned to 2026-12-09.");
+  const timed = { ...dateOnly, calendar_time: "10:00" };
+  expect(renderBenchmarkMarkdown([timed])).toContain(
+    "Calendar date pinned to 2026-12-09 at 10:00 in the tenant’s time zone (gateway start).",
+  );
+});
