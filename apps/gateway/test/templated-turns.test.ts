@@ -31,6 +31,7 @@ const CHECK = {
 let open: CallSession | undefined;
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
   await open?.end();
   open = undefined;
 });
@@ -38,6 +39,8 @@ afterEach(async () => {
 async function setup(o: {
   llm: FakeLlmOptions;
   templated?: boolean;
+  templateHoldMs?: number;
+  earlyClause?: boolean;
   bookings?: BookingStore;
   sms?: FakeSms;
   transcripts?: string[];
@@ -63,6 +66,8 @@ async function setup(o: {
     },
     toolFillerMs: o.toolFillerMs ?? 0,
     templatedAnswers: o.templated ?? true,
+    templateHoldMs: o.templateHoldMs ?? 300,
+    earlyClause: o.earlyClause,
     calendarNow: o.calendarDate
       ? pinnedCalendarClock(o.calendarDate, "10:00", Date.now())
       : undefined,
@@ -109,10 +114,65 @@ class SlowStore extends MemoryBookingStore {
   }
 }
 
+describe("template text hold", () => {
+  it.each([
+    { text: "Sure thing. More detail follows.", chunk: "Sure thing.", at: 380 },
+    { text: "I can help; here are more details.", chunk: "I can help;", at: 430 },
+  ])(
+    "streams the first chunk of a no-tool reply before message stop: $chunk",
+    async ({ text, chunk, at }) => {
+      vi.useFakeTimers();
+      const { session, transport, tts, store } = await setup({
+        llm: { reply: () => text, tokenDelayMs: 200 },
+        earlyClause: true,
+      });
+      callerTurn(session);
+      await vi.advanceTimersByTimeAsync(at);
+      expect(tts.streams[0]?.pushed).toEqual([chunk]);
+      await vi.advanceTimersByTimeAsync(45);
+      expect(transport.audioFrames()).toBeGreaterThan(0);
+      expect(transport.timings()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(store.turns[1]?.text).toBe(text);
+      const detail = store.turns[1]?.latencyDetails;
+      expect(detail?.t_tts_text_release).toBeLessThan(detail?.llm_timing?.[0]?.t_message_stop ?? 0);
+    },
+  );
+
+  it("keeps an already streamed preamble when availability starts after the hold expires", async () => {
+    vi.useFakeTimers();
+    const { session, transport, tts } = await setup({
+      llm: { script: availabilityScript, tokenDelayMs: 165, toolTailMs: 500 },
+    });
+    callerTurn(session);
+    await vi.advanceTimersByTimeAsync(425);
+    expect(tts.streams[0]?.pushed).toEqual(["Let me check."]);
+    expect(transport.messages("tool.call")).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(tts.streams[1]?.pushed[0]).toMatch(/^Good news/);
+    expect(said(transport, 1)).toMatch(/^Let me check\. Good news/);
+  });
+
+  it("streams immediately when TEMPLATE_HOLD_MS is zero and preserves the earlier template path", async () => {
+    vi.useFakeTimers();
+    const { session, transport, tts } = await setup({
+      llm: { script: availabilityScript, tokenDelayMs: 75, toolTailMs: 500 },
+      templateHoldMs: 0,
+    });
+    callerTurn(session);
+    await vi.advanceTimersByTimeAsync(220);
+    expect(tts.streams[0]?.pushed).toEqual(["Let me check."]);
+    expect(transport.messages("tool.call")).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(tts.streams[1]?.pushed[0]).toMatch(/^Good news/);
+    expect(said(transport, 1)).toMatch(/^Let me check\. Good news/);
+  });
+});
+
 describe("templated availability answer", () => {
   it("sends the template directly to TTS and keeps tool history paired", async () => {
     const { session, transport, llm, tts, store } = await setup({
-      llm: { script: availabilityScript },
+      llm: { script: availabilityScript, toolTailMs: 500 },
       transcripts: ["A haircut Saturday at ten?", "Thanks, that's all."],
     });
     callerTurn(session);
@@ -316,7 +376,7 @@ describe("templated booking confirmation", () => {
     await waitFor(() => completed(transport) === 1);
     expect(llm.requests).toHaveLength(2);
     expect(said(transport, 1)).toBe(
-      "You're all set, Sam: a haircut on Saturday, June 8 at 10 AM. A confirmation text is on its way to your mobile. Is there anything else I can help with?",
+      "Thanks, Sam. You're all set, Sam: a haircut on Saturday, June 8 at 10 AM. A confirmation text is on its way to your mobile. Is there anything else I can help with?",
     );
     await session.idle();
     expect(store.turns[1]?.latencyDetails?.answer_path).toBe("templated");

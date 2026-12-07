@@ -18,11 +18,11 @@ export function soundsIncomplete(text: string): boolean {
   if (hasTrailingPhoneFragment(text) || /[,—–]$/.test(text.trim())) return true;
   const tail = withoutEndingPunctuation(text);
   return (
-    /\b(?:this coming|this|next|at|on|for|and|or|my (?:name|number) is|(?:phone|mobile) number is)$/i.test(
+    /\b(?:this coming|next|at|on|for|and|or|my (?:name|number) is|(?:phone|mobile) number is)$/i.test(
       tail,
     ) ||
     (!/\?["')\]]*$/.test(text.trim()) &&
-      /\b(?:this coming|this|next|on)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)$/i.test(
+      /\b(?:this|(?:this coming|this|next|on)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))$/i.test(
         tail,
       ))
   );

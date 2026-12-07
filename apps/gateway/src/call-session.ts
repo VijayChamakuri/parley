@@ -156,6 +156,8 @@ export interface CallSessionOptions {
   speculativeLlm?: boolean;
   /** EARLY_CLAUSE: the first clause may also end at a semicolon, colon or dash. */
   earlyClause?: boolean;
+  /** First-text window for detecting an availability tool before releasing text. */
+  templateHoldMs?: number;
   /** FILLER_TIMING: no filler once the tool result is back; gap only while it plays. */
   fillerTiming?: boolean;
 }
@@ -1183,8 +1185,13 @@ export class CallSession {
     const signal = turn.abort.signal;
     let sentenceIdle: NodeJS.Timeout | undefined;
     let roundTimer: NodeJS.Timeout | undefined;
+    let templateTimer: NodeJS.Timeout | undefined;
     const cancelIdle = () => clearTimeout(sentenceIdle);
-    signal.addEventListener("abort", cancelIdle, { once: true });
+    const cancelTextTimers = () => {
+      cancelIdle();
+      clearTimeout(templateTimer);
+    };
+    signal.addEventListener("abort", cancelTextTimers, { once: true });
     try {
       // Results from an interrupted turn's tools must precede the new words.
       await this.toolWork;
@@ -1202,17 +1209,32 @@ export class CallSession {
         turn.earlyTools = null;
         turn.earlyPartial = null;
         turn.roundInHistory = false;
-        const deferRoundText =
-          this.o.templatedAnswers === true && context !== undefined && round < MAX_TOOL_ROUNDS;
+        const holdMs = this.o.templateHoldMs ?? 0;
+        let textMode: "probing" | "availability" | "streaming" =
+          this.o.templatedAnswers && context && round < MAX_TOOL_ROUNDS && holdMs > 0
+            ? "probing"
+            : "streaming";
+        let holdDeadline: number | undefined;
         const publishText = (text: string, startsRound: boolean) => {
+          if (signal.aborted) return;
+          cancelIdle();
           const delta =
             startsRound && /\S$/.test(turn.text) && /^\S/.test(text) ? ` ${text}` : text;
           turn.text += delta;
           this.send({ type: "agent.text", turnIdx: turn.idx, delta });
           for (const sentence of splitter.push(delta)) this.speak(turn, sentence);
+          if (splitter.hasIdleBoundary) {
+            sentenceIdle = setTimeout(() => {
+              const sentence = splitter.flush();
+              if (sentence) this.speak(turn, sentence);
+            }, SENTENCE_IDLE_MS);
+          }
         };
-        const publishDeferredText = () => {
-          if (deferRoundText && turn.roundText.trim()) publishText(turn.roundText, true);
+        const releaseHeldText = () => {
+          if (textMode === "streaming") return;
+          textMode = "streaming";
+          clearTimeout(templateTimer);
+          if (turn.roundText) publishText(turn.roundText, true);
         };
         let requestAt = this.now();
         // M6: a round that goes quiet for llmTimeoutMs fails (and the caller
@@ -1267,26 +1289,29 @@ export class CallSession {
           armTimeout();
           turn.latencyDetails.t_llm_request ??= requestAt;
           const eventAt = this.now();
+          if (textMode === "probing" && holdDeadline !== undefined && eventAt >= holdDeadline) {
+            releaseHeldText();
+            if (signal.aborted) return;
+          }
           if (!prefetch) noteLlmTiming(timing, event, eventAt);
           // "start" is not a token: the first LLM token stays as in section 3.
           if (event.type === "start") continue;
           turn.timings.t_llm_first_token ??= eventAt;
           if (event.type === "text") {
             if (event.text.trim()) turn.latencyDetails.t_llm_first_text ??= eventAt;
-            cancelIdle();
             const startsRound = turn.roundText === "";
             turn.roundText += event.text;
-            // A successful template replaces the model's preliminary words
-            // as well as its follow-up. Don't queue those words ahead of it.
-            if (deferRoundText) continue;
-            publishText(event.text, startsRound);
-            if (splitter.hasIdleBoundary) {
-              sentenceIdle = setTimeout(() => {
-                const sentence = splitter.flush();
-                if (sentence) this.speak(turn, sentence);
-              }, SENTENCE_IDLE_MS);
+            if (textMode === "streaming") {
+              publishText(event.text, startsRound);
+            } else if (textMode === "probing" && holdDeadline === undefined) {
+              holdDeadline = eventAt + holdMs;
+              templateTimer = setTimeout(releaseHeldText, holdMs);
             }
           } else if (event.type === "tool_use_start") {
+            if (event.name === "check_availability" && textMode === "probing") {
+              textMode = "availability";
+              clearTimeout(templateTimer);
+            }
             // With templated answers, wait for the result: a templated
             // answer may be ready before a filler would finish.
             const deferred = this.o.templatedAnswers && event.name === "check_availability";
@@ -1335,15 +1360,15 @@ export class CallSession {
           (end?.stopReason !== "tool_use" || !calls.length || !this.toolCtx)
         ) {
           rememberRound();
-          publishDeferredText();
+          releaseHeldText();
           break;
         }
 
         // Transfer or voicemail (M6): the call acts, no data tools run.
         const control = calls.find((c) => isControlTool(c.name));
         if (control && this.o.phone) {
+          releaseHeldText();
           cancelIdle();
-          publishDeferredText();
           const said = splitter.flush();
           if (said) this.speak(turn, said);
           if (signal.aborted) return;
@@ -1370,7 +1395,8 @@ export class CallSession {
           break;
         }
 
-        // Anything said so far in this round is spoken before the tools run.
+        // Only a detected availability lookup can hold text through the tools.
+        if (textMode !== "availability") releaseHeldText();
         cancelIdle();
         const tookMs = this.now() - requestAt;
         turn.latencyDetails.tool_model_ms = (turn.latencyDetails.tool_model_ms ?? 0) + tookMs;
@@ -1428,7 +1454,8 @@ export class CallSession {
           }
           // No template can replace the model's reply. Release its original
           // words before the next round, keeping the transcript and audio aligned.
-          publishDeferredText();
+          releaseHeldText();
+          cancelIdle();
           const prefix = splitter.flush();
           if (prefix) this.speak(turn, prefix);
           // The model answers after all; the early filler applies again.
@@ -1449,9 +1476,9 @@ export class CallSession {
       if (signal.aborted) return;
       this.turnFailed(turn, "llm", error as Error);
     } finally {
-      cancelIdle();
+      cancelTextTimers();
       clearTimeout(roundTimer);
-      signal.removeEventListener("abort", cancelIdle);
+      signal.removeEventListener("abort", cancelTextTimers);
     }
   }
 

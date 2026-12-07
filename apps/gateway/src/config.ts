@@ -87,17 +87,20 @@ const configSchema = z
     EARLY_TOOL_START: z.stringbool().default(true),
     /** Start the model request at a complete-sounding final, before the end of turn. */
     SPECULATIVE_LLM: z.stringbool().default(true),
-    /**
-     * Silence after a final that ends in sentence punctuation and does not sound
-     * unfinished; 0 uses END_OF_TURN_SILENCE_MS for every line (the M6 behavior).
-     */
+    /** Continuation window for a trailing phone-number fragment. */
     PHONE_CONTINUATION_MS: z.coerce
       .number()
       .int()
       .min(0)
       .max(10_000)
       .default(DEFAULT_PHONE_CONTINUATION_MS),
+    /**
+     * Silence after a final that ends in sentence punctuation and does not sound
+     * unfinished; 0 uses END_OF_TURN_SILENCE_MS for every line (the M6 behavior).
+     */
     END_OF_TURN_COMPLETE_MS: z.coerce.number().int().min(0).max(5000).default(250),
+    /** How long to look for an availability tool start before streaming reply text. */
+    TEMPLATE_HOLD_MS: z.coerce.number().int().min(0).max(5000).default(300),
     /** Reconnect the TTS socket as soon as it closes, so the next turn finds it open. */
     TTS_KEEP_WARM: z.stringbool().default(true),
     /** Release the first clause at a semicolon, colon or dash too, not only a comma. */
