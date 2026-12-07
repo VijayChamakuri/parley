@@ -279,15 +279,35 @@ describe("EndOfTurnGate: END_OF_TURN_COMPLETE_MS (ADR 0012)", () => {
     },
   );
 
-  it("cancels the short timer when speech resumes before the next partial", () => {
+  it("ends at the normal silence deadline when a speech onset yields no words", () => {
     const { g, fired, details, advance } = real();
     g.final("Thursday morning.");
     advance(210);
     g.speechStarted();
+    advance(40);
+    expect(fired).toEqual([]);
+    g.partial(" ");
+    advance(249);
+    expect(fired).toEqual([]);
+    g.speechStarted();
+    advance(1);
+    expect(fired).toEqual(["silence_timer"]);
+    expect(details).toEqual([{ reason: "silence_timer", waitMs: 500 }]);
+  });
+
+  it("cancels the normal timer on interim words and waits for the new final", () => {
+    const { g, fired, details, advance } = real();
+    g.final("Thursday morning.");
+    advance(210);
+    g.speechStarted();
+    advance(90);
+    g.partial("Actually, Friday");
     advance(300);
     expect(fired).toEqual([]);
     g.final("Actually, Friday morning.");
-    advance(250);
+    advance(249);
+    expect(fired).toEqual([]);
+    advance(1);
     expect(details).toEqual([{ reason: "silence_timer", waitMs: 250 }]);
   });
 

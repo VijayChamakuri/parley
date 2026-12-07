@@ -109,10 +109,16 @@ export class EndOfTurnGate {
     this.completeArmed = complete;
   }
 
-  /** If speech resumes on an unfinished line, allow time for the next final. */
+  /** Allow resumed speech to continue without an early turn decision. */
   speechStarted(): void {
     if (this.waitingForContinuation) this.armTimer(this.continuationMs, true);
-    else if (this.completeArmed) this.stopTimer();
+    else if (this.completeArmed && this.lastFinalAt !== null) {
+      // Keep the original final's normal deadline. An onset without words
+      // may be noise, and must not prolong the turn past that deadline.
+      const remaining = this.silenceMs - (this.now() - this.lastFinalAt);
+      if (remaining > 0) this.armTimer(remaining);
+      else this.fire("silence_timer");
+    }
   }
 
   /** Interim words: the caller is still talking. */

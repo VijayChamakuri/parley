@@ -118,7 +118,9 @@ describe("speculative model request (SPECULATIVE_LLM)", () => {
     const timing = agent?.latencyDetails?.llm_timing?.[0];
     expect(timing?.speculative).toBe(true);
     // The request went out before the end of turn.
-    expect(timing?.t_request).toBeLessThan(agent?.latencyDetails?.t_end_of_turn ?? 0);
+    const headStart = (agent?.latencyDetails?.t_end_of_turn ?? 0) - (timing?.t_request ?? 0);
+    expect(headStart).toBeGreaterThan(0);
+    expect(agent?.latencyDetails?.speculative_head_start_ms).toBe(headStart);
   });
 
   it("is discarded when the caller speaks again: no tool runs, nothing enters history", async () => {
@@ -207,6 +209,7 @@ describe("speculative model request (SPECULATIVE_LLM)", () => {
     await session.idle();
     const d = agentTurns(store)[0]?.latencyDetails;
     expect(d?.speculative).toBe("off");
+    expect(d).not.toHaveProperty("speculative_head_start_ms");
     expect(d?.llm_timing?.[0]?.t_request).toBeGreaterThanOrEqual(d?.t_end_of_turn ?? Infinity);
   });
 });

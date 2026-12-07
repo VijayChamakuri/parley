@@ -209,6 +209,7 @@ export function summarizeScores(scores: readonly ScenarioScore[]) {
     };
   };
   const passed = scores.filter((score) => score.passed).length;
+  const headStart = metric((turn) => turn.latency_details?.speculative_head_start_ms ?? null);
   return {
     turn_latency_ms: metric((turn) => turn.turn_latency_ms),
     barge_in_latency_ms: metric((turn) => turn.barge_in_latency_ms),
@@ -255,6 +256,7 @@ export function summarizeScores(scores: readonly ScenarioScore[]) {
     llm_output_tokens: requestMetric((request) => request.output_tokens),
     llm_requests_with_thinking: requests.filter((request) => request.thinking_blocks > 0).length,
     speculative_discarded: requests.filter((request) => request.discarded).length,
+    ...(headStart.n > 0 ? { speculative_head_start_ms: headStart } : {}),
     eot_by_trigger: {
       speech_final: eot("speech_final"),
       silence_timer: eot("silence_timer"),

@@ -543,3 +543,36 @@ it("reports raw request timing, endpoint mix and the templated answer waterfall"
   expect(waterfallSvg(report)).toContain("templated · Answer synthesis");
   expect(renderBenchmarkMarkdown([benchmark])).not.toContain("LLM output tokens");
 });
+
+it("reports speculative head start only when measurements are present", () => {
+  const turn = actual.turns[0];
+  if (!turn) throw new Error("missing turn fixture");
+  const score = scoreScenario(
+    scenario,
+    {
+      ...actual,
+      turns: [
+        turn,
+        ...[0, 70].map((headStart) => ({
+          ...turn,
+          latency_details: {
+            ...EMPTY_LATENCY_DETAILS,
+            speculative: "used" as const,
+            speculative_head_start_ms: headStart,
+          },
+        })),
+      ],
+    },
+    simulation,
+    "fake",
+  );
+  const summary = summarizeScores([score]);
+  expect(summary.speculative_head_start_ms).toMatchObject({ n: 2, p50: 0, p95: 70 });
+  expect(renderBenchmarkMarkdown([{ ...benchmark, summary }])).toContain(
+    "| Speculative request head start | 0 ms | 70 ms | — | 2 |",
+  );
+
+  const olderScore = scoreScenario(scenario, actual, simulation, "fake");
+  expect(summarizeScores([olderScore])).not.toHaveProperty("speculative_head_start_ms");
+  expect(renderBenchmarkMarkdown([benchmark])).not.toContain("Speculative request head start");
+});
