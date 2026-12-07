@@ -1,7 +1,7 @@
 // Provider interfaces for the voice pipeline. Each has a deterministic fake
 // (the default, $0) and a real implementation behind PARLEY_PROVIDERS=real.
 
-import type { AudioFormat, EotTrigger, LlmUsage } from "@parley/shared";
+import type { AudioFormat, EotReason, EotTrigger, LlmUsage } from "@parley/shared";
 
 // ---- ASR ------------------------------------------------------------------
 
@@ -25,7 +25,13 @@ export interface AsrEvents {
    * The caller finished their turn. speechEndAudioOffsetMs is when speech
    * stopped; trigger says which end-of-turn signal fired (see end-of-turn.ts).
    */
-  onEndOfTurn(event: { speechEndAudioOffsetMs?: number; trigger: EotTrigger }): void;
+  onEndOfTurn(event: {
+    speechEndAudioOffsetMs?: number;
+    trigger: EotTrigger;
+    /** ADR 0012: why the turn ended (continuation window included) and the wait after the last final. */
+    reason?: EotReason;
+    waitMs?: number | null;
+  }): void;
   onError(error: Error): void;
 }
 
@@ -65,6 +71,10 @@ export interface LlmToolDefinition {
   inputSchema: Record<string, unknown>;
 }
 
+export type LlmTimingEvent =
+  | { type: "first_event" | "first_text" | "tool_ready" | "thinking" }
+  | { type: "message_stop"; outputTokens?: number };
+
 export interface LlmRequest {
   /** Stable instructions. Providers may cache this across turns. */
   system: string;
@@ -76,6 +86,8 @@ export interface LlmRequest {
   messages: LlmMessage[];
   /** Fired by the provider immediately before dispatching the request. */
   onRequestSent?: () => void;
+  /** Provider milestones independent of when the pipeline releases an event. */
+  onTiming?: (event: LlmTimingEvent) => void;
   /** Aborting must stop the stream promptly and release the request. */
   signal: AbortSignal;
 }
@@ -84,16 +96,39 @@ export type LlmStopReason = "end_turn" | "tool_use" | "max_tokens" | "refusal" |
 
 /** One request is one round: text and tool calls stream, then exactly one end event. */
 export type LlmEvent =
+  /**
+   * ADR 0012: the response began (message_start), before any token. Used
+   * for time to first event only; it is not the first LLM token.
+   */
+  | { type: "start" }
   | { type: "text"; text: string }
   /** A tool call has started streaming (its input is not complete yet). */
   | { type: "tool_use_start"; name: string }
-  | { type: "tool_use"; id: string; name: string; input: unknown }
-  /** usage: tokens the provider reported for this request, if it reports them. */
-  | { type: "end"; stopReason: LlmStopReason; message: LlmMessage; usage?: LlmUsage };
+  /**
+   * A complete tool call. With early tool start (ADR 0012) it arrives when
+   * its block is complete, before the end event; `partial` is then the
+   * assistant message as far as it is complete, so a round cut off before
+   * its end can still put a paired tool call into history.
+   */
+  | { type: "tool_use"; id: string; name: string; input: unknown; partial?: LlmMessage }
+  /**
+   * usage: tokens the provider reported for this request, if it reports them.
+   * outputTokens and thinkingBlocks (ADR 0012) when known.
+   */
+  | {
+      type: "end";
+      stopReason: LlmStopReason;
+      message: LlmMessage;
+      usage?: LlmUsage;
+      outputTokens?: number;
+      thinkingBlocks?: number;
+    };
 
 export interface LlmProvider {
   readonly name: string;
   readonly model: string | null;
+  /** The effort sent in output_config, or null for none (ADR 0012). */
+  readonly effort?: string | null;
   /** Streams one round. Throws (or returns) once the signal is aborted. */
   stream(request: LlmRequest): AsyncIterable<LlmEvent>;
 }

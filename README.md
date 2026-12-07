@@ -106,6 +106,22 @@ Tuning: `END_OF_TURN_SILENCE_MS` (default 500) sets how long the gateway waits f
 
 Text messages stay fake (`PARLEY_SMS=fake`): they are stored and shown on the call page as "not actually sent". `PARLEY_SMS=twilio` sends real, paid texts and needs `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_PHONE_NUMBER`. Don't turn it on without the owner's written OK.
 
+### Latency round 3 settings
+
+[ADR 0012](docs/adr/0012-latency-round-3.md) describes what the new benchmark measures and how Vijay will compare real-07 with the published baseline.
+
+| Variable | Default | What it controls | M6 rollback |
+| --- | --- | --- | --- |
+| `ANTHROPIC_EFFORT` | `low` on supported models when unset | Effort for the existing model. An explicitly empty value omits effort. | Empty |
+| `ANTHROPIC_MAX_TOKENS` | `1024` | Output token cap, including thinking | `4096` |
+| `ANTHROPIC_THINKING` | `auto` | Use documented reduced thinking where supported. `adaptive` omits the setting. Explicit `disabled` or `between_tools` require a model that supports that mode. | `adaptive` |
+| `EARLY_TOOL_START` | `true` | Run completed data-tool blocks while the model finishes its message | `false` |
+| `SPECULATIVE_LLM` | `true` | Buffer an early request at a complete-sounding final. Discarded requests can still use credits. | `false` |
+| `END_OF_TURN_COMPLETE_MS` | `250` | Short silence timer for complete, punctuated lines. Incomplete lines retain the continuation window. | `0` |
+| `TTS_KEEP_WARM` | `true` | Reconnect the Aura socket between turns on close | `false` |
+| `EARLY_CLAUSE` | `true` | Also release a meaningful first clause at a semicolon, colon or dash | `false` |
+| `FILLER_TIMING` | `true` | Cancel filler once the tool result arrives. Queue the post-filler gap if its audio is still queued or playing. | `false` |
+
 ## Test the phone pipeline locally
 
 1. Complete the database setup in Quickstart.

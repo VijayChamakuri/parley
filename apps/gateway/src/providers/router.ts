@@ -1,6 +1,6 @@
 import type { Scenario } from "@parley/shared";
 import type { Config } from "../config";
-import { AnthropicLlm } from "./anthropic";
+import { AnthropicLlm, type Effort, modelSupportsEffort, type ThinkingMode } from "./anthropic";
 import { CartesiaTts } from "./cartesia";
 import { type AsrLog, DeepgramAsr } from "./deepgram";
 import { DeepgramTts } from "./deepgram-tts";
@@ -23,13 +23,39 @@ import type { LlmProvider, Providers, TtsProvider } from "./types";
 /** Select the LLM. Anthropic is the only real LLM in M1. */
 export function createLlm(config: Config): LlmProvider {
   if (config.PARLEY_PROVIDERS === "real") {
+    const model = required(config.ANTHROPIC_MODEL, "ANTHROPIC_MODEL");
     return new AnthropicLlm({
       apiKey: required(config.ANTHROPIC_API_KEY, "ANTHROPIC_API_KEY"),
-      model: required(config.ANTHROPIC_MODEL, "ANTHROPIC_MODEL"),
-      effort: config.ANTHROPIC_EFFORT,
+      model,
+      effort: anthropicEffort(config, model),
+      maxTokens: config.ANTHROPIC_MAX_TOKENS,
+      thinking: anthropicThinking(config, model),
+      earlyToolUse: config.EARLY_TOOL_START,
     });
   }
   return new FakeLlm();
+}
+
+/**
+ * The effort to send (ADR 0012): ANTHROPIC_EFFORT when set; nothing when it is
+ * set to an empty value; otherwise low for a model whose documented API
+ * accepts output_config.effort, and nothing for any other model.
+ */
+export function anthropicEffort(config: Config, model: string): Effort | undefined {
+  if (config.ANTHROPIC_EFFORT) return config.ANTHROPIC_EFFORT;
+  if (config.ANTHROPIC_EFFORT_NONE) return undefined;
+  return modelSupportsEffort(model) ? "low" : undefined;
+}
+
+/** Lower thinking only on models whose Messages API documents the mode. */
+export function anthropicThinking(config: Config, model: string): ThinkingMode {
+  if (config.ANTHROPIC_THINKING !== "auto") return config.ANTHROPIC_THINKING;
+  if (["xhigh", "max"].includes(config.ANTHROPIC_EFFORT ?? "")) {
+    return "adaptive";
+  }
+  if (/^claude-sonnet-5-5(?:-|$)/.test(model)) return "between_tools";
+  if (/^claude-(?:haiku-5-5|sonnet-5|opus-5)(?:-(?:latest|\d{8}))?$/.test(model)) return "disabled";
+  return "adaptive";
 }
 
 /** A fresh provider bundle for one call. */
@@ -46,6 +72,7 @@ export function createProviders(
         apiKey: required(config.DEEPGRAM_API_KEY, "DEEPGRAM_API_KEY"),
         model: config.DEEPGRAM_MODEL,
         endOfTurnSilenceMs: config.END_OF_TURN_SILENCE_MS,
+        endOfTurnCompleteMs: config.END_OF_TURN_COMPLETE_MS,
         logSegments: config.LOG_ASR_SEGMENTS,
         interimRecovery: config.ASR_INTERIM_RECOVERY,
         log,
@@ -64,6 +91,7 @@ export function createProviders(
         // between words. Allow that gap plus any pause inserted by the simulator.
         endpointingMs:
           1200 + Math.max(...scenario.caller_turns.map((turn) => turn.pause_mid_ms ?? 0)),
+        eotCompleteMs: config.END_OF_TURN_COMPLETE_MS,
       }),
       llm: new FakeLlm({ script: scenarioBookingScript, tokenDelayMs: 3 }),
       tts: new FakeTts({ msPerChar: 14, firstChunkDelayMs: 15 }),
@@ -75,6 +103,7 @@ export function createProviders(
     // caller booking a haircut; the fake LLM drives the real tools.
     asr: new FakeAsr({
       eotSilenceMs: config.END_OF_TURN_SILENCE_MS,
+      eotCompleteMs: config.END_OF_TURN_COMPLETE_MS,
       transcripts: BOOKING_DEMO_TRANSCRIPTS,
     }),
     llm: new FakeLlm({ script: bookingDemoScript }),
@@ -94,6 +123,7 @@ export function createTts(config: Config): TtsProvider {
   return new DeepgramTts({
     apiKey: required(config.DEEPGRAM_API_KEY, "DEEPGRAM_API_KEY"),
     model: config.DEEPGRAM_TTS_MODEL,
+    keepWarm: config.TTS_KEEP_WARM,
   });
 }
 

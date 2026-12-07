@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { TURN_TIMING_FIELDS, turnLatencyMs, turnTimingsSchema, waterfallStages } from "../src";
+import {
+  detailedWaterfallStages,
+  EMPTY_LATENCY_DETAILS,
+  TURN_TIMING_FIELDS,
+  turnLatencyMs,
+  turnTimingsSchema,
+  waterfallStages,
+} from "../src";
 
 const base = {
   t_speech_end: 1000,
@@ -33,4 +40,28 @@ describe("turn timings", () => {
     const sum = Object.values(stages).reduce((a, b) => (a ?? 0) + (b ?? 0), 0);
     expect(sum).toBe(turnLatencyMs(base));
   });
+});
+
+describe("speculative turn waterfall", () => {
+  it.each([
+    { request: 1100, text: 1400, requestWait: 0, textWait: 150 },
+    { request: 1300, text: 1400, requestWait: 50, textWait: 100 },
+    { request: 1100, text: 1200, requestWait: 0, textWait: 0 },
+  ])(
+    "starts the model stage at the later of the request and the decision ($request, $text)",
+    ({ request, text, requestWait, textWait }) => {
+      const detail = {
+        ...EMPTY_LATENCY_DETAILS,
+        speculative: "used" as const,
+        t_end_of_turn: 1250,
+        t_llm_request: request,
+        t_llm_first_text: text,
+      };
+      expect(detailedWaterfallStages(base, detail)).toMatchObject({
+        speechToEotMs: 250,
+        eotToLlmRequestMs: requestWait,
+        llmRequestToTextMs: textWait,
+      });
+    },
+  );
 });

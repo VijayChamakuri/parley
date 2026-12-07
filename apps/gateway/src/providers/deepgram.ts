@@ -21,6 +21,8 @@ const SAME_WORD_S = 0.5;
 export const MAX_RECOVERED_WORDS = 3;
 
 export interface DeepgramOptions {
+  /** END_OF_TURN_COMPLETE_MS (ADR 0012): shorter wait after a complete sentence; 0 = off. */
+  endOfTurnCompleteMs?: number;
   apiKey: string;
   model: string;
   /** Silence (ms) before Deepgram marks speech_final. */
@@ -102,13 +104,16 @@ class DeepgramStream implements AsrStream {
     this.gate = new EndOfTurnGate(
       options.endOfTurnSilenceMs,
       wallClock,
-      (trigger) =>
+      (trigger, details) =>
         this.events.onEndOfTurn({
           speechEndAudioOffsetMs:
             this.lastWordEndS === undefined ? undefined : this.lastWordEndS * 1000,
           trigger,
+          reason: details.reason,
+          waitMs: details.waitMs,
         }),
       CONTINUATION_MS,
+      options.endOfTurnCompleteMs ?? 0,
     );
     const params = new URLSearchParams({
       model: options.model,
