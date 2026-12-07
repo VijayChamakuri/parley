@@ -12,33 +12,34 @@ export const wallClock: Schedule = (fn, ms) => {
  * Deepgram may punctuate fragments as sentences. Allow a continuation for
  * dangling booking phrases and phone numbers split between finalized segments.
  */
-export function soundsIncomplete(text: string): boolean {
-  if (/[,—–]$/.test(text.trim())) return true;
-  const tail = text.trim().replace(/[.!?,;:…]+$/, "");
-  if (
-    /\b(?:this coming|next|at|on|for|and|or|my (?:name|number) is|(?:phone|mobile) number is)$/i.test(
-      tail,
-    )
-  ) {
-    return true;
-  }
-  if (
-    /\b(?:this coming|this|next|on)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)$/i.test(
-      tail,
-    )
-  ) {
-    return true;
-  }
+export const DEFAULT_PHONE_CONTINUATION_MS = 2500;
 
+export function soundsIncomplete(text: string): boolean {
+  if (hasTrailingPhoneFragment(text) || /[,—–]$/.test(text.trim())) return true;
+  const tail = withoutEndingPunctuation(text);
+  return (
+    /\b(?:this coming|this|next|at|on|for|and|or|my (?:name|number) is|(?:phone|mobile) number is)$/i.test(
+      tail,
+    ) ||
+    (!/\?["')\]]*$/.test(text.trim()) &&
+      /\b(?:this coming|this|next|on)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)$/i.test(
+        tail,
+      ))
+  );
+}
+
+function withoutEndingPunctuation(text: string): string {
+  return text.trim().replace(/[.!?,;:…]+$/, "");
+}
+
+export function hasTrailingPhoneFragment(text: string): boolean {
+  const tail = withoutEndingPunctuation(text);
   const phone = /(?:^|[^\w])([+\d][\d ().-]*)$/.exec(tail)?.[1];
   if (!phone) return false;
   const digits = phone.replace(/\D/g, "").length;
   const phoneContext = /\b(?:phone|mobile|cell|(?:my|the) number)\b/i.test(tail);
-  // Do not mistake a one- or two-digit appointment time for a phone fragment.
-  return (
-    (phoneContext || (digits >= 3 && /^[+\d][\d ().-]*$/.test(tail))) &&
-    digits < (phone.startsWith("+") ? 8 : 10)
-  );
+  if (!phoneContext && (digits < 3 || !/^[+\d][\d ().-]*$/.test(tail))) return false;
+  return phone.startsWith("+") ? digits < 8 : digits < 10 && digits !== 7;
 }
 
 /** Ends in sentence punctuation (optionally closed by a quote or bracket). */
@@ -68,7 +69,7 @@ export interface EndOfTurnDetails {
  */
 export class EndOfTurnGate {
   private transcript = "";
-  private waitingForContinuation = false;
+  private continuationWaitMs = 0;
   private cancelTimer: (() => void) | null = null;
   private lastFinalAt: number | null = null;
   /** The armed timer is the continuation window. */
@@ -87,6 +88,7 @@ export class EndOfTurnGate {
     private readonly continuationMs = 0,
     private readonly completeMs = 0,
     private readonly now: () => number = Date.now,
+    private readonly phoneContinuationMs = continuationMs,
   ) {}
 
   /** A finalized transcript segment. */
@@ -95,23 +97,27 @@ export class EndOfTurnGate {
     this.transcript = this.transcript ? `${this.transcript} ${text}` : text;
     this.lastFinalAt = this.now();
     const incomplete = soundsIncomplete(this.transcript);
-    this.waitingForContinuation = this.continuationMs > 0 && incomplete;
+    this.continuationWaitMs = hasTrailingPhoneFragment(this.transcript)
+      ? this.phoneContinuationMs
+      : incomplete
+        ? this.continuationMs
+        : 0;
     const complete =
       this.completeMs > 0 && this.silenceMs > 0 && !incomplete && endsSentence(this.transcript);
     this.armTimer(
-      this.waitingForContinuation
-        ? this.continuationMs
+      this.continuationWaitMs > 0
+        ? this.continuationWaitMs
         : complete
           ? Math.min(this.completeMs, this.silenceMs)
           : this.silenceMs,
-      this.waitingForContinuation,
+      this.continuationWaitMs > 0,
     );
     this.completeArmed = complete;
   }
 
   /** Allow resumed speech to continue without an early turn decision. */
   speechStarted(): void {
-    if (this.waitingForContinuation) this.armTimer(this.continuationMs, true);
+    if (this.continuationWaitMs > 0) this.armTimer(this.continuationWaitMs, true);
     else if (this.completeArmed && this.lastFinalAt !== null) {
       // Keep the original final's normal deadline. An onset without words
       // may be noise, and must not prolong the turn past that deadline.
@@ -124,22 +130,22 @@ export class EndOfTurnGate {
   /** Interim words: the caller is still talking. */
   partial(text: string): void {
     if (!text.trim()) return;
-    if (this.waitingForContinuation) this.armTimer(this.continuationMs, true);
+    if (this.continuationWaitMs > 0) this.armTimer(this.continuationWaitMs, true);
     else this.stopTimer();
   }
 
   speechFinal(): void {
-    if (!this.waitingForContinuation) this.fire("speech_final");
+    if (this.continuationWaitMs === 0) this.fire("speech_final");
   }
 
   utteranceEnd(): void {
-    if (!this.waitingForContinuation) this.fire("utterance_end");
+    if (this.continuationWaitMs === 0) this.fire("utterance_end");
   }
 
   close(): void {
     this.stopTimer();
     this.transcript = "";
-    this.waitingForContinuation = false;
+    this.continuationWaitMs = 0;
   }
 
   private armTimer(ms: number, continuation = false): void {

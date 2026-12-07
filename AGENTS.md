@@ -86,7 +86,7 @@ The TypeScript type for these fields is `TurnTimings` in `packages/shared`. The 
 
 ## 5. Current state
 
-Every PR updates this section. Last updated by the real-07 publication (ADR 0012 outcome).
+Every PR updates this section. Last updated by the fixes after real-07 (ADR 0012).
 
 M0 (foundation), M1 (browser voice loop), M2 (tools and dashboard), M3 (local phone media), M4 (simulator and benchmarks), the M4.5 rounds and M5 (multi-tenant and compliance) are merged. M6 (pilot hardening), the last roadmap milestone, is merged too.
 
@@ -158,6 +158,7 @@ M0 (foundation), M1 (browser voice loop), M2 (tools and dashboard), M3 (local ph
     - `RETENTION_SCHEDULE=true` runs retention daily in the gateway under a Postgres advisory lock.
 - **load-m6, the committed capacity result.** Vijay's `pnpm load` run at `a48b5cd` on Apple M2 (8 cores, 8 GB) reached a capacity of 150 concurrent calls with fake providers: the 200-call step failed on turn latency p95 (936 ms against a 709 ms limit). It measures the gateway alone, not provider rate limits or real telephony. `MAX_CONCURRENT_CALLS` stays 20. See [BENCHMARKS.md](BENCHMARKS.md) and the ADR 0011 outcome section.
 - **Latency round 3 (ADR 0012).** Vijay approved this round after M6. The gateway records per-request model timing, end-of-turn reasons, speculative discards and the answer waterfall by path. Flags control early data-tool execution, speculative requests buffered until the endpoint, shorter waits on complete transcripts, warm Aura reconnection, early first-clause release and filler timing. The existing voice model uses configurable effort, thinking and a voice-sized output cap. Real-07 is the latest real run. It passed 17/20, with time to first audio p50 / p95 of 1,586 / 4,971 ms and time to answer p50 / p95 of 6,263 / 14,194 ms. See the [ADR 0012 outcome](docs/adr/0012-latency-round-3.md#outcome).
+- **Fixes after real-07.** Trailing phone fragments use a longer continuation window, and a late final can supersede the unheard reply to a fragment. The bench clock pins date and local gateway start time for tools and model context. Successful template turns send the answer to TTS without the model’s preliminary text. Real-08 will measure these changes after merge.
 - **Shared recordings package.** Gateway and web use `@parley/recordings`. The tunnel restricts any request with `cf-connecting-ip` to the two Twilio paths regardless of Host.
 
 **Fake vs real:**
@@ -253,7 +254,7 @@ What exists:
     - Tunables: `END_OF_TURN_SILENCE_MS`, `BARGE_IN_MIN_WORDS`, `BARGE_IN_ONSET_WINDOW_MS`, `TOOL_FILLER_MS`, `TEMPLATED_AVAILABILITY` (default true).
     - Diagnostics: `LOG_ASR_SEGMENTS` (default false) logs every Deepgram result with its words and timings; it logs caller words, so use it only locally or with synthetic callers.
     - ASR: `ASR_INTERIM_RECOVERY` (default true) puts back up to 3 interim words a Deepgram final dropped before its first word.
-    - Bench: `PARLEY_BENCH` (default false) marks a local benchmark gateway. `PARLEY_CALENDAR_DATE` (YYYY-MM-DD) pins the date that tools and the system context see, and is refused at startup without `PARLEY_BENCH=true`. Local simulator calls can pin a date per call only on a bench gateway. `/readyz` reports `bench` and `calendar_date`.
+    - Bench: `PARLEY_BENCH` (default false) marks a local benchmark gateway. `PARLEY_CALENDAR_DATE` (YYYY-MM-DD) pins the date that tools and the system context see, and is refused at startup without `PARLEY_BENCH=true`. Local simulator calls can pin a date per call only on a bench gateway. `/readyz` reports `bench`, `calendar_date` and, for a benchmark gateway, `calendar_time`. The pinned clock advances with elapsed gateway time from `PARLEY_CALENDAR_TIME` (default 10:00 in the tenant’s zone).
     - Optional: `ANTHROPIC_EFFORT`, `DEEPGRAM_MODEL`, `TTS_PROVIDER` (default `deepgram`), `DEEPGRAM_TTS_MODEL` (default `aura-2-thalia-en`), `CARTESIA_MODEL`.
     - M6:
       - `MAX_CONCURRENT_CALLS` (20), `DRAIN_TIMEOUT_MS` (30000), `VOICEMAIL_MAX_SECONDS` (120), `LLM_TIMEOUT_MS` (10000);
@@ -333,7 +334,7 @@ Known limits:
 - **Phone numbers:** bare 10-digit numbers are assumed to be US/Canada.
 - **Barge-in speed:** barge-in waits for `BARGE_IN_MIN_WORDS` confirmed words, so a real interruption stops playback roughly 0.3 to 0.5 s later than an onset-based one. The measured latency starts at the (windowed) speech onset. Background talk with clear words can still interrupt.
 - **Held answers** have turn latency that includes waiting for the previous agent turn.
-- **End-of-turn timing.** Deepgram uses 300 ms acoustic endpointing by default. An incomplete scheduling or contact fragment gets a 1.3-second continuation window. The heuristic can still miss a pause after an apparently complete thought.
+- **End-of-turn timing.** Deepgram uses 300 ms acoustic endpointing by default. An incomplete scheduling fragment gets a 1.3-second continuation window. Trailing phone fragments use `PHONE_CONTINUATION_MS` (default 2500). The heuristic can still miss a pause after an apparently complete thought.
 - **Echo:** echo cancellation is requested from the browser; without headphones the agent can interrupt itself, more so in fake mode.
 - **Reconnects (M6):** an ASR drop reconnects once and replays up to 10 s of caller audio; a second drop within 5 s, or a fourth, ends in the fallback line. A TTS drop after part of a reply played stops that reply. A fixed line that TTS cannot speak hangs up the call.
 - **Open risk, latency.** Real-07 time to first audio p50 / p95 is 1,586 / 4,971 ms, above the section 3 targets. Time to answer increased at both percentiles. See [BENCHMARKS.md](BENCHMARKS.md).

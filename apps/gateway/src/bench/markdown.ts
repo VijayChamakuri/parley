@@ -1,5 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { benchmarkRunIdSchema, EOT_REASONS, providerModeSchema } from "@parley/shared";
+import {
+  benchmarkRunIdSchema,
+  calendarTimeSchema,
+  EOT_REASONS,
+  providerModeSchema,
+} from "@parley/shared";
 import { z } from "zod";
 
 const metric = z.object({
@@ -49,6 +54,7 @@ const benchmarkSchema = z.object({
   method: z.literal("nearest-rank"),
   /** Pinned calendar date (ADR 0009 amendment); absent or null when the run used the real date. */
   calendar_date: z.string().nullable().optional(),
+  calendar_time: calendarTimeSchema.nullable().optional(),
   /** Added with ADR 0007; absent from earlier reports. */
   providers: z
     .object({ asr: z.array(z.string()), llm: z.array(z.string()), tts: z.array(z.string()) })
@@ -199,7 +205,9 @@ export function renderBenchmarkMarkdown(reports: readonly Benchmark[]): string {
     "Percentiles use nearest rank. Each n counts observations with the required timestamps, or scenarios for task success.",
     "Turn latency measures caller speech end to the first agent frame sent. Barge-in measures caller speech onset to playback stop.",
     "Each run names its TTS provider. Runs with different TTS providers are separate baselines: their TTS stages and turn latency are not comparable (ADR 0007).",
-    "Runs pin the calendar date the agent sees (PARLEY_CALENDAR_DATE, default the Wednesday 2026-12-09), so day words and closed days resolve the same in every run. Latency timestamps use the real clock. Runs before the ADR 0009 amendment used the real date.",
+    reports.some((report) => report.calendar_time)
+      ? "New runs pin the agent’s calendar date and the gateway’s local start time in the tenant’s time zone. The calendar advances with elapsed gateway time. Latency timestamps use the real clock. Earlier reports show the clock settings they recorded."
+      : "Runs pin the calendar date the agent sees (PARLEY_CALENDAR_DATE, default the Wednesday 2026-12-09), so day words and closed days resolve the same in every run. Latency timestamps use the real clock. Runs before the ADR 0009 amendment used the real date.",
     "",
   ];
   const real = reports.filter((run) => run.mode === "real");
@@ -226,7 +234,7 @@ export function renderBenchmarkMarkdown(reports: readonly Benchmark[]): string {
       ttsLine(run),
       "",
       run.calendar_date
-        ? `Calendar date pinned to ${run.calendar_date}.`
+        ? `Calendar date pinned to ${run.calendar_date}${run.calendar_time ? ` at ${run.calendar_time} in the tenant’s time zone (gateway start)` : ""}.`
         : "Calendar date not pinned: the run used the real date.",
       "",
       ...header,

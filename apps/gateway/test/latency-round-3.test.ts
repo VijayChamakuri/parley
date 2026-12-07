@@ -459,3 +459,105 @@ it("compares first text to fake TTS release p95 with early clauses enabled and d
   const before = await p95(false);
   expect(await p95(true)).toBeLessThan(before);
 });
+
+describe("caller fragments after real-07", () => {
+  const first = "My name is Sam Reed, and my number is 317.";
+  const last = "555-0112.";
+
+  it("joins phone finals separated by 1.8 seconds on the fake ASR clock", async () => {
+    const { session, llm, store } = await rig({
+      asr: {
+        transcripts: [first, last],
+        partialEveryMs: 80,
+        speechFinal: true,
+        continuationMs: 1300,
+        phoneContinuationMs: 2500,
+      },
+    });
+    speak(session, 400);
+    silence(session, 300);
+    silence(session, 1400);
+    expect(llm.requests).toHaveLength(0);
+    speak(session, 100);
+    silence(session, 300);
+    await waitFor(() => agentTurns(store).length === 1);
+    const callers = store.turns.filter((t) => t.role === "caller");
+    expect(callers).toHaveLength(1);
+    expect(callers[0]?.text).toMatch(/317[. ]+555-0112/);
+  });
+
+  it("bounds the phone wait when the next final is three seconds away", async () => {
+    const { session, llm, store } = await rig({
+      asr: {
+        transcripts: [first, last],
+        partialEveryMs: 80,
+        speechFinal: true,
+        continuationMs: 1300,
+        phoneContinuationMs: 2500,
+      },
+    });
+    speak(session, 400);
+    silence(session, 300);
+    silence(session, 2600);
+    await waitFor(() => agentTurns(store).length === 1);
+    expect(llm.requests[0]?.messages.at(-1)?.content).toBe(first);
+    speak(session, 100);
+    silence(session, 300);
+    await waitFor(() => agentTurns(store).length === 2);
+    expect(store.turns.filter((t) => t.role === "caller").map((t) => t.text)).toEqual([
+      first,
+      last,
+    ]);
+  });
+
+  it("supersedes the unheard phone reply on the next final before its endpoint", async () => {
+    const { session, llm, transport, store } = await rig({
+      asr: {
+        transcripts: [first, last],
+        partialEveryMs: 80,
+        speechFinal: (index) => index === 0,
+        continuationMs: 1300,
+        phoneContinuationMs: 2500,
+      },
+      llm: { firstTokenDelayMs: (index) => (index === 0 ? 1000 : 5) },
+    });
+    speak(session, 400);
+    silence(session, 300);
+    silence(session, 2600);
+    await waitFor(() => llm.requests.length === 1);
+    expect(transport.audioFrames()).toBe(0);
+    speak(session, 200);
+    silence(session, 300);
+    expect(llm.requests[0]?.signal.aborted).toBe(true);
+    expect(llm.requests).toHaveLength(1);
+    silence(session, 600);
+    await waitFor(() => transport.timings().some((t) => t.endReason === "completed"));
+    const callers = store.turns.filter((t) => t.role === "caller");
+    expect(callers).toHaveLength(1);
+    expect(callers[0]?.text).toMatch(/317[. ]+555-0112/);
+    expect(llm.requests[1]?.messages.map((m) => m.content)).toEqual([callers[0]?.text]);
+  });
+
+  it("waits for the rest of the day phrase in scenario 07 before requesting a reply", async () => {
+    const { session, llm, store } = await rig({
+      asr: {
+        transcripts: [
+          "What times are available for a haircut and beard trim this",
+          "coming Wednesday?",
+        ],
+        speechFinal: true,
+        continuationMs: 1300,
+      },
+    });
+    speak(session, 400);
+    silence(session, 950);
+    expect(llm.requests).toHaveLength(0);
+    speak(session, 200);
+    silence(session, 300);
+    await waitFor(() => agentTurns(store).length === 1);
+    expect(llm.requests[0]?.messages.at(-1)?.content).toBe(
+      "What times are available for a haircut and beard trim this coming Wednesday?",
+    );
+    expect(store.turns.filter((t) => t.role === "caller")).toHaveLength(1);
+  });
+});
