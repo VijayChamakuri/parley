@@ -1,0 +1,32 @@
+# ADR 0012 — Time to first audio and time to answer
+
+Vijay approved this round after M6. The published real-06 baseline has 20/20 task success and 42 measured turns. Time to first audio was 2,256 ms p50 and 2,969 ms p95, above the 800 and 1,500 ms targets. Time to answer was 4,784 ms p50 and 7,326 ms p95. The 31 templated turns had medians of 2,397 ms to first audio and 4,800 ms to answer. They still wait for the first model round and tool before the template is available. [Committed real-06 report](../../results/m4-bench-real-06.json)
+
+| Stage | real-06 p50 (ms) | real-06 p95 (ms) |
+| --- | ---: | ---: |
+| Speech end to turn decision | 622 | 1,085 |
+| Model request to first text | 1,280 | 2,222 |
+| First text to TTS release | 20 | 362 |
+| TTS release to first audio | 142 | 525 |
+
+## Changes and hypotheses
+
+| Change | Hypothesis and real-07 measurement |
+| --- | --- |
+| Record model milestones | Raw stream starts, first text, complete tool block and message stop should distinguish a slow response start from a slow tool input. Compare the three request latency distributions, output tokens and requests with thinking blocks. Anthropic reports total output tokens and thinking blocks. Parley keeps block counts and discards thinking text from telemetry. |
+| Record each endpoint and shorten the complete-sentence wait | Complete punctuated lines can close sooner. Compare speech-to-decision and last-final-to-decision by trigger. Check the pause and contact scenarios for incomplete answers. |
+| Start tools at their completed block | Overlap tool work with the end of the model message. Compare tool-ready to message-stop time and the answer waterfall on tool paths. Keep the full assistant message from the SDK on normal completion. If interrupted, pair the completed prefix with the results of the tools already started. Transfer and voicemail still wait for the message to finish. |
+| Configure effort, thinking and reply token cap | Less thinking and a voice-sized output limit may reduce the model round. Compare request timings, output tokens, thinking blocks and scenario success. |
+| Speculate at a complete-sounding final | A request begun during the decision window may have its response ready sooner. Buffer it until the gate adopts it. Compare time to first audio and the number of discarded requests. Aborted requests can still consume provider credits. |
+| Keep Aura warm and release natural clauses | A warm socket and earlier text release may cut time to first synthesis. Compare text-to-TTS p95 and synthesis time. The test compares the first-release p95 with a fake TTS and early clauses on and off. |
+| Release templates as ready and constrain filler | A returned result cancels its filler timer. A template goes to TTS when built. The gap applies if the filler has queued or playing frames when answer audio becomes available. Compare answer latency by path and the templated answer waterfall. |
+
+The benchmark preserves both latency definitions. Time to first audio includes a genuine reply or tool filler. Time to answer starts at the same speech end and ends at the actual answer's audio. The answer waterfall reports speech to decision, the first model round, tool execution, answer audio waiting behind filler, and answer TTS synthesis. The stages can overlap and their percentiles are calculated independently. Older reports render using their available fields.
+
+## Risks and rollback
+
+A pause after an apparently complete sentence can still be mistaken for an endpoint. Resumed speech cancels the short timer, and incomplete scheduling or contact phrases retain the continuation window. Speculation can only run while listening with current history and without pending tools, and nothing can leave its buffer before the endpoint. Early tool execution can commit a valid tool before a subsequent interruption. Each complete tool-call ID runs once and its result is paired with the matching assistant block. A discarded request is stored with the next turn. If the call ends first, its timing stays on the call.
+
+Use the rollback values in the README to restore the M6 response behavior while keeping telemetry. The existing Claude Haiku 5.5 model accepts disabled thinking at high effort or below. Claude Sonnet 5.5 uses `between_tools` to skip up-front thinking. Models without an applicable setting keep their API default. An empty effort value still sends no effort. [Claude Messages effort](https://platform.claude.com/docs/en/build-with-claude/effort) and [thinking options by model](https://platform.claude.com/docs/en/build-with-claude/thinking)
+
+Tests and CI use fake providers. This PR uses no provider credits. Vijay will replay real-07 after merge with the existing providers and model and publish its full report whatever it scores. No latency claim for this round is made until that JSON is committed.
