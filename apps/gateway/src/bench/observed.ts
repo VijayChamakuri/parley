@@ -1,5 +1,6 @@
 import type { Sql } from "@parley/db";
 import {
+  type LlmTiming,
   localDate,
   localTime,
   type TurnLatencyDetails,
@@ -24,6 +25,7 @@ export interface CallRow {
     llmModel?: string | null;
     tts?: string;
     ttsModel?: string | null;
+    discardedLlmTiming?: LlmTiming[];
   } | null;
 }
 
@@ -140,6 +142,7 @@ export async function readObserved(sql: Sql, calls: CallRow[]): Promise<Map<stri
           outcome: c.outcome,
           mode: c.mode,
           real_sms_sent: c.real_sms_sent,
+          discarded_llm_timing: c.providers?.discardedLlmTiming,
           offers_alternative: callOffersAlternative(callTurns),
           turns: callTurns.map(({ call_id: _callId, text: _text, ...turn }) => turn),
           bookings: bookings

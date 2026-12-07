@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { benchmarkRunIdSchema, providerModeSchema } from "@parley/shared";
+import { benchmarkRunIdSchema, EOT_REASONS, providerModeSchema } from "@parley/shared";
 import { z } from "zod";
 
 const metric = z.object({
@@ -22,6 +22,23 @@ export const TOOL_STAGES = [
   ["tool_execution", "Tool execution"],
   ["tool_total", "Total tool time"],
 ] as const;
+
+export const ANSWER_STAGES = [
+  ["speech_to_eot", "Speech end to turn decision"],
+  ["first_model_round", "First model round"],
+  ["tool_execution", "Tool execution"],
+  ["filler_gate", "Wait behind filler"],
+  ["answer_tts", "Answer synthesis"],
+] as const;
+
+const count = z.number().int().nonnegative();
+const answerStages = z.object({
+  speech_to_eot: metric,
+  first_model_round: metric,
+  tool_execution: metric,
+  filler_gate: metric,
+  answer_tts: metric,
+});
 
 const benchmarkSchema = z.object({
   schema: z.literal("parley.m4.bench.v1"),
@@ -71,6 +88,22 @@ const benchmarkSchema = z.object({
         input_tokens: z.number().int().nonnegative(),
         cache_read_input_tokens: z.number().int().nonnegative(),
         token_hit_rate: z.number().min(0).max(1).nullable(),
+      })
+      .optional(),
+    llm_ttft_ms: metric.optional(),
+    llm_first_text_ms: metric.optional(),
+    llm_tool_ready_ms: metric.optional(),
+    llm_output_tokens: metric.optional(),
+    llm_requests_with_thinking: count.optional(),
+    speculative_discarded: count.optional(),
+    eot_by_trigger: z
+      .record(z.enum(EOT_REASONS), z.object({ count, speech_to_eot: metric, final_to_eot: metric }))
+      .optional(),
+    answer_waterfall: z
+      .object({
+        templated: answerStages,
+        model_with_tool: answerStages,
+        no_tool: answerStages,
       })
       .optional(),
     task_success: z.object({
@@ -235,6 +268,45 @@ export function renderBenchmarkMarkdown(reports: readonly Benchmark[]): string {
       lines.push(
         `| Prompt cache | — | — | ${cacheLine(summary.cache)} | ${summary.cache.requests} | ${commands} |`,
       );
+    }
+    if (summary.llm_ttft_ms) lines.push(latency("LLM request to first event", summary.llm_ttft_ms));
+    if (summary.llm_first_text_ms)
+      lines.push(latency("LLM request to first text delta", summary.llm_first_text_ms));
+    if (summary.llm_tool_ready_ms)
+      lines.push(latency("LLM request to complete tool block", summary.llm_tool_ready_ms));
+    if (summary.llm_output_tokens) {
+      const tokens = summary.llm_output_tokens;
+      lines.push(
+        `| LLM output tokens | ${tokens.p50 ?? "—"} | ${tokens.p95 ?? "—"} | — | ${tokens.n} | ${commands} |`,
+      );
+    }
+    if (summary.llm_requests_with_thinking !== undefined) {
+      lines.push(
+        `| Requests with thinking blocks | — | — | ${summary.llm_requests_with_thinking} | — | ${commands} |`,
+      );
+    }
+    if (summary.speculative_discarded !== undefined) {
+      lines.push(
+        `| Discarded speculative requests | — | — | ${summary.speculative_discarded} | — | ${commands} |`,
+      );
+    }
+    if (summary.eot_by_trigger) {
+      for (const reason of EOT_REASONS) {
+        const trigger = summary.eot_by_trigger[reason];
+        lines.push(
+          `| End-of-turn decisions (${reason}) | — | — | ${trigger.count} | — | ${commands} |`,
+          latency(`Speech end to turn decision (${reason})`, trigger.speech_to_eot),
+          latency(`Last final to turn decision (${reason})`, trigger.final_to_eot),
+        );
+      }
+    }
+    if (summary.answer_waterfall) {
+      const paths = summary.answer_waterfall;
+      for (const [path] of PATHS) {
+        for (const [key, label] of ANSWER_STAGES) {
+          lines.push(latency(`Answer ${path.replaceAll("_", " ")} — ${label}`, paths[path][key]));
+        }
+      }
     }
     if (summary.waterfall_detail) {
       const detail = summary.waterfall_detail;

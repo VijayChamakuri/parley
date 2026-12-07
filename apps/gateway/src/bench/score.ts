@@ -1,5 +1,7 @@
 import {
   detailedWaterfallStages,
+  type EotReason,
+  type LlmTiming,
   type LlmUsage,
   type Scenario,
   type TurnLatencyDetails,
@@ -28,6 +30,7 @@ export interface ObservedCall {
   outcome: string | null;
   bookings: { service: string; weekday: string; start: string; start_at_ms: number }[];
   turns: AgentInput[];
+  discarded_llm_timing?: LlmTiming[];
   offers_alternative: boolean;
   real_sms_sent: number;
 }
@@ -92,6 +95,7 @@ export function scoreScenario(
         : null,
     tool_usage: toolUsage(turn),
     path: answerPath(turn),
+    answer_stages_ms: answerStages(turn),
     stages_ms: {
       ...waterfallStages(turn),
       ...detailedWaterfallStages(turn, turn.latency_details, turn.filler_spoken),
@@ -124,6 +128,27 @@ function answerPath(turn: AgentInput): "templated" | "model_with_tool" | "no_too
   return toolUsage(turn) === "tool" ? "model_with_tool" : "no_tool";
 }
 
+const gap = (start?: number | null, end?: number | null) =>
+  start == null || end == null ? null : Math.max(0, end - start);
+
+function answerStages(turn: AgentInput) {
+  const detail = turn.latency_details;
+  const first = detail?.llm_timing?.find((request) => !request.discarded);
+  const answerByte = detail?.t_answer_tts_byte;
+  const answerAudio = detail?.t_answer_audio;
+  return {
+    speech_to_eot: gap(turn.t_speech_end, detail?.t_end_of_turn),
+    first_model_round: gap(first?.t_request, first?.t_message_stop),
+    tool_execution: detail?.tool_execution_ms ?? null,
+    filler_gate: turn.filler_spoken
+      ? gap(answerByte, answerAudio)
+      : answerByte != null && answerAudio != null
+        ? 0
+        : null,
+    answer_tts: gap(detail?.t_answer_tts_release, answerByte),
+  };
+}
+
 export type ScenarioScore = ReturnType<typeof scoreScenario>;
 
 /**
@@ -154,6 +179,35 @@ export function summarizeScores(scores: readonly ScenarioScore[]) {
         return ms === null ? [] : [ms];
       }),
     );
+  const requests = [
+    ...turns.flatMap((turn) => turn.latency_details?.llm_timing ?? []),
+    ...scores.flatMap((score) => score.observed?.discarded_llm_timing ?? []),
+  ];
+  const requestMetric = (pick: (request: LlmTiming) => number | null) =>
+    summarize(requests.map(pick).filter((value): value is number => value !== null));
+  const answerWaterfall = (path: ReturnType<typeof answerPath>) => {
+    const stage = (key: keyof ReturnType<typeof answerStages>) =>
+      metric((turn) =>
+        turn.path === path && turn.answer_latency_ms !== null ? turn.answer_stages_ms[key] : null,
+      );
+    return {
+      speech_to_eot: stage("speech_to_eot"),
+      first_model_round: stage("first_model_round"),
+      tool_execution: stage("tool_execution"),
+      filler_gate: stage("filler_gate"),
+      answer_tts: stage("answer_tts"),
+    };
+  };
+  const eot = (reason: EotReason) => {
+    const matching = turns.filter((turn) => turn.latency_details?.eot_trigger === reason);
+    const durations = (values: (number | null | undefined)[]) =>
+      summarize(values.filter((value): value is number => value != null));
+    return {
+      count: matching.length,
+      speech_to_eot: durations(matching.map((turn) => turn.stages_ms.speechToEotMs)),
+      final_to_eot: durations(matching.map((turn) => turn.latency_details?.eot_wait_ms)),
+    };
+  };
   const passed = scores.filter((score) => score.passed).length;
   return {
     turn_latency_ms: metric((turn) => turn.turn_latency_ms),
@@ -195,6 +249,23 @@ export function summarizeScores(scores: readonly ScenarioScore[]) {
       no_tool: metric((turn) => (turn.path === "no_tool" ? turn.answer_latency_ms : null)),
     },
     cache: summarizeCache(turns.flatMap((turn) => turn.latency_details?.llm_usage ?? [])),
+    llm_ttft_ms: requestMetric((request) => gap(request.t_request, request.t_first_event)),
+    llm_first_text_ms: requestMetric((request) => gap(request.t_request, request.t_first_text)),
+    llm_tool_ready_ms: requestMetric((request) => gap(request.t_request, request.t_tool_ready)),
+    llm_output_tokens: requestMetric((request) => request.output_tokens),
+    llm_requests_with_thinking: requests.filter((request) => request.thinking_blocks > 0).length,
+    speculative_discarded: requests.filter((request) => request.discarded).length,
+    eot_by_trigger: {
+      speech_final: eot("speech_final"),
+      silence_timer: eot("silence_timer"),
+      utterance_end: eot("utterance_end"),
+      continuation: eot("continuation"),
+    },
+    answer_waterfall: {
+      templated: answerWaterfall("templated"),
+      model_with_tool: answerWaterfall("model_with_tool"),
+      no_tool: answerWaterfall("no_tool"),
+    },
     task_success: {
       n: scores.length,
       passed,
