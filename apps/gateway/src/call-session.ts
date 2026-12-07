@@ -11,11 +11,13 @@ import {
   EMPTY_LATENCY_DETAILS,
   EMPTY_TURN_TIMINGS,
   type EndReason,
+  type EotReason,
   type EotTrigger,
   type ErrorCode,
   FAILURE_LINE,
   FAILURE_VOICEMAIL_LINE,
   isControlTool,
+  type LlmTiming,
   MULAW_FRAME_BYTES,
   MULAW_SILENCE,
   NO_TRANSFER_LINE,
@@ -41,12 +43,15 @@ import {
   DEMO_SYSTEM_PROMPT,
   TOOL_FILLER_LINE,
 } from "./prompt";
+import { soundsIncomplete } from "./providers/end-of-turn";
 import type { SmsProvider } from "./providers/sms/types";
 import type {
   AsrEvents,
   AsrStream,
   LlmContentBlock,
+  LlmEvent,
   LlmMessage,
+  LlmRequest,
   Providers,
   TranscriptEvent,
   TtsStream,
@@ -148,6 +153,37 @@ export interface CallSessionOptions {
   telemetry?: CallTelemetry;
   /** Called once when the call has fully ended (capacity and drain tracking). */
   onEnded?: () => void;
+  // ---- Latency round 3 (ADR 0012). Each defaults to off: the M6 behavior. ----
+  /** EARLY_TOOL_START: run each tool when its tool_use block is complete. */
+  earlyToolStart?: boolean;
+  /** SPECULATIVE_LLM: start the model request at a complete-sounding final. */
+  speculativeLlm?: boolean;
+  /** EARLY_CLAUSE: the first clause may also end at a semicolon, colon or dash. */
+  earlyClause?: boolean;
+  /** FILLER_TIMING: no filler once the tool result is back; gap only while it plays. */
+  fillerTiming?: boolean;
+}
+
+/** End-of-turn details carried onto the agent turn (ADR 0012). */
+interface EotInfo {
+  reason: EotReason;
+  waitMs: number | null;
+}
+
+/**
+ * A model request started before the end of turn (ADR 0012). Its events are
+ * buffered: nothing is spoken, no tool runs and nothing enters history until
+ * the turn adopts it at the end of turn.
+ */
+interface Speculation {
+  /** The caller text it answers. */
+  text: string;
+  abort: AbortController;
+  events: LlmEvent[];
+  done: boolean;
+  error: unknown;
+  wake: (() => void) | null;
+  timing: LlmTiming;
 }
 
 /** ASR reconnects per call before the call falls back to voicemail. */
@@ -186,6 +222,7 @@ interface HeldUtterance {
   speechEnd: number;
   asrFinal: number;
   eotAt: number;
+  eot?: EotInfo;
 }
 
 type Qualification =
@@ -210,6 +247,8 @@ interface AgentTurn {
   pushedText: string[];
   /** TTS already failed once for this turn and was retried. */
   ttsRetried: boolean;
+  /** A speculative request adopted as this turn's first round (ADR 0012). */
+  prefetch: Speculation | null;
   playbackMark: string | null;
   remainder: Buffer;
   text: string;
@@ -327,6 +366,11 @@ export class CallSession {
   /** Bookings this call made, by id, for a templated confirmation. */
   private readonly bookingsMade = new Map<string, BookingConfirmation>();
   private started = false;
+  /** The speculative model request waiting for the end of turn (ADR 0012). */
+  private speculation: Speculation | null = null;
+  private speculationsDiscarded = 0;
+  /** Tool results from an interrupted turn still pending: no speculation until they land. */
+  private toolWorkPending = false;
   private readonly telemetry: CallTelemetry;
   /** How the call ended when the session decided it (voicemail, transfer). */
   private callEnding: CallEnding = {};
@@ -465,7 +509,12 @@ export class CallSession {
         this.onPartial({ text: e.text, audioStartOffsetMs: shift(e.audioStartOffsetMs) }),
       onFinal: (e) =>
         this.onFinal({ text: e.text, audioStartOffsetMs: shift(e.audioStartOffsetMs) }),
-      onEndOfTurn: (e) => this.onEndOfTurn(shift(e.speechEndAudioOffsetMs), e.trigger),
+      onEndOfTurn: (e) =>
+        this.onEndOfTurn(
+          shift(e.speechEndAudioOffsetMs),
+          e.trigger,
+          e.reason ? { reason: e.reason, waitMs: e.waitMs ?? null } : undefined,
+        ),
       onError: (error) => this.onAsrError(stream, error),
     };
     stream = this.o.providers.asr.start(events, this.format);
@@ -596,6 +645,7 @@ export class CallSession {
 
   private async finishCall(status: CallStatus): Promise<void> {
     this.ended = true;
+    this.discardSpeculation();
     if (this.voicemail?.timer) clearTimeout(this.voicemail.timer);
     if (this.current) this.stopTurn(this.current, "call_ended");
     this.outbound.clear();
@@ -665,6 +715,8 @@ export class CallSession {
   private onPartial({ text, audioStartOffsetMs }: TranscriptEvent): void {
     if (this.ended || this.voicemail) return;
     this.send({ type: "transcript.partial", text });
+    // New words after a speculative request: the caller is still talking.
+    if (text.trim() && this.speculation) this.discardSpeculation();
     if (!text.trim() || !this.agentAudible()) return;
     this.tryBargeIn("partial", text, audioStartOffsetMs);
   }
@@ -682,10 +734,18 @@ export class CallSession {
     this.callerText.push(text);
     this.callerAsrFinal = this.now();
     if (this.agentAudible()) this.tryBargeIn("final", text, audioStartOffsetMs);
+    else this.maybeSpeculate();
   }
 
-  private onEndOfTurn(speechEndAudioOffsetMs: number | undefined, trigger: EotTrigger): void {
-    if (this.ended || this.voicemail) return;
+  private onEndOfTurn(
+    speechEndAudioOffsetMs: number | undefined,
+    trigger: EotTrigger,
+    eot?: EotInfo,
+  ): void {
+    if (this.ended || this.voicemail) {
+      this.discardSpeculation();
+      return;
+    }
     this.clearAsrReplay();
     const said = this.callerText.join(" ").trim();
     const eotAt = this.now();
@@ -706,7 +766,8 @@ export class CallSession {
       if (!this.tryBargeIn("end_of_turn", said, startOffset)) {
         // Not a confirmed interruption: let the agent finish, then answer.
         this.recordCallerTurn(said, trigger);
-        this.held.push({ text: said, eotTrigger: trigger, speechEnd, asrFinal, eotAt });
+        this.held.push({ text: said, eotTrigger: trigger, speechEnd, asrFinal, eotAt, eot });
+        this.discardSpeculation();
         return;
       }
     } else if (turn) {
@@ -733,7 +794,9 @@ export class CallSession {
     this.recordCallerTurn(said, trigger);
     const answer = [...this.held.map((h) => h.text), said].join(" ");
     this.held = [];
-    this.startAgentTurn(answer, trigger, speechEnd, asrFinal, null, eotAt);
+    // A speculative request for exactly these words becomes this turn's first round.
+    const prefetch = this.takeSpeculation(answer);
+    this.startAgentTurn(answer, trigger, speechEnd, asrFinal, null, eotAt, null, eot, prefetch);
   }
 
   /** Check caller words against the barge-in rules; interrupt if they qualify. */
@@ -821,7 +884,16 @@ export class CallSession {
     this.held = [];
     // Timestamps are the caller's real ones, so this turn's latency includes
     // the time spent waiting for the previous agent turn to finish.
-    this.startAgentTurn(answer, last.eotTrigger, last.speechEnd, last.asrFinal, null, last.eotAt);
+    this.startAgentTurn(
+      answer,
+      last.eotTrigger,
+      last.speechEnd,
+      last.asrFinal,
+      null,
+      last.eotAt,
+      null,
+      last.eot,
+    );
   }
 
   /** `answer` is everything the agent replies to (caller rows are stored separately). */
@@ -833,6 +905,8 @@ export class CallSession {
     fixed: AgentTurn["fixed"] = null,
     eotAt: number | null = null,
     line: { text: string; then: (() => void) | null } | null = null,
+    eot?: EotInfo,
+    prefetch: Speculation | null = null,
   ): void {
     this.bargeInCandidate = null;
 
@@ -845,6 +919,7 @@ export class CallSession {
       afterPlayback: line?.then ?? null,
       pushedText: [],
       ttsRetried: false,
+      prefetch,
       playbackMark: null,
       remainder: Buffer.alloc(0),
       text: "",
@@ -880,6 +955,21 @@ export class CallSession {
     };
     this.current = turn;
     this.sm.to("thinking");
+    if (eot) {
+      turn.latencyDetails.eot_trigger = eot.reason;
+      turn.latencyDetails.eot_wait_ms = eot.waitMs;
+    }
+    if (!fixed) {
+      // ADR 0012: whether a speculative request served this turn, and how
+      // many were thrown away since the previous agent turn.
+      if (!this.o.speculativeLlm) turn.latencyDetails.speculative = "off";
+      else if (prefetch) turn.latencyDetails.speculative = "used";
+      else if (this.speculationsDiscarded > 0) turn.latencyDetails.speculative = "discarded";
+      if (this.o.speculativeLlm) {
+        turn.latencyDetails.speculative_discarded = this.speculationsDiscarded;
+        this.speculationsDiscarded = 0;
+      }
+    }
 
     if (fixed) {
       const text =
@@ -938,7 +1028,14 @@ export class CallSession {
       turn.activeSegment += 1;
       segment = turn.ttsSegments[turn.activeSegment];
       if (!segment) break;
-      if (segment.leadSilenceMs > 0) this.enqueueSilence(turn, segment.leadSilenceMs);
+      if (segment.leadSilenceMs > 0) {
+        // FILLER_TIMING (ADR 0012): the gap only matters while the filler is
+        // still playing; time already passed since it ended counts toward it.
+        const lead = this.o.fillerTiming
+          ? Math.max(0, segment.leadSilenceMs - Math.max(0, this.now() - turn.playEnd))
+          : segment.leadSilenceMs;
+        if (lead > 0) this.enqueueSilence(turn, lead);
+      }
       segment.startFrame = turn.framesEnqueued;
       const buffered = segment.buffer;
       segment.buffer = [];
@@ -1002,17 +1099,9 @@ export class CallSession {
 
   /** Add a user message, merging into a trailing user message of tool results. */
   private pushUser(content: string | LlmContentBlock[]): number {
-    const last = this.history.at(-1);
-    if (last?.role === "user" && Array.isArray(last.content)) {
-      const extra: LlmContentBlock[] =
-        typeof content === "string" ? [{ type: "text", text: content }] : content;
-      this.history[this.history.length - 1] = {
-        role: "user",
-        content: [...last.content, ...extra],
-      };
-    } else {
-      this.history.push({ role: "user", content });
-    }
+    const next = withUserMessage(this.history, content);
+    this.history.length = 0;
+    this.history.push(...next);
     return this.history.length - 1;
   }
 
@@ -1021,25 +1110,24 @@ export class CallSession {
    * spoken answer. Text from every round goes to TTS sentence by sentence.
    */
   private async runLlm(turn: AgentTurn): Promise<void> {
-    const splitter = new SentenceSplitter();
+    const splitter = new SentenceSplitter({ clauseBreaks: this.o.earlyClause === true });
     const signal = turn.abort.signal;
     let sentenceIdle: NodeJS.Timeout | undefined;
     let roundTimer: NodeJS.Timeout | undefined;
     const cancelIdle = () => clearTimeout(sentenceIdle);
     signal.addEventListener("abort", cancelIdle, { once: true });
+    // ADR 0012: tools started before the round's end, and whether that round's
+    // assistant message reached history (if not, it is paired in finally).
+    let early: ToolRunner | null = null;
+    let partial: LlmMessage | null = null;
+    let roundInHistory = true;
     try {
       // Results from an interrupted turn's tools must precede the new words.
       await this.toolWork;
       if (signal.aborted) return;
       turn.userMessageIndex = this.pushUser(turn.callerText);
       turn.latencyDetails.answer_path = "model";
-      const context = this.toolCtx
-        ? {
-            systemContext: buildSystemContext(this.toolCtx.tenant, this.toolCtx.now()),
-            // Transfer and voicemail exist only on phone calls (M6).
-            tools: toolDefinitions({ control: !!this.o.phone }),
-          }
-        : undefined;
+      const context = this.requestContext();
 
       for (let round = 0; ; round++) {
         const calls: { id: string; name: string; input: unknown }[] = [];
@@ -1047,6 +1135,9 @@ export class CallSession {
         turn.roundText = "";
         turn.roundOpen = true;
         turn.roundSpoke = false;
+        early = null;
+        partial = null;
+        roundInHistory = false;
         let requestAt = this.now();
         // M6: a round that goes quiet for llmTimeoutMs fails (and the caller
         // hears the fallback line) instead of the call going silent.
@@ -1059,23 +1150,45 @@ export class CallSession {
           );
         };
         armTimeout();
-        const stream = this.o.providers.llm.stream({
-          system: this.systemPrompt,
-          ...context,
-          toolChoice: context ? (round >= MAX_TOOL_ROUNDS ? "none" : "auto") : undefined,
-          messages: [...this.history],
-          signal: AbortSignal.any([signal, timeout.signal]),
-          onRequestSent: () => {
-            requestAt = this.now();
-            turn.latencyDetails.t_llm_request ??= requestAt;
-          },
-        });
+        // ADR 0012: a speculative request for these words is the first round.
+        const prefetch = round === 0 ? turn.prefetch : null;
+        let timing: LlmTiming;
+        let stream: AsyncIterable<LlmEvent>;
+        if (prefetch) {
+          turn.prefetch = null;
+          timing = prefetch.timing;
+          requestAt = timing.t_request;
+          turn.latencyDetails.t_llm_request ??= requestAt;
+          const stop = () => prefetch.abort.abort();
+          signal.addEventListener("abort", stop, { once: true });
+          timeout.signal.addEventListener("abort", stop, { once: true });
+          stream = this.replay(prefetch);
+        } else {
+          timing = this.newTiming(requestAt, false);
+          stream = this.o.providers.llm.stream(
+            this.llmRequest(
+              context,
+              round,
+              [...this.history],
+              AbortSignal.any([signal, timeout.signal]),
+              () => {
+                requestAt = this.now();
+                timing.t_request = requestAt;
+                turn.latencyDetails.t_llm_request ??= requestAt;
+              },
+            ),
+          );
+        }
+        turn.latencyDetails.llm_timing = [...(turn.latencyDetails.llm_timing ?? []), timing];
         for await (const event of stream) {
           if (signal.aborted) return;
           if (timeout.signal.aborted) throw new Error("llm timed out");
           armTimeout();
           turn.latencyDetails.t_llm_request ??= requestAt;
           const eventAt = this.now();
+          if (!prefetch) noteLlmTiming(timing, event, eventAt);
+          // "start" is not a token: the first LLM token stays as in section 3.
+          if (event.type === "start") continue;
           turn.timings.t_llm_first_token ??= eventAt;
           if (event.type === "text") {
             if (event.text.trim()) turn.latencyDetails.t_llm_first_text ??= eventAt;
@@ -1102,7 +1215,18 @@ export class CallSession {
             if (context && !turn.text.trim() && !deferred)
               this.maybeFillAvailability(turn, event.name, requestAt);
           } else if (event.type === "tool_use") {
-            calls.push(event);
+            calls.push({ id: event.id, name: event.name, input: event.input });
+            // ADR 0012: start the tool now, while the message finishes.
+            // Call-control tools wait for the round's end as before.
+            if (
+              this.o.earlyToolStart &&
+              this.toolCtx &&
+              !calls.some((c) => isControlTool(c.name))
+            ) {
+              early ??= this.toolRunner(turn);
+              early.add({ id: event.id, name: event.name, input: event.input });
+              partial = event.partial ?? null;
+            }
           } else if (event.type === "end") {
             end = event;
             if (event.usage) {
@@ -1122,6 +1246,7 @@ export class CallSession {
           !message ||
           (Array.isArray(message.content) ? message.content.length === 0 : !message.content);
         if (message && !empty) this.history.push(message);
+        roundInHistory = true;
         if (end?.stopReason !== "tool_use" || calls.length === 0 || !this.toolCtx) break;
 
         // Transfer or voicemail (M6): the call acts, no data tools run.
@@ -1130,12 +1255,16 @@ export class CallSession {
           cancelIdle();
           const said = splitter.flush();
           if (said) this.speak(turn, said);
+          const ran = early ? await early.done() : [];
           this.pushUser(
-            calls.map((c) => ({
-              type: "tool_result" as const,
-              toolUseId: c.id,
-              content: JSON.stringify({ ok: true, handled_by: "call" }),
-            })),
+            calls.map(
+              (c) =>
+                ran.find((r) => r.type === "tool_result" && r.toolUseId === c.id) ?? {
+                  type: "tool_result" as const,
+                  toolUseId: c.id,
+                  content: JSON.stringify({ ok: true, handled_by: "call" }),
+                },
+            ),
           );
           this.handleControlTool(turn, control);
           break;
@@ -1156,10 +1285,16 @@ export class CallSession {
           this.maybeFillAvailability(turn, "check_availability", requestAt);
         }
         if (signal.aborted) return;
-        const work = this.runTools(turn, calls);
-        this.toolWork = work.then((results) => {
-          this.pushUser(results);
-        });
+        // Early tools are already running; any call not started yet joins them.
+        const runner = early ?? this.toolRunner(turn);
+        for (const call of calls) runner.add(call);
+        early = null;
+        const work = runner.done();
+        this.setToolWork(
+          work.then((results) => {
+            this.pushUser(results);
+          }),
+        );
         await this.toolWork;
         if (signal.aborted) return;
 
@@ -1198,12 +1333,193 @@ export class CallSession {
       turn.llmDone = true;
       turn.tts?.finish();
     } catch (error) {
+      this.pairEarlyTools(turn, early, partial, roundInHistory);
+      early = null;
       if (signal.aborted) return;
       this.turnFailed(turn, "llm", error as Error);
     } finally {
+      this.pairEarlyTools(turn, early, partial, roundInHistory);
       cancelIdle();
       clearTimeout(roundTimer);
       signal.removeEventListener("abort", cancelIdle);
+    }
+  }
+
+  /**
+   * A round cut off (barge-in, error, timeout) after a tool already started
+   * early (ADR 0012): the tool is not run again, and history gets the
+   * assistant message as far as it was complete (thinking blocks included)
+   * followed by the tool's results, so every tool call stays paired.
+   */
+  private pairEarlyTools(
+    turn: AgentTurn,
+    early: ToolRunner | null,
+    partial: LlmMessage | null,
+    roundInHistory: boolean,
+  ): void {
+    if (!early || roundInHistory) return;
+    const calls = early.calls;
+    const message: LlmMessage = partial ?? {
+      role: "assistant",
+      content: [
+        ...(turn.roundText.trim() ? [{ type: "text" as const, text: turn.roundText }] : []),
+        ...calls.map((c) => ({
+          type: "tool_use" as const,
+          id: c.id,
+          name: c.name,
+          input: c.input,
+        })),
+      ],
+    };
+    // stopTurn kept the heard part of this round as plain text; the partial
+    // message carries that text with the tool calls, so it replaces it.
+    const last = this.history.at(-1);
+    if (last?.role === "assistant" && last.content === turn.roundText.trim()) this.history.pop();
+    this.history.push(message);
+    this.setToolWork(
+      early.done().then((results) => {
+        this.pushUser(results);
+      }),
+    );
+  }
+
+  /** The per-turn context and tools every model request carries. */
+  private requestContext() {
+    return this.toolCtx
+      ? {
+          systemContext: buildSystemContext(this.toolCtx.tenant, this.toolCtx.now()),
+          // Transfer and voicemail exist only on phone calls (M6).
+          tools: toolDefinitions({ control: !!this.o.phone }),
+        }
+      : undefined;
+  }
+
+  private llmRequest(
+    context: ReturnType<CallSession["requestContext"]>,
+    round: number,
+    messages: LlmMessage[],
+    signal: AbortSignal,
+    onRequestSent: () => void,
+  ): LlmRequest {
+    return {
+      system: this.systemPrompt,
+      ...context,
+      toolChoice: context ? (round >= MAX_TOOL_ROUNDS ? "none" : "auto") : undefined,
+      messages,
+      signal,
+      onRequestSent,
+    };
+  }
+
+  private newTiming(at: number, speculative: boolean): LlmTiming {
+    return {
+      t_request: at,
+      t_first_event: null,
+      t_first_text: null,
+      t_tool_ready: null,
+      t_message_stop: null,
+      output_tokens: null,
+      thinking_blocks: 0,
+      effort: this.o.providers.llm.effort ?? null,
+      ...(speculative ? { speculative: true } : {}),
+    };
+  }
+
+  private setToolWork(work: Promise<void>): void {
+    this.toolWork = work;
+    this.toolWorkPending = true;
+    void work.finally(() => {
+      if (this.toolWork === work) this.toolWorkPending = false;
+    });
+  }
+
+  // ---- Speculative model request (ADR 0012) -------------------------------
+
+  /**
+   * At a final that does not sound unfinished, start the model request while
+   * the end-of-turn timer still runs. Its events are only buffered.
+   */
+  private maybeSpeculate(): void {
+    if (!this.o.speculativeLlm || this.ended || this.voicemail || this.current) return;
+    if (this.held.length > 0 || this.toolWorkPending) return;
+    const text = this.callerText.join(" ").trim();
+    if (this.speculation?.text === text) return;
+    this.discardSpeculation();
+    if (!text || soundsIncomplete(text)) return;
+    const abort = new AbortController();
+    const spec: Speculation = {
+      text,
+      abort,
+      events: [],
+      done: false,
+      error: null,
+      wake: null,
+      timing: this.newTiming(this.now(), true),
+    };
+    this.speculation = spec;
+    // Exactly the messages runLlm will send once the turn starts.
+    const messages = withUserMessage(this.history, text);
+    const request = this.llmRequest(this.requestContext(), 0, messages, abort.signal, () => {
+      spec.timing.t_request = this.now();
+    });
+    void (async () => {
+      try {
+        for await (const event of this.o.providers.llm.stream(request)) {
+          if (abort.signal.aborted) break;
+          noteLlmTiming(spec.timing, event, this.now());
+          spec.events.push(event);
+          spec.wake?.();
+        }
+      } catch (error) {
+        spec.error = error;
+      } finally {
+        spec.done = true;
+        spec.wake?.();
+      }
+    })();
+  }
+
+  /** The caller said more, or the turn went another way: abort, count, forget. */
+  private discardSpeculation(): void {
+    const spec = this.speculation;
+    if (!spec) return;
+    this.speculation = null;
+    spec.abort.abort();
+    this.speculationsDiscarded += 1;
+    this.o.log.debug({ callId: this.callId }, "speculative request discarded");
+  }
+
+  /** The speculation for exactly these words, if there is one that has not failed. */
+  private takeSpeculation(answer: string): Speculation | null {
+    const spec = this.speculation;
+    if (!spec) return null;
+    if (spec.text !== answer || (spec.done && spec.error)) {
+      this.discardSpeculation();
+      return null;
+    }
+    this.speculation = null;
+    return spec;
+  }
+
+  /** Replay a speculation's buffered events, then its live ones. */
+  private async *replay(spec: Speculation): AsyncIterable<LlmEvent> {
+    let i = 0;
+    for (;;) {
+      const event = spec.events[i];
+      if (event) {
+        i += 1;
+        yield event;
+        continue;
+      }
+      if (spec.done) {
+        if (spec.abort.signal.aborted) throw new Error("aborted");
+        if (spec.error) throw spec.error;
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        spec.wake = resolve;
+      });
+      spec.wake = null;
     }
   }
 
@@ -1239,18 +1555,19 @@ export class CallSession {
     return { name: mentionsName(said), phone: mentionsPhoneNumber(said) };
   }
 
-  /** Run one round's tool calls in order. Always resolves, even after barge-in. */
-  private async runTools(
-    turn: AgentTurn,
-    calls: { id: string; name: string; input: unknown }[],
-  ): Promise<LlmContentBlock[]> {
+  /**
+   * Runs a round's tool calls one after another, in the order added. Always
+   * resolves, even after barge-in. With early tool start (ADR 0012) calls are
+   * added while the model message is still streaming.
+   */
+  private toolRunner(turn: AgentTurn): ToolRunner {
     const ctx = this.toolCtx;
-    const startedAt = this.now();
-    turn.tToolStart ??= startedAt;
-    turn.activeToolStartedAt = startedAt;
-    this.armFiller(turn);
+    const calls: ToolRunner["calls"] = [];
     const results: LlmContentBlock[] = [];
-    for (const call of calls) {
+    let startedAt: number | null = null;
+    let tail: Promise<void> = Promise.resolve();
+    let finished: Promise<LlmContentBlock[]> | null = null;
+    const runOne = async (call: { id: string; name: string; input: unknown }) => {
       const r = ctx
         ? await runTool(ctx, call.name, call.input)
         : { content: JSON.stringify({ error: "tools_unavailable" }), isError: true, ok: false };
@@ -1262,12 +1579,36 @@ export class CallSession {
       });
       this.o.log.info({ turnIdx: turn.idx, tool: call.name, ok: r.ok }, "tool call");
       this.send({ type: "tool.call", turnIdx: turn.idx, name: call.name, ok: r.ok });
-    }
-    turn.tToolEnd = this.now();
-    turn.latencyDetails.tool_execution_ms =
-      (turn.latencyDetails.tool_execution_ms ?? 0) + turn.tToolEnd - startedAt;
-    turn.activeToolStartedAt = null;
-    return results;
+    };
+    return {
+      calls,
+      add: (call) => {
+        // A call already added (early) is never run twice.
+        if (finished || calls.some((c) => c.id === call.id)) return;
+        calls.push(call);
+        if (startedAt === null) {
+          startedAt = this.now();
+          turn.tToolStart ??= startedAt;
+          turn.activeToolStartedAt = startedAt;
+          this.armFiller(turn);
+        }
+        tail = tail.then(() => runOne(call));
+      },
+      done: () => {
+        finished ??= tail.then(() => {
+          if (startedAt !== null) {
+            turn.tToolEnd = this.now();
+            turn.latencyDetails.tool_execution_ms =
+              (turn.latencyDetails.tool_execution_ms ?? 0) + turn.tToolEnd - startedAt;
+            turn.activeToolStartedAt = null;
+          }
+          // ADR 0012 (FILLER_TIMING): the result is back, so no filler now.
+          if (this.o.fillerTiming) this.clearFiller(turn);
+          return results;
+        });
+        return finished;
+      },
+    };
   }
 
   /** Send a sentence of the reply to TTS. */
@@ -1822,4 +2163,38 @@ function answerAudioAt(turn: AgentTurn): number | null {
   const start =
     turn.answerSegment === null ? null : turn.ttsSegments[turn.answerSegment]?.startFrame;
   return start == null ? null : (turn.framePlayAt[start] ?? null);
+}
+
+/** Tool calls of one round, run in order (ADR 0012: possibly started early). */
+interface ToolRunner {
+  readonly calls: { id: string; name: string; input: unknown }[];
+  add(call: { id: string; name: string; input: unknown }): void;
+  /** All added calls' results, in order; adding after this is ignored. */
+  done(): Promise<LlmContentBlock[]>;
+}
+
+/** history plus a user message, merged into a trailing user message of tool results. */
+function withUserMessage(
+  history: readonly LlmMessage[],
+  content: string | LlmContentBlock[],
+): LlmMessage[] {
+  const last = history.at(-1);
+  if (last?.role === "user" && Array.isArray(last.content)) {
+    const extra: LlmContentBlock[] =
+      typeof content === "string" ? [{ type: "text", text: content }] : content;
+    return [...history.slice(0, -1), { role: "user", content: [...last.content, ...extra] }];
+  }
+  return [...history, { role: "user", content }];
+}
+
+/** Record one LLM event's moment on a request's timing (ADR 0012). */
+function noteLlmTiming(timing: LlmTiming, event: LlmEvent, at: number): void {
+  timing.t_first_event ??= at;
+  if (event.type === "text" && event.text.trim()) timing.t_first_text ??= at;
+  else if (event.type === "tool_use") timing.t_tool_ready ??= at;
+  else if (event.type === "end") {
+    timing.t_message_stop = at;
+    timing.output_tokens = event.outputTokens ?? null;
+    timing.thinking_blocks = event.thinkingBlocks ?? 0;
+  }
 }
