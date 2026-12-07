@@ -14,6 +14,8 @@ This is the guide for coding agents (Claude Code, Codex, Cursor and others) work
 
 This section is the target, not a description of today. Section 5 (Current state) says what exists. When code and this blueprint disagree, the code is the current state.
 
+The as-built diagram and the blueprint differences are in [docs/architecture.md](docs/architecture.md); unbuilt items are recorded in [ADR 0013](docs/adr/0013-unbuilt-blueprint-items.md).
+
 ### Components
 
 - **Caller:** phone (PSTN) or browser.
@@ -86,7 +88,7 @@ The TypeScript type for these fields is `TurnTimings` in `packages/shared`. The 
 
 ## 5. Current state
 
-Every PR updates this section. Last updated by the portfolio pass (README and docs/portfolio.md).
+Every PR updates this section. Last updated by the architecture docs pass (docs/architecture.md, ADR 0013).
 
 M0 (foundation), M1 (browser voice loop), M2 (tools and dashboard), M3 (local phone media), M4 (simulator and benchmarks), the M4.5 rounds and M5 (multi-tenant and compliance) are merged. M6 (pilot hardening), the last roadmap milestone, is merged too.
 
