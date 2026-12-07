@@ -86,7 +86,7 @@ The TypeScript type for these fields is `TurnTimings` in `packages/shared`. The 
 
 ## 5. Current state
 
-Every PR updates this section. Last updated by the load-m6 capacity publication (ADR 0011 outcome).
+Every PR updates this section. Last updated by latency round 3 (ADR 0012).
 
 M0 (foundation), M1 (browser voice loop), M2 (tools and dashboard), M3 (local phone media), M4 (simulator and benchmarks), the M4.5 rounds and M5 (multi-tenant and compliance) are merged. M6 (pilot hardening), the last roadmap milestone, is merged too.
 
@@ -157,6 +157,7 @@ M0 (foundation), M1 (browser voice loop), M2 (tools and dashboard), M3 (local ph
     - The goodbye test uses a 2 s call.
     - `RETENTION_SCHEDULE=true` runs retention daily in the gateway under a Postgres advisory lock.
 - **load-m6, the committed capacity result.** Vijay's `pnpm load` run at `a48b5cd` on Apple M2 (8 cores, 8 GB) reached a capacity of 150 concurrent calls with fake providers: the 200-call step failed on turn latency p95 (936 ms against a 709 ms limit). It measures the gateway alone, not provider rate limits or real telephony. `MAX_CONCURRENT_CALLS` stays 20. See [BENCHMARKS.md](BENCHMARKS.md) and the ADR 0011 outcome section.
+- **Latency round 3 (ADR 0012).** Vijay approved this round after M6. The gateway records per-request model timing, end-of-turn reasons, speculative discards and the answer waterfall by path. Flags control early data-tool execution, speculative requests buffered until the endpoint, shorter waits on complete transcripts, warm Aura reconnection, early first-clause release and filler timing. The existing voice model uses configurable effort, thinking and a voice-sized output cap. Real-07 will measure the round after merge.
 - **Shared recordings package.** Gateway and web use `@parley/recordings`. The tunnel restricts any request with `cf-connecting-ip` to the two Twilio paths regardless of Host.
 
 **Fake vs real:**
