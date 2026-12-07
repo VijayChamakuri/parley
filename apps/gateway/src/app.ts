@@ -12,7 +12,7 @@ import {
 import { verifyTalkToken } from "@parley/shared/talk-token";
 import Fastify, { type FastifyBaseLogger, type FastifyInstance, LogController } from "fastify";
 import type { Logger } from "pino";
-import { pinnedNow } from "./bench/calendar";
+import { pinnedCalendarClock } from "./bench/calendar";
 import { readScenario } from "./bench/scenarios";
 import { prepareSimulationTenant, simulationTenantId } from "./bench/sim-tenant";
 import { CallSession, type CallSessionOptions } from "./call-session";
@@ -95,6 +95,7 @@ export async function buildApp({
   telephony = createTelephony(config),
   telemetry = Telemetry.disabled(),
 }: AppDeps): Promise<FastifyInstance> {
+  const gatewayStartedAt = Date.now();
   const app = Fastify({
     loggerInstance: logger as FastifyBaseLogger,
     logController: new LogController({
@@ -145,6 +146,7 @@ export async function buildApp({
         database: "ok",
         bench: config.PARLEY_BENCH,
         calendar_date: config.PARLEY_CALENDAR_DATE ?? null,
+        ...(config.PARLEY_BENCH ? { calendar_time: config.PARLEY_CALENDAR_TIME } : {}),
         ...calls,
       };
     } catch (error) {
@@ -193,6 +195,9 @@ export async function buildApp({
         ? simulationTenantId(phone.providerCallId)
         : (phone?.tenantId ?? browser?.tenantId ?? DEMO_TENANT_ID);
     const calendarDate = phone?.calendarDate ?? config.PARLEY_CALENDAR_DATE;
+    const calendarNow = calendarDate
+      ? pinnedCalendarClock(calendarDate, config.PARLEY_CALENDAR_TIME, gatewayStartedAt)
+      : undefined;
     const session: CallSession = new CallSession({
       tenantId,
       providers: sessions.providers?.() ?? createProviders(config, scenario, sharedLlm, log),
@@ -204,7 +209,7 @@ export async function buildApp({
       tools: { bookings, sms: simulation ? new FakeSms() : sms },
       toolFillerMs: config.TOOL_FILLER_MS,
       templatedAnswers: config.TEMPLATED_AVAILABILITY,
-      calendarDate,
+      calendarNow,
       voicemailMaxMs: config.VOICEMAIL_MAX_SECONDS * 1000,
       llmTimeoutMs: config.LLM_TIMEOUT_MS,
       earlyToolStart: config.EARLY_TOOL_START,
@@ -226,7 +231,7 @@ export async function buildApp({
               db,
               tenantId,
               simulation.fixture === "slot_taken" || scenario?.category === "slot_taken",
-              calendarDate ? pinnedNow(calendarDate, DEMO_TIME_ZONE, new Date()) : undefined,
+              calendarNow?.(DEMO_TIME_ZONE, Date.now()),
             )
         : undefined,
     });

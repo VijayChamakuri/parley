@@ -1,7 +1,12 @@
 import type { EotTrigger } from "@parley/shared";
 import { CLIENT_FRAME_SAMPLES } from "@parley/shared";
 import { describe, expect, it } from "vitest";
-import { type EndOfTurnDetails, EndOfTurnGate, type Schedule } from "../src/providers/end-of-turn";
+import {
+  type EndOfTurnDetails,
+  EndOfTurnGate,
+  type Schedule,
+  soundsIncomplete,
+} from "../src/providers/end-of-turn";
 import { FakeAsr } from "../src/providers/fake";
 import type { AsrEvents } from "../src/providers/types";
 
@@ -344,4 +349,16 @@ describe("EndOfTurnGate: END_OF_TURN_COMPLETE_MS (ADR 0012)", () => {
     g.speechFinal();
     expect(details).toEqual([{ reason: "speech_final", waitMs: 40 }]);
   });
+});
+
+it.each([
+  ["555-0112.", false],
+  ["555-011.", true],
+  ["My number is 317-555-01.", true],
+  ["My number is 317-555-011.", true],
+  ["My number is 317-555-0112.", false],
+  ["10.", false],
+  ["At 9.", false],
+])("classifies a trailing fragment %s as incomplete: %s", (text, incomplete) => {
+  expect(soundsIncomplete(text)).toBe(incomplete);
 });

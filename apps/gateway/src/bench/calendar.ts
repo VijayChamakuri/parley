@@ -1,18 +1,14 @@
-import {
-  calendarDateSchema,
-  DEFAULT_BENCH_CALENDAR_DATE,
-  localTime,
-  zonedToUtc,
-} from "@parley/shared";
+import { calendarDateSchema, DEFAULT_BENCH_CALENDAR_DATE, zonedToUtc } from "@parley/shared";
 
 /**
- * The calendar clock of a bench call (PARLEY_CALENDAR_DATE): the pinned date
- * at the current local wall-clock time in the tenant's zone. Only tools and
- * the per-turn system context read it; latency timestamps keep the real clock.
+ * Start the pinned clock in the tenant's time zone and add the gateway's
+ * elapsed time. The tool and prompt clocks share this same starting point.
  */
-export function pinnedNow(date: string, timeZone: string, now: Date): Date {
-  const wall = zonedToUtc(date, localTime(now, timeZone), timeZone);
-  return new Date(wall.getTime() + (now.getTime() % 60_000));
+export function pinnedCalendarClock(date: string, time: string, gatewayStartedAt: number) {
+  return (timeZone: string, now: number): Date => {
+    const wall = zonedToUtc(date, time, timeZone);
+    return new Date(wall.getTime() + Math.max(0, now - gatewayStartedAt));
+  };
 }
 
 /**

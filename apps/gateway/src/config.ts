@@ -1,6 +1,13 @@
 import { recordingS3Config } from "@parley/recordings";
-import { calendarDateSchema, providerModeSchema, twilioAccountSidSchema } from "@parley/shared";
+import {
+  calendarDateSchema,
+  calendarTimeSchema,
+  DEFAULT_BENCH_CALENDAR_TIME,
+  providerModeSchema,
+  twilioAccountSidSchema,
+} from "@parley/shared";
 import { z } from "zod";
+import { DEFAULT_PHONE_CONTINUATION_MS } from "./providers/end-of-turn";
 
 /** Variables that must be set when PARLEY_PROVIDERS=real. Fake mode needs none. */
 /** Variables that must be set when PARLEY_SMS=twilio. */
@@ -70,10 +77,11 @@ const configSchema = z
      */
     PARLEY_BENCH: z.stringbool().default(false),
     /**
-     * Pinned calendar date (YYYY-MM-DD) that tools and the system context see,
-     * at the current local time. Latency timestamps stay real.
+     * Pinned date and time that tools and the system context see.
+     * Latency timestamps stay on the real clock.
      */
     PARLEY_CALENDAR_DATE: calendarDateSchema.optional(),
+    PARLEY_CALENDAR_TIME: calendarTimeSchema.default(DEFAULT_BENCH_CALENDAR_TIME),
     // ---- Latency round 3 (ADR 0012). Each off value restores the M6 behavior. ----
     /** Start each tool when its tool_use block is complete, not at message stop. */
     EARLY_TOOL_START: z.stringbool().default(true),
@@ -83,6 +91,12 @@ const configSchema = z
      * Silence after a final that ends in sentence punctuation and does not sound
      * unfinished; 0 uses END_OF_TURN_SILENCE_MS for every line (the M6 behavior).
      */
+    PHONE_CONTINUATION_MS: z.coerce
+      .number()
+      .int()
+      .min(0)
+      .max(10_000)
+      .default(DEFAULT_PHONE_CONTINUATION_MS),
     END_OF_TURN_COMPLETE_MS: z.coerce.number().int().min(0).max(5000).default(250),
     /** Reconnect the TTS socket as soon as it closes, so the next turn finds it open. */
     TTS_KEEP_WARM: z.stringbool().default(true),

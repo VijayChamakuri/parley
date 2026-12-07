@@ -88,6 +88,7 @@ export interface FakeAsrOptions {
   eotCompleteMs?: number;
   /** The gate's continuation window for unfinished lines. Default 0: off, as before. */
   continuationMs?: number;
+  phoneContinuationMs?: number;
 }
 
 /**
@@ -151,6 +152,7 @@ export class FakeAsrStream implements AsrStream {
       utteranceEndMs: options.utteranceEndMs ?? 1000,
       eotCompleteMs: options.eotCompleteMs ?? 0,
       continuationMs: options.continuationMs ?? 0,
+      phoneContinuationMs: options.phoneContinuationMs ?? options.continuationMs ?? 0,
     };
     // Same gate as the Deepgram provider, but on the audio clock.
     this.gate = new EndOfTurnGate(
@@ -168,6 +170,7 @@ export class FakeAsrStream implements AsrStream {
       this.o.continuationMs,
       this.o.eotCompleteMs,
       () => this.offsetMs,
+      this.o.phoneContinuationMs,
     );
   }
 
@@ -190,6 +193,7 @@ export class FakeAsrStream implements AsrStream {
         }
         this.finalSent = false;
         this.utteranceEndPending = false;
+        this.gate.speechStarted();
         this.events.onSpeechStarted({ audioOffsetMs: start });
       }
       this.lastLoudEndMs = this.offsetMs;

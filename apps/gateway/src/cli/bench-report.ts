@@ -57,6 +57,7 @@ async function report() {
       },
       method: "nearest-rank",
       calendar_date: sim.calendar_date ?? null,
+      calendar_time: sim.calendar_time ?? null,
       // Which voice providers served the run: runs with different TTS are separate baselines (ADR 0007).
       providers: runProviders(rows),
       summary,

@@ -1,6 +1,7 @@
 import { DEMO_TENANT_ID } from "@parley/db";
 import { DEMO_BUSINESS_CONFIG } from "@parley/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { pinnedCalendarClock } from "../src/bench/calendar";
 import { CallSession, FILLER_GAP_MS } from "../src/call-session";
 import { createLogger } from "../src/logger";
 import { TOOL_FILLER_LINE } from "../src/prompt";
@@ -62,7 +63,9 @@ async function setup(o: {
     },
     toolFillerMs: o.toolFillerMs ?? 0,
     templatedAnswers: o.templated ?? true,
-    calendarDate: o.calendarDate,
+    calendarNow: o.calendarDate
+      ? pinnedCalendarClock(o.calendarDate, "10:00", Date.now())
+      : undefined,
   });
   await session.start();
   open = session;
@@ -107,7 +110,7 @@ class SlowStore extends MemoryBookingStore {
 }
 
 describe("templated availability answer", () => {
-  it("makes exactly one LLM call and records a consistent history", async () => {
+  it("sends the template directly to TTS and keeps tool history paired", async () => {
     const { session, transport, llm, tts, store } = await setup({
       llm: { script: availabilityScript },
       transcripts: ["A haircut Saturday at ten?", "Thanks, that's all."],
@@ -116,10 +119,10 @@ describe("templated availability answer", () => {
     await waitFor(() => completed(transport) === 1, { label: "templated answer" });
     expect(llm.requests).toHaveLength(1);
     expect(said(transport, 1)).toBe(
-      "Let me check. Good news, 10 AM on Saturday, June 8 is open for a haircut. Can I get your name and a mobile number for the text confirmation?",
+      "Good news, 10 AM on Saturday, June 8 is open for a haircut. Can I get your name and a mobile number for the text confirmation?",
     );
-    expect(tts.streams.flatMap((t) => t.pushed)).toEqual([
-      "Let me check.",
+    expect(tts.streams).toHaveLength(1);
+    expect(tts.streams[0]?.pushed).toEqual([
       "Good news, 10 AM on Saturday, June 8 is open for a haircut.",
       "Can I get your name and a mobile number for the text confirmation?",
     ]);
@@ -166,7 +169,7 @@ describe("templated availability answer", () => {
     await waitFor(() => completed(transport) === 1);
     expect(llm.requests).toHaveLength(1);
     expect(said(transport, 1)).toBe(
-      "Let me check. Sorry, 10 AM on Saturday, June 8 isn't available for a haircut. I can offer 9:30 AM or 10:30 AM instead. Would either work for you?",
+      "Sorry, 10 AM on Saturday, June 8 isn't available for a haircut. I can offer 9:30 AM or 10:30 AM instead. Would either work for you?",
     );
   });
 
@@ -229,7 +232,7 @@ describe("templated availability answer", () => {
     await waitFor(() => completed(transport) === 1);
     expect(llm.requests).toHaveLength(1);
     expect(said(transport, 1)).toBe(
-      "Let me check. Good news, 10 AM on Saturday, June 8 is open for a haircut. Can I get your name for the booking?",
+      "Good news, 10 AM on Saturday, June 8 is open for a haircut. Can I get your name for the booking?",
     );
   });
 
@@ -313,7 +316,7 @@ describe("templated booking confirmation", () => {
     await waitFor(() => completed(transport) === 1);
     expect(llm.requests).toHaveLength(2);
     expect(said(transport, 1)).toBe(
-      "Thanks, Sam. You're all set, Sam: a haircut on Saturday, June 8 at 10 AM. A confirmation text is on its way to your mobile. Is there anything else I can help with?",
+      "You're all set, Sam: a haircut on Saturday, June 8 at 10 AM. A confirmation text is on its way to your mobile. Is there anything else I can help with?",
     );
     await session.idle();
     expect(store.turns[1]?.latencyDetails?.answer_path).toBe("templated");
@@ -498,10 +501,10 @@ describe("time to answer (ADR 0009)", () => {
     const plain = await answerAudio({ llm: { reply: () => "Hello there." } });
     expect(plain.answer).toBe(plain.start);
 
-    // Templated: "Let me check." (13 characters, 130 ms of audio) plays first.
+    // The template goes first. The preliminary model text never enters TTS.
     const templated = await answerAudio({ llm: { script: availabilityScript } });
     expect(templated.d?.answer_path).toBe("templated");
-    expect(templated.answer).toBeGreaterThanOrEqual(templated.start + 100);
+    expect(templated.answer).toBe(templated.start);
 
     // Model after a tool: the second round's text is the answer.
     const model = await answerAudio({ llm: { script: availabilityScript }, templated: false });

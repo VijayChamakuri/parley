@@ -77,7 +77,7 @@ async function bench(): Promise<number> {
     TWILIO_STREAM_TOKEN_SECRET: secret,
   };
   if (calendarDate) env.PARLEY_CALENDAR_DATE = calendarDate;
-  else delete env.PARLEY_CALENDAR_DATE;
+  else env.PARLEY_CALENDAR_DATE = "";
 
   const logPath = join(tmpdir(), `parley-bench-gateway-${runId}.log`);
   const log = createWriteStream(logPath);
