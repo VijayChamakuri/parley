@@ -241,6 +241,7 @@ describe("EndOfTurnGate: END_OF_TURN_COMPLETE_MS (ADR 0012)", () => {
   it.each([
     "What openings do you have for a haircut this coming Wednesday morning?", // 13
     "That's enough, I'm just checking.", // 13
+    "Can I book this?",
     "I'd like a haircut this coming Friday at ten in the morning.", // 15
     "My name is Sam Reed, and my number is 317-555-0115.", // 15
     "I'd like a haircut and beard trim this coming Thursday at ten.", // 19
@@ -261,6 +262,11 @@ describe("EndOfTurnGate: END_OF_TURN_COMPLETE_MS (ADR 0012)", () => {
       "Ten in the morning.",
     ],
     ["a split day", "I'd like a haircut this coming Friday.", "At ten in the morning."],
+    [
+      "the scenario 07 split",
+      "What times are available for a haircut and beard trim this",
+      "coming Wednesday?",
+    ],
     [
       "a phone number split across finals (19)",
       "My name is Sam Reed, and my number is 317.",

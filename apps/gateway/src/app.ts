@@ -215,6 +215,7 @@ export async function buildApp({
       earlyToolStart: config.EARLY_TOOL_START,
       speculativeLlm: config.SPECULATIVE_LLM,
       earlyClause: config.EARLY_CLAUSE,
+      templateHoldMs: config.TEMPLATE_HOLD_MS,
       fillerTiming: config.FILLER_TIMING,
       telephony,
       telemetry: telemetry.forCall({
