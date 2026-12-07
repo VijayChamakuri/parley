@@ -1,4 +1,4 @@
-import type { EotTrigger } from "@parley/shared";
+import type { EotReason, EotTrigger } from "@parley/shared";
 
 /** Runs fn after ms on some clock; returns a cancel function. */
 export type Schedule = (fn: () => void, ms: number) => () => void;
@@ -12,7 +12,7 @@ export const wallClock: Schedule = (fn, ms) => {
  * Deepgram may punctuate fragments as sentences. Allow a continuation for
  * dangling booking phrases and phone numbers split between finalized segments.
  */
-function soundsIncomplete(text: string): boolean {
+export function soundsIncomplete(text: string): boolean {
   if (/[,—–]$/.test(text.trim())) return true;
   const tail = text.trim().replace(/[.!?,;:…]+$/, "");
   if (
@@ -41,6 +41,18 @@ function soundsIncomplete(text: string): boolean {
   );
 }
 
+/** Ends in sentence punctuation (optionally closed by a quote or bracket). */
+export function endsSentence(text: string): boolean {
+  return /[.!?]["')\]]*$/.test(text.trim());
+}
+
+/** Why the turn ended and how long after the last final segment (ADR 0012). */
+export interface EndOfTurnDetails {
+  reason: EotReason;
+  /** ms from the last final segment to the end of turn, on the gate's clock. */
+  waitMs: number | null;
+}
+
 /**
  * Decides when the caller's turn is over. Three triggers, first one wins,
  * exactly once per utterance:
@@ -58,31 +70,52 @@ export class EndOfTurnGate {
   private transcript = "";
   private waitingForContinuation = false;
   private cancelTimer: (() => void) | null = null;
+  private lastFinalAt: number | null = null;
+  /** The armed timer is the continuation window. */
+  private continuationArmed = false;
 
+  /**
+   * completeMs (ADR 0012, END_OF_TURN_COMPLETE_MS): the silence window after
+   * a final that ends a sentence and does not sound unfinished; 0 keeps
+   * silenceMs for every line. now is the gate's clock for waitMs.
+   */
   constructor(
     private readonly silenceMs: number,
     private readonly schedule: Schedule,
-    private readonly onEnd: (trigger: EotTrigger) => void,
+    private readonly onEnd: (trigger: EotTrigger, details: EndOfTurnDetails) => void,
     private readonly continuationMs = 0,
+    private readonly completeMs = 0,
+    private readonly now: () => number = Date.now,
   ) {}
 
   /** A finalized transcript segment. */
   final(text: string): void {
     if (!text.trim()) return;
     this.transcript = this.transcript ? `${this.transcript} ${text}` : text;
-    this.waitingForContinuation = this.continuationMs > 0 && soundsIncomplete(this.transcript);
-    this.armTimer(this.waitingForContinuation ? this.continuationMs : this.silenceMs);
+    this.lastFinalAt = this.now();
+    const incomplete = soundsIncomplete(this.transcript);
+    this.waitingForContinuation = this.continuationMs > 0 && incomplete;
+    const complete =
+      this.completeMs > 0 && this.silenceMs > 0 && !incomplete && endsSentence(this.transcript);
+    this.armTimer(
+      this.waitingForContinuation
+        ? this.continuationMs
+        : complete
+          ? Math.min(this.completeMs, this.silenceMs)
+          : this.silenceMs,
+      this.waitingForContinuation,
+    );
   }
 
   /** If speech resumes on an unfinished line, allow time for the next final. */
   speechStarted(): void {
-    if (this.waitingForContinuation) this.armTimer(this.continuationMs);
+    if (this.waitingForContinuation) this.armTimer(this.continuationMs, true);
   }
 
   /** Interim words: the caller is still talking. */
   partial(text: string): void {
     if (!text.trim()) return;
-    if (this.waitingForContinuation) this.armTimer(this.continuationMs);
+    if (this.waitingForContinuation) this.armTimer(this.continuationMs, true);
     else this.stopTimer();
   }
 
@@ -100,15 +133,20 @@ export class EndOfTurnGate {
     this.waitingForContinuation = false;
   }
 
-  private armTimer(ms: number): void {
+  private armTimer(ms: number, continuation = false): void {
     this.stopTimer();
+    this.continuationArmed = continuation;
     if (ms > 0) this.cancelTimer = this.schedule(() => this.fire("silence_timer"), ms);
   }
 
   private fire(trigger: EotTrigger): void {
     if (!this.transcript) return;
+    const reason: EotReason =
+      trigger === "silence_timer" && this.continuationArmed ? "continuation" : trigger;
+    const waitMs = this.lastFinalAt === null ? null : Math.max(0, this.now() - this.lastFinalAt);
     this.close();
-    this.onEnd(trigger);
+    this.lastFinalAt = null;
+    this.onEnd(trigger, { reason, waitMs });
   }
 
   private stopTimer(): void {
