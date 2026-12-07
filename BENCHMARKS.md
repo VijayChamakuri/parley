@@ -114,6 +114,78 @@ Calendar date pinned to 2026-12-09.
 
 Tool model time includes rounds that invoke tools. Tool execution is measured separately. These may overlap the response stages. Filler turns omit first text to TTS release because filler can precede model text.
 
+## Real run real-07
+
+Source commit `d7ed7f6e0da122c3974267771552286d6d316e32`. [Results JSON](results/m4-bench-real-07.json) and [latency waterfall](docs/bench/waterfall-real-07.svg).
+
+TTS: deepgram-aura (aura-2-thalia-en).
+
+Calendar date pinned to 2026-12-09.
+
+| Metric | p50 | p95 | Result | n | Commands |
+| --- | ---: | ---: | --- | ---: | --- |
+| Turn latency | 1586 ms | 4971 ms | — | 42 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Barge-in latency | 1249 ms | 1320 ms | — | 4 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Task success | — | — | 17/20 | 20 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| ASR finalization | 613 ms | — | — | 46 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| LLM first token | 752 ms | — | — | 43 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| TTS first byte | 197 ms | — | — | 42 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Transport | 0 ms | — | — | 61 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Turn latency with tools | 1580 ms | 3362 ms | — | 33 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Turn latency without tools | 1604 ms | 5505 ms | — | 9 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Turn latency, templated answer | 1577 ms | 3146 ms | — | 27 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Turn latency, model answer after a tool | 1610 ms | 11074 ms | — | 6 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Turn latency, no tool | 1604 ms | 5505 ms | — | 9 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Time to answer | 6263 ms | 14194 ms | — | 38 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Time to answer, templated answer | 6978 ms | 13277 ms | — | 24 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Time to answer, model answer after a tool | 7257 ms | 14194 ms | — | 5 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Time to answer, no tool | 1604 ms | 5505 ms | — | 9 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Prompt cache | — | — | 57 of 58 requests read from cache (98%), 89% of input tokens | 58 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| LLM request to first event | 730 ms | 1148 ms | — | 59 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| LLM request to first text delta | 730 ms | 1148 ms | — | 44 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| LLM request to complete tool block | 1151 ms | 1505 ms | — | 43 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| LLM output tokens | 107 | 179 | — | 58 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Requests with thinking blocks | — | — | 0 | — | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Speculative request head start | 1 ms | 252 ms | — | 38 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Discarded speculative requests | — | — | 3 | — | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| End-of-turn decisions (speech_final) | — | — | 38 | — | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Speech end to turn decision (speech_final) | 615 ms | 725 ms | — | 38 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Last final to turn decision (speech_final) | 0 ms | 1 ms | — | 38 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| End-of-turn decisions (silence_timer) | — | — | 4 | — | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Speech end to turn decision (silence_timer) | 682 ms | 855 ms | — | 4 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Last final to turn decision (silence_timer) | 250 ms | 500 ms | — | 4 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| End-of-turn decisions (utterance_end) | — | — | 0 | — | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Speech end to turn decision (utterance_end) | — | — | — | 0 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Last final to turn decision (utterance_end) | — | — | — | 0 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| End-of-turn decisions (continuation) | — | — | 4 | — | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Speech end to turn decision (continuation) | 4020 ms | 4597 ms | — | 4 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Last final to turn decision (continuation) | 1301 ms | 2942 ms | — | 4 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Answer templated — Speech end to turn decision | 626 ms | 725 ms | — | 24 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Answer templated — First model round | 1183 ms | 1507 ms | — | 24 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Answer templated — Tool execution | 15 ms | 54 ms | — | 24 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Answer templated — Wait behind filler | 0 ms | 0 ms | — | 24 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Answer templated — Answer synthesis | 1391 ms | 3072 ms | — | 24 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Answer model with tool — Speech end to turn decision | 640 ms | 761 ms | — | 5 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Answer model with tool — First model round | 1279 ms | 1767 ms | — | 5 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Answer model with tool — Tool execution | 15 ms | 28 ms | — | 5 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Answer model with tool — Wait behind filler | 0 ms | 0 ms | — | 5 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Answer model with tool — Answer synthesis | 1402 ms | 1624 ms | — | 5 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Answer no tool — Speech end to turn decision | 632 ms | 4597 ms | — | 9 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Answer no tool — First model round | 1135 ms | 1301 ms | — | 9 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Answer no tool — Tool execution | — | — | — | 0 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Answer no tool — Wait behind filler | 0 ms | 0 ms | — | 9 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Answer no tool — Answer synthesis | 129 ms | 184 ms | — | 9 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Speech end to turn decision | 635 ms | 4020 ms | — | 46 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Turn decision to LLM request | 0 ms | 7608 ms | — | 46 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| LLM request to first text | 735 ms | 2278 ms | — | 43 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| First text to first TTS release | 1 ms | 328 ms | — | 42 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| TTS release to first audio | 144 ms | 532 ms | — | 61 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Tool model rounds | 1298 ms | 2418 ms | — | 33 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Tool execution | 13 ms | 54 ms | — | 33 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+| Total tool time | 1308 ms | 2446 ms | — | 33 | ` GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-07 --max-calls 20 --calendar-date 2026-12-09 `<br>` pnpm bench:report --run real-07 ` |
+
+Tool model time includes rounds that invoke tools. Tool execution is measured separately. These may overlap the response stages. Filler turns omit first text to TTS release because filler can precede model text.
+
 ## Capacity (load test)
 
 `pnpm load` drives synthetic callers over the local Twilio media protocol against one gateway with fake ASR, LLM and TTS, stepping concurrency up. It measures the gateway itself, not provider rate limits, provider latency, network or real telephony. Capacity is the highest step that passes the thresholds fixed in ADR 0011 before any run: no failed call, turn latency p95 at most 250 ms above the 1-call step, and event-loop lag p99 at most 50 ms.
