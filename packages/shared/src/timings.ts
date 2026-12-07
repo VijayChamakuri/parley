@@ -45,6 +45,8 @@ export interface WaterfallStages {
 const diff = (later: number | null, earlier: number | null) =>
   later === null || earlier === null ? null : later - earlier;
 
+const nonNegative = (ms: number | null) => (ms === null ? null : Math.max(0, ms));
+
 /** Split a turn into the four waterfall stages from AGENTS.md section 3. */
 export function waterfallStages(t: TurnTimings): WaterfallStages {
   return {
@@ -85,6 +87,44 @@ export const llmUsageSchema = z.object({
 });
 export type LlmUsage = z.infer<typeof llmUsageSchema>;
 
+/**
+ * ADR 0012: timing of one LLM request, on the gateway clock (epoch ms). Null
+ * when the moment never came (an aborted request, a reply without tools).
+ */
+export const llmTimingSchema = z.object({
+  t_request: z.number(),
+  t_first_event: z.number().nullable(),
+  t_first_text: z.number().nullable(),
+  /** The first tool_use block was complete (content_block_stop). */
+  t_tool_ready: z.number().nullable(),
+  /** message_stop: the whole message arrived. */
+  t_message_stop: z.number().nullable(),
+  output_tokens: z.number().int().nonnegative().nullable(),
+  /** Thinking blocks in the reply (thinking text itself is never kept). */
+  thinking_blocks: z.number().int().nonnegative(),
+  /** The effort sent in output_config, or null when none was sent. */
+  effort: z.string().nullable(),
+  /** Started before the end of turn (SPECULATIVE_LLM). */
+  speculative: z.boolean().optional(),
+});
+export type LlmTiming = z.infer<typeof llmTimingSchema>;
+
+/**
+ * ADR 0012: why the caller's turn ended. "continuation" is the silence timer
+ * of the longer window for a line that sounded unfinished.
+ */
+export const EOT_REASONS = [
+  "speech_final",
+  "silence_timer",
+  "utterance_end",
+  "continuation",
+] as const;
+export type EotReason = (typeof EOT_REASONS)[number];
+
+/** ADR 0012: what happened to a speculative model request for this turn. */
+export const SPECULATIVE_OUTCOMES = ["used", "discarded", "off"] as const;
+export type SpeculativeOutcome = (typeof SPECULATIVE_OUTCOMES)[number];
+
 /** M4.5 measurements, nullable when the milestone was never reached. */
 export const turnLatencyDetailsSchema = z.object({
   t_end_of_turn: epochMs,
@@ -107,6 +147,16 @@ export const turnLatencyDetailsSchema = z.object({
   offered_starts: z.array(z.string()).optional(),
   /** ADR 0009: what was playing when the caller barged in. */
   barge_in_stage: z.enum(BARGE_IN_STAGES).optional(),
+  /** ADR 0012: one entry per LLM request of this turn; absent on older rows. */
+  llm_timing: z.array(llmTimingSchema).optional(),
+  /** ADR 0012: what ended the caller's turn this turn answers. */
+  eot_trigger: z.enum(EOT_REASONS).optional(),
+  /** ADR 0012: ms from the caller's last final segment to the end of turn. */
+  eot_wait_ms: z.number().nullable().optional(),
+  /** ADR 0012: whether a speculative request served this turn. */
+  speculative: z.enum(SPECULATIVE_OUTCOMES).optional(),
+  /** ADR 0012: speculative requests discarded since the previous agent turn. */
+  speculative_discarded: z.number().int().nonnegative().optional(),
 });
 
 export type TurnLatencyDetails = z.infer<typeof turnLatencyDetailsSchema>;
@@ -128,7 +178,9 @@ export function detailedWaterfallStages(
   const d = details ?? EMPTY_LATENCY_DETAILS;
   return {
     speechToEotMs: diff(d.t_end_of_turn, t.t_speech_end),
-    eotToLlmRequestMs: diff(d.t_llm_request, d.t_end_of_turn),
+    // A speculative request is sent before the end of turn (ADR 0012): that
+    // wait is zero, not negative.
+    eotToLlmRequestMs: nonNegative(diff(d.t_llm_request, d.t_end_of_turn)),
     llmRequestToTextMs: diff(d.t_llm_first_text, d.t_llm_request),
     textToTtsMs: fillerSpoken ? null : diff(d.t_tts_text_release, d.t_llm_first_text),
     ttsSynthesisMs: diff(t.t_tts_first_byte, d.t_tts_text_release),
