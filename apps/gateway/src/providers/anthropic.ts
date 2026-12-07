@@ -73,13 +73,12 @@ export class AnthropicLlm implements LlmProvider {
     });
     const early = this.options.earlyToolUse === true;
     const yielded = new Set<string>();
-    let outputTokens: number | undefined;
-    for await (const event of stream) {
+    const completedTools = new Map<number, Extract<LlmEvent, { type: "tool_use" }>>();
+    // The SDK iterator can lag behind its mutable currentMessage. Capture
+    // the parsed prefix synchronously with the event that completed it.
+    stream.on("streamEvent", (event, snapshot) => {
       if (event.type === "message_start") {
         request.onTiming?.({ type: "first_event" });
-        yield { type: "start" };
-      } else if (event.type === "content_block_start" && event.content_block.type === "tool_use") {
-        yield { type: "tool_use_start", name: event.content_block.name };
       } else if (
         event.type === "content_block_start" &&
         ["thinking", "redacted_thinking"].includes(event.content_block.type)
@@ -87,18 +86,13 @@ export class AnthropicLlm implements LlmProvider {
         request.onTiming?.({ type: "thinking" });
       } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
         request.onTiming?.({ type: "first_text" });
-        yield { type: "text", text: event.delta.text };
       } else if (event.type === "content_block_stop") {
-        // The SDK accumulates each event into its snapshot before it reaches
-        // this iterator, so the block at this index is complete and parsed.
-        const block = stream.currentMessage?.content[event.index];
-        if (block?.type === "tool_use") request.onTiming?.({ type: "tool_ready" });
-        if (early && block?.type === "tool_use" && !yielded.has(block.id)) {
-          yielded.add(block.id);
-          const completed = structuredClone(
-            stream.currentMessage?.content.slice(0, event.index + 1) ?? [],
-          );
-          yield {
+        const block = snapshot.content[event.index];
+        if (block?.type !== "tool_use") return;
+        request.onTiming?.({ type: "tool_ready" });
+        if (early) {
+          const completed = structuredClone(snapshot.content.slice(0, event.index + 1));
+          completedTools.set(event.index, {
             type: "tool_use",
             id: block.id,
             name: block.name,
@@ -108,12 +102,26 @@ export class AnthropicLlm implements LlmProvider {
               content: toBlocks(completed),
               providerContent: completed,
             },
-          };
+          });
         }
-      } else if (event.type === "message_delta") {
-        outputTokens = event.usage?.output_tokens ?? outputTokens;
       } else if (event.type === "message_stop") {
-        request.onTiming?.({ type: "message_stop", outputTokens });
+        request.onTiming?.({ type: "message_stop", outputTokens: snapshot.usage.output_tokens });
+      }
+    });
+    for await (const event of stream) {
+      if (event.type === "message_start") {
+        yield { type: "start" };
+      } else if (event.type === "content_block_start" && event.content_block.type === "tool_use") {
+        yield { type: "tool_use_start", name: event.content_block.name };
+      } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+        yield { type: "text", text: event.delta.text };
+      } else if (event.type === "content_block_stop") {
+        const tool = completedTools.get(event.index);
+        completedTools.delete(event.index);
+        if (tool && !yielded.has(tool.id)) {
+          yielded.add(tool.id);
+          yield tool;
+        }
       }
     }
     const final = await stream.finalMessage();

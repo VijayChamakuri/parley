@@ -191,13 +191,25 @@ describe("Anthropic provider: tool calls at content_block_stop (EARLY_TOOL_START
     return {
       messages: {
         stream: () => {
+          let onEvent:
+            | ((
+                event: unknown,
+                snapshot: { content: unknown[]; usage: typeof final.usage },
+              ) => void)
+            | undefined;
           const s = {
-            currentMessage: { content },
+            on(_name: "streamEvent", listener: typeof onEvent) {
+              onEvent = listener;
+            },
             async *[Symbol.asyncIterator]() {
-              for (const { apply, ...e } of events) {
+              // The SDK queues events while continuing to mutate its snapshot.
+              // Leave currentMessage unavailable by the time the iterator reads them.
+              const raw = events.map(({ apply, ...event }) => {
                 apply();
-                yield e;
-              }
+                onEvent?.(event, { content, usage: final.usage });
+                return event;
+              });
+              yield* raw;
             },
             finalMessage: async () => final,
           };
@@ -207,13 +219,25 @@ describe("Anthropic provider: tool calls at content_block_stop (EARLY_TOOL_START
     };
   }
 
-  async function collect(early: boolean): Promise<LlmEvent[]> {
+  async function collect(early: boolean, onTiming?: LlmRequest["onTiming"]): Promise<LlmEvent[]> {
     const llm = new AnthropicLlm({ apiKey: "k", model: "claude-haiku-5-5", earlyToolUse: early });
     (llm as unknown as { client: unknown }).client = fakeClient();
     const out: LlmEvent[] = [];
-    for await (const e of llm.stream(REQUEST)) out.push(e);
+    for await (const e of llm.stream({ ...REQUEST, onTiming })) out.push(e);
     return out;
   }
+
+  it("measures the raw tool and message stops even with early execution off", async () => {
+    const timing: unknown[] = [];
+    await collect(false, (event) => timing.push(event));
+    expect(timing).toEqual([
+      { type: "first_event" },
+      { type: "thinking" },
+      { type: "first_text" },
+      { type: "tool_ready" },
+      { type: "message_stop", outputTokens: 42 },
+    ]);
+  });
 
   it("yields the tool call once, before end, with the complete blocks so far", async () => {
     const events = await collect(true);
