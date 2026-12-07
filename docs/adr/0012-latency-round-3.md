@@ -29,4 +29,23 @@ A pause after an apparently complete sentence can still be mistaken for an endpo
 
 Use the rollback values in the README to restore the M6 response behavior while keeping telemetry. The existing Claude Haiku 5.5 model accepts disabled thinking at high effort or below. Claude Sonnet 5.5 uses `between_tools` to skip up-front thinking. Models without an applicable setting keep their API default. An empty effort value still sends no effort. [Claude Messages effort](https://platform.claude.com/docs/en/build-with-claude/effort) and [thinking options by model](https://platform.claude.com/docs/en/build-with-claude/thinking)
 
-Tests and CI use fake providers. This PR uses no provider credits. Vijay will replay real-07 after merge with the existing providers and model and publish its full report whatever it scores. No latency claim for this round is made until that JSON is committed.
+Tests and CI use fake providers. Development of this round used no provider credits.
+
+## Outcome
+
+Vijay ran real-07 after the latency changes merged. Both reports used the same pinned calendar date. [real-06 report](../../results/m4-bench-real-06.json) · [real-07 report](../../results/m4-bench-real-07.json)
+
+| Metric | real-06 | real-07 |
+| --- | ---: | ---: |
+| Task success | 20/20 | 17/20 |
+| Time to first audio p50 | 2,256 ms | 1,586 ms |
+| Time to first audio p95 | 2,969 ms | 4,971 ms |
+| Time to answer p50 | 4,784 ms | 6,263 ms |
+| Time to answer p95 | 7,326 ms | 14,194 ms |
+
+Median time to first audio improved and p95 increased. Time to answer got slower at both percentiles. Real-06 remains the best run for task success.
+
+- **`12-barge-change-service` and `19-babble-noise`.** The ASR split each phone number into two finals, leaving `my number is 317.` in the first. The second final was `555-0112.` in scenario 12 and `555-0119.` in scenario 19. The 1,300 ms continuation window expired before the second final, and the agent asked for the full number. The remaining digits arrived in a separate caller turn. The simulator ended each call before the agent could complete a booking.
+- **`02-beard-specific`.** The benchmark pins the date and uses the actual local time of day. This call ran at 8:19 PM local, so the agent treated the pinned Wednesday as already closed. This is a benchmark setup flaw.
+
+The phone-number handling and benchmark clock fixes will follow in a separate PR.

@@ -86,7 +86,7 @@ The TypeScript type for these fields is `TurnTimings` in `packages/shared`. The 
 
 ## 5. Current state
 
-Every PR updates this section. Last updated by latency round 3 (ADR 0012).
+Every PR updates this section. Last updated by the real-07 publication (ADR 0012 outcome).
 
 M0 (foundation), M1 (browser voice loop), M2 (tools and dashboard), M3 (local phone media), M4 (simulator and benchmarks), the M4.5 rounds and M5 (multi-tenant and compliance) are merged. M6 (pilot hardening), the last roadmap milestone, is merged too.
 
@@ -124,7 +124,7 @@ M0 (foundation), M1 (browser voice loop), M2 (tools and dashboard), M3 (local ph
   - **Bench date:** `PARLEY_CALENDAR_DATE` pins the date that tools and the system context see, and is allowed only with `PARLEY_BENCH=true`.
   - **Defaults and `pnpm bench`:** `pnpm bench`, `pnpm phone:sim` and `parley-sim run` pin Wednesday 2026-12-09 by default. `pnpm bench` starts a bench gateway, replays and scores the scenarios.
   - **Prompt:** a named day that is today or closed is checked rather than questioned, and a time on the next open day is offered in the same reply.
-- **real-06, the latest real run.** Run at `22df5f4` with the date pinned to 2026-12-09 for the bench, it passed 20/20, with turn latency p50 2256 ms and p95 2969 ms (n = 42). A 9-call check before it passed 9/9, and interim recovery fired in 15-pause-time. See [BENCHMARKS.md](BENCHMARKS.md) and the ADR 0009 outcome section.
+- **real-06, the best task-success run.** Run at `22df5f4` with the date pinned to 2026-12-09 for the bench, it passed 20/20, with turn latency p50 2256 ms and p95 2969 ms (n = 42). A 9-call check before it passed 9/9, and interim recovery fired in 15-pause-time. See [BENCHMARKS.md](BENCHMARKS.md) and the ADR 0009 outcome section.
 - **M5 multi-tenant and compliance (ADR 0010).**
   - **Auth:** dashboard logins with scrypt passwords and server-side sessions (only the token's SHA-256 is stored), an httpOnly SameSite=Lax cookie (Secure in production), 12 h. Login is limited to 5 failures per email per 15 minutes. The Next.js proxy sends requests without a session cookie to `/login` (401 for `/api`); every page and route handler checks the session in Postgres itself. Roles are owner and staff. `pnpm user:create` reads the password from stdin; the seed creates the demo owner only when `DEMO_OWNER_PASSWORD` is set.
   - **Row-level security:** the gateway and web connect as `parley_app` (`DATABASE_URL_APP`), which cannot bypass RLS. Every tenant table forces a policy on `app.tenant_id`, set per transaction by `withTenant` / `withTenantSql`; with no tenant set, every tenant table returns zero rows. Login and inbound phone routing use two SECURITY DEFINER lookups. Migrations, the seed and operator CLIs keep `DATABASE_URL`.
@@ -157,7 +157,7 @@ M0 (foundation), M1 (browser voice loop), M2 (tools and dashboard), M3 (local ph
     - The goodbye test uses a 2 s call.
     - `RETENTION_SCHEDULE=true` runs retention daily in the gateway under a Postgres advisory lock.
 - **load-m6, the committed capacity result.** Vijay's `pnpm load` run at `a48b5cd` on Apple M2 (8 cores, 8 GB) reached a capacity of 150 concurrent calls with fake providers: the 200-call step failed on turn latency p95 (936 ms against a 709 ms limit). It measures the gateway alone, not provider rate limits or real telephony. `MAX_CONCURRENT_CALLS` stays 20. See [BENCHMARKS.md](BENCHMARKS.md) and the ADR 0011 outcome section.
-- **Latency round 3 (ADR 0012).** Vijay approved this round after M6. The gateway records per-request model timing, end-of-turn reasons, speculative discards and the answer waterfall by path. Flags control early data-tool execution, speculative requests buffered until the endpoint, shorter waits on complete transcripts, warm Aura reconnection, early first-clause release and filler timing. The existing voice model uses configurable effort, thinking and a voice-sized output cap. Real-07 will measure the round after merge.
+- **Latency round 3 (ADR 0012).** Vijay approved this round after M6. The gateway records per-request model timing, end-of-turn reasons, speculative discards and the answer waterfall by path. Flags control early data-tool execution, speculative requests buffered until the endpoint, shorter waits on complete transcripts, warm Aura reconnection, early first-clause release and filler timing. The existing voice model uses configurable effort, thinking and a voice-sized output cap. Real-07 is the latest real run. It passed 17/20, with time to first audio p50 / p95 of 1,586 / 4,971 ms and time to answer p50 / p95 of 6,263 / 14,194 ms. See the [ADR 0012 outcome](docs/adr/0012-latency-round-3.md#outcome).
 - **Shared recordings package.** Gateway and web use `@parley/recordings`. The tunnel restricts any request with `cf-connecting-ip` to the two Twilio paths regardless of Host.
 
 **Fake vs real:**
@@ -336,7 +336,7 @@ Known limits:
 - **End-of-turn timing.** Deepgram uses 300 ms acoustic endpointing by default. An incomplete scheduling or contact fragment gets a 1.3-second continuation window. The heuristic can still miss a pause after an apparently complete thought.
 - **Echo:** echo cancellation is requested from the browser; without headphones the agent can interrupt itself, more so in fake mode.
 - **Reconnects (M6):** an ASR drop reconnects once and replays up to 10 s of caller audio; a second drop within 5 s, or a fourth, ends in the fallback line. A TTS drop after part of a reply played stops that reply. A fixed line that TTS cannot speak hangs up the call.
-- **Open risk, latency:** real-06 turn latency p50 is 2256 ms (n = 42), above the section 3 target, and the templated path is the slowest by path (p50 2397 ms, n = 31; model answer after a tool 1680 ms, n = 4; no tool 1842 ms, n = 7). M5 and M6 change nothing here.
+- **Open risk, latency.** Real-07 time to first audio p50 / p95 is 1,586 / 4,971 ms, above the section 3 targets. Time to answer increased at both percentiles. See [BENCHMARKS.md](BENCHMARKS.md).
 - **Open risk, dashboard access:** the dashboard is no longer public; it needs a login. Users are created only with `pnpm user:create` (no sign-up, invitations or password reset). If an operator forgets the app role password or the owner URL leaks, RLS no longer protects the data: the owner role bypasses it.
 - **`/talk` without `TALK_TOKEN_SECRET`:** a development gateway runs every browser session as the demo tenant (with a startup warning); production refuses them.
 - **Capacity is a safety cap:** `MAX_CONCURRENT_CALLS` defaults to 20. The committed load-m6 result (150 concurrent calls on Apple M2, fake providers) measures the gateway alone, not provider rate limits, so the cap was left unchanged.
