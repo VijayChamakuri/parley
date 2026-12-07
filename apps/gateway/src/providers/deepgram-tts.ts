@@ -29,6 +29,17 @@ export interface DeepgramTtsOptions {
   apiKey: string;
   /** Aura voice model, for example aura-2-thalia-en. */
   model: string;
+  /**
+   * TTS_KEEP_WARM (ADR 0012): reconnect as soon as the socket closes, so the
+   * next turn finds it open, with backoff if it keeps failing to open.
+   * Off: reconnect on the next send, as before.
+   */
+  keepWarm?: boolean;
+}
+
+/** Backoff between keep-warm reconnects that never opened: 0, then 250 ms doubling to 5 s. */
+export function keepWarmDelay(failures: number): number {
+  return failures === 0 ? 0 : Math.min(5000, 250 * 2 ** (failures - 1));
 }
 
 interface ServerMessage {
@@ -60,6 +71,10 @@ export class DeepgramTts implements TtsProvider {
   private expected: Expected[] = [];
   /** Turns that sent on (or queued for) the current socket. */
   private inFlight = new Set<DeepgramStream>();
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  /** Keep-warm sockets in a row that closed without ever opening. */
+  private failedOpens = 0;
+  private opened = false;
 
   constructor(private readonly options: DeepgramTtsOptions) {
     this.model = options.model;
@@ -76,6 +91,8 @@ export class DeepgramTts implements TtsProvider {
 
   async close(): Promise<void> {
     this.closed = true;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
     for (const stream of [...this.inFlight]) stream.cancel();
     this.pending = [];
     this.expected = [];
@@ -162,9 +179,13 @@ export class DeepgramTts implements TtsProvider {
     this.inFlight = new Set();
     this.owner = null;
     this.expected = [];
+    this.opened = false;
     // Every handler checks it still belongs to the current socket.
     ws.on("open", () => {
-      if (this.ws === ws) this.pump();
+      if (this.ws !== ws) return;
+      this.opened = true;
+      this.failedOpens = 0;
+      this.pump();
     });
     ws.on("message", (data, isBinary) => {
       if (this.ws !== ws) return;
@@ -235,6 +256,19 @@ export class DeepgramTts implements TtsProvider {
     this.inFlight = new Set();
     for (const stream of failed) stream.fail(error);
     if (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN) ws.close();
+    if (this.options.keepWarm && !this.closed) {
+      if (!this.opened) this.failedOpens += 1;
+      this.scheduleReconnect();
+    }
+  }
+
+  /** Keep warm: open a new socket now (or after backoff) instead of on the next send. */
+  private scheduleReconnect(): void {
+    if (this.reconnectTimer) return;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.ws && !this.closed) this.connect();
+    }, keepWarmDelay(this.failedOpens));
   }
 }
 

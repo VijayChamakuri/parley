@@ -316,6 +316,63 @@ describe("TTS provider selection", () => {
     DEEPGRAM_API_KEY: "d",
   };
 
+  it("TTS_KEEP_WARM: reopens the socket as soon as it closes, so the next turn finds it open (ADR 0012)", async () => {
+    vi.useFakeTimers();
+    try {
+      const tts = new DeepgramTts({ ...OPTIONS, keepWarm: true });
+      tts.warmUp("mulaw8k");
+      socketAt(0).open();
+      socketAt(0).close(); // idle close between turns
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets).toHaveLength(2);
+      socketAt(1).open();
+      const t = turnEvents();
+      const stream = tts.start(t, "mulaw8k");
+      stream.push("Hello there.");
+      // Sent at once on the already-open socket; no new socket was needed.
+      expect(sockets).toHaveLength(2);
+      expect(socketAt(1).sent).toEqual([{ type: "Speak", text: "Hello there. " }]);
+      await tts.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("TTS_KEEP_WARM backs off when reconnects never open, and stops when the call ends", async () => {
+    vi.useFakeTimers();
+    try {
+      const tts = new DeepgramTts({ ...OPTIONS, keepWarm: true });
+      tts.warmUp("mulaw8k");
+      socketAt(0).close(); // never opened
+      await vi.advanceTimersByTimeAsync(249);
+      expect(sockets).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sockets).toHaveLength(2);
+      socketAt(1).close(); // never opened again: 500 ms
+      await vi.advanceTimersByTimeAsync(499);
+      expect(sockets).toHaveLength(2);
+      await tts.close();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sockets).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("without TTS_KEEP_WARM a closed socket stays closed until the next send (the M6 behavior)", async () => {
+    vi.useFakeTimers();
+    try {
+      const tts = new DeepgramTts(OPTIONS);
+      tts.warmUp("mulaw8k");
+      socketAt(0).open();
+      socketAt(0).close();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sockets).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("defaults to Deepgram Aura with the default voice and needs no Cartesia keys", () => {
     const cfg = loadConfig(REAL);
     expect(cfg.TTS_PROVIDER).toBe("deepgram");
