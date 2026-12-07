@@ -510,33 +510,45 @@ describe("caller fragments after real-07", () => {
     ]);
   });
 
-  it("supersedes the unheard phone reply on the next final before its endpoint", async () => {
-    const { session, llm, transport, store } = await rig({
-      asr: {
-        transcripts: [first, last],
-        partialEveryMs: 80,
-        speechFinal: (index) => index === 0,
-        continuationMs: 1300,
-        phoneContinuationMs: 2500,
-      },
-      llm: { firstTokenDelayMs: (index) => (index === 0 ? 1000 : 5) },
-    });
-    speak(session, 400);
-    silence(session, 300);
-    silence(session, 2600);
-    await waitFor(() => llm.requests.length === 1);
-    expect(transport.audioFrames()).toBe(0);
-    speak(session, 200);
-    silence(session, 300);
-    expect(llm.requests[0]?.signal.aborted).toBe(true);
-    expect(llm.requests).toHaveLength(1);
-    silence(session, 600);
-    await waitFor(() => transport.timings().some((t) => t.endReason === "completed"));
-    const callers = store.turns.filter((t) => t.role === "caller");
-    expect(callers).toHaveLength(1);
-    expect(callers[0]?.text).toMatch(/317[. ]+555-0112/);
-    expect(llm.requests[1]?.messages.map((m) => m.content)).toEqual([callers[0]?.text]);
-  });
+  it.each([false, true])(
+    "supersedes the unheard phone reply before the next endpoint (hangup: %s)",
+    async (hangup) => {
+      const { session, llm, transport, store } = await rig({
+        asr: {
+          transcripts: [first, last],
+          partialEveryMs: 80,
+          speechFinal: (index) => index === 0,
+          continuationMs: 1300,
+          phoneContinuationMs: 2500,
+        },
+        llm: { firstTokenDelayMs: (index) => (index === 0 ? 1000 : 5) },
+      });
+      speak(session, 400);
+      silence(session, 300);
+      silence(session, 2600);
+      await waitFor(() => llm.requests.length === 1);
+      expect(transport.audioFrames()).toBe(0);
+      speak(session, 200);
+      silence(session, 300);
+      expect(llm.requests[0]?.signal.aborted).toBe(true);
+      expect(llm.requests).toHaveLength(1);
+      if (hangup) {
+        await session.end();
+      } else {
+        silence(session, 600);
+        await waitFor(() => transport.timings().some((t) => t.endReason === "completed"));
+      }
+      const callers = store.turns.filter((t) => t.role === "caller");
+      expect(callers).toHaveLength(1);
+      expect(callers[0]?.text).toMatch(/317[. ]+555-0112/);
+      if (hangup) {
+        expect(callers[0]?.eotTrigger).toBeNull();
+        expect(llm.requests).toHaveLength(1);
+      } else {
+        expect(llm.requests[1]?.messages.map((m) => m.content)).toEqual([callers[0]?.text]);
+      }
+    },
+  );
 
   it("waits for the rest of the day phrase in scenario 07 before requesting a reply", async () => {
     const { session, llm, store } = await rig({

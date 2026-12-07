@@ -661,11 +661,7 @@ export class CallSession {
     try {
       if (this.voicemail && this.callId) this.saveVoicemailTurn();
       if (this.callerTurnIdx !== undefined && this.callerText.length > 0) {
-        this.recordCallerTurn(
-          this.callerText.join(" ").trim(),
-          "silence_timer",
-          this.callerTurnIdx,
-        );
+        this.recordCallerTurn(this.callerText.join(" ").trim(), null, this.callerTurnIdx);
       }
       await this.idle();
       if (!this.callId) return;
