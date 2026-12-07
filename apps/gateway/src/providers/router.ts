@@ -1,6 +1,6 @@
 import type { Scenario } from "@parley/shared";
 import type { Config } from "../config";
-import { AnthropicLlm, type Effort, modelSupportsEffort } from "./anthropic";
+import { AnthropicLlm, type Effort, modelSupportsEffort, type ThinkingMode } from "./anthropic";
 import { CartesiaTts } from "./cartesia";
 import { type AsrLog, DeepgramAsr } from "./deepgram";
 import { DeepgramTts } from "./deepgram-tts";
@@ -29,7 +29,7 @@ export function createLlm(config: Config): LlmProvider {
       model,
       effort: anthropicEffort(config, model),
       maxTokens: config.ANTHROPIC_MAX_TOKENS,
-      thinking: config.ANTHROPIC_THINKING,
+      thinking: anthropicThinking(config, model),
       earlyToolUse: config.EARLY_TOOL_START,
     });
   }
@@ -45,6 +45,17 @@ export function anthropicEffort(config: Config, model: string): Effort | undefin
   if (config.ANTHROPIC_EFFORT) return config.ANTHROPIC_EFFORT;
   if (config.ANTHROPIC_EFFORT_NONE) return undefined;
   return modelSupportsEffort(model) ? "low" : undefined;
+}
+
+/** Lower thinking only on models whose Messages API documents the mode. */
+export function anthropicThinking(config: Config, model: string): ThinkingMode {
+  if (config.ANTHROPIC_THINKING !== "auto") return config.ANTHROPIC_THINKING;
+  if (["xhigh", "max"].includes(config.ANTHROPIC_EFFORT ?? "")) {
+    return "adaptive";
+  }
+  if (/^claude-sonnet-5-5(?:-|$)/.test(model)) return "between_tools";
+  if (/^claude-(?:haiku-5-5|sonnet-5|opus-5)(?:-(?:latest|\d{8}))?$/.test(model)) return "disabled";
+  return "adaptive";
 }
 
 /** A fresh provider bundle for one call. */

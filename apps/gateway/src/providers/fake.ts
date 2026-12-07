@@ -297,7 +297,8 @@ export interface FakeLlmOptions {
    * the last tool result). Takes precedence over `reply`.
    */
   script?: (request: LlmRequest, callIndex: number) => FakeLlmStep;
-  firstTokenDelayMs?: number;
+  /** A number, or a function of the 0-based request index (ADR 0012 tests). */
+  firstTokenDelayMs?: number | ((callIndex: number) => number);
   tokenDelayMs?: number;
   /** Token usage to report for the nth request; none by default, like a provider without usage. */
   usage?: (callIndex: number) => LlmUsage;
@@ -336,7 +337,8 @@ export class FakeLlm implements LlmProvider {
         };
     const toolCalls = request.toolChoice === "none" ? [] : (step.toolCalls ?? []);
 
-    await sleep(this.options.firstTokenDelayMs ?? 30, request.signal);
+    const delay = this.options.firstTokenDelayMs;
+    await sleep(typeof delay === "function" ? delay(index) : (delay ?? 30), request.signal);
     // Like message_start: the response began, before any token (ADR 0012).
     yield { type: "start" };
     // Split into word tokens that keep their trailing whitespace.

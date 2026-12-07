@@ -4,6 +4,7 @@ import {
   type BargeInSource,
   type EndReason,
   type EotTrigger,
+  type LlmTiming,
   redactStoredText,
   type TurnLatencyDetails,
   type TurnTimings,
@@ -34,6 +35,7 @@ export type FailureStage = "asr" | "tts" | "llm";
 
 /** How a call ended when the session decided it (M6): these override the computed outcome. */
 export interface CallEnding {
+  discardedLlmTiming?: LlmTiming[];
   outcome?: "transferred" | "voicemail";
   voicemailReason?: VoicemailReason;
   /** Last 4 digits of the transfer target. */
@@ -195,6 +197,13 @@ export class PgTurnStore implements TurnStore {
           status,
           endedAt: new Date(),
           outcome,
+          ...(ending.discardedLlmTiming?.length
+            ? {
+                providers: sql`coalesce(${c.providers}, '{}'::jsonb) || ${JSON.stringify({
+                  discardedLlmTiming: ending.discardedLlmTiming,
+                })}::jsonb`,
+              }
+            : {}),
           ...(ending.voicemailReason ? { voicemailReason: ending.voicemailReason } : {}),
           ...(ending.transferToLast4 ? { transferToLast4: ending.transferToLast4 } : {}),
         })

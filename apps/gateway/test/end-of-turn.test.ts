@@ -279,6 +279,18 @@ describe("EndOfTurnGate: END_OF_TURN_COMPLETE_MS (ADR 0012)", () => {
     },
   );
 
+  it("cancels the short timer when speech resumes before the next partial", () => {
+    const { g, fired, details, advance } = real();
+    g.final("Thursday morning.");
+    advance(210);
+    g.speechStarted();
+    advance(300);
+    expect(fired).toEqual([]);
+    g.final("Actually, Friday morning.");
+    advance(250);
+    expect(details).toEqual([{ reason: "silence_timer", waitMs: 250 }]);
+  });
+
   it("reports continuation when the continuation window itself ends the turn", () => {
     const { g, fired, details, advance } = real();
     g.final("My number is 317-555.");

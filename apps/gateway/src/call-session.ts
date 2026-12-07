@@ -52,6 +52,7 @@ import type {
   LlmEvent,
   LlmMessage,
   LlmRequest,
+  LlmTimingEvent,
   Providers,
   TranscriptEvent,
   TtsStream,
@@ -249,6 +250,14 @@ interface AgentTurn {
   ttsRetried: boolean;
   /** A speculative request adopted as this turn's first round (ADR 0012). */
   prefetch: Speculation | null;
+  /**
+   * Tools started before the current round's message stop (ADR 0012), the
+   * assistant message as far as it is complete, and whether the round's
+   * message reached history. Paired synchronously if the round is cut off.
+   */
+  earlyTools: ToolRunner | null;
+  earlyPartial: LlmMessage | null;
+  roundInHistory: boolean;
   playbackMark: string | null;
   remainder: Buffer;
   text: string;
@@ -368,7 +377,7 @@ export class CallSession {
   private started = false;
   /** The speculative model request waiting for the end of turn (ADR 0012). */
   private speculation: Speculation | null = null;
-  private speculationsDiscarded = 0;
+  private discardedRequests: LlmTiming[] = [];
   /** Tool results from an interrupted turn still pending: no speculation until they land. */
   private toolWorkPending = false;
   private readonly telemetry: CallTelemetry;
@@ -663,7 +672,10 @@ export class CallSession {
         status = "failed";
         this.o.log.warn({ callId: this.callId }, "failed to save recording");
       }
-      await this.o.store.endCall(this.callId, this.o.tenantId, status, this.callEnding);
+      await this.o.store.endCall(this.callId, this.o.tenantId, status, {
+        ...this.callEnding,
+        ...(this.discardedRequests.length ? { discardedLlmTiming: this.discardedRequests } : {}),
+      });
       this.o.log.info(
         { callId: this.callId, status, outcome: this.callEnding.outcome },
         "call ended",
@@ -697,6 +709,7 @@ export class CallSession {
   }
 
   private onSpeechStarted(audioOffsetMs: number | undefined): void {
+    if (this.speculation) this.discardSpeculation();
     if (this.ended || !this.agentAudible()) return;
     const onset =
       audioOffsetMs === undefined ? this.now() : this.audioTimeToClock(audioOffsetMs, "start");
@@ -920,6 +933,9 @@ export class CallSession {
       pushedText: [],
       ttsRetried: false,
       prefetch,
+      earlyTools: null,
+      earlyPartial: null,
+      roundInHistory: true,
       playbackMark: null,
       remainder: Buffer.alloc(0),
       text: "",
@@ -964,10 +980,12 @@ export class CallSession {
       // many were thrown away since the previous agent turn.
       if (!this.o.speculativeLlm) turn.latencyDetails.speculative = "off";
       else if (prefetch) turn.latencyDetails.speculative = "used";
-      else if (this.speculationsDiscarded > 0) turn.latencyDetails.speculative = "discarded";
+      else if (this.discardedRequests.length > 0) turn.latencyDetails.speculative = "discarded";
+      else turn.latencyDetails.speculative = "off";
       if (this.o.speculativeLlm) {
-        turn.latencyDetails.speculative_discarded = this.speculationsDiscarded;
-        this.speculationsDiscarded = 0;
+        turn.latencyDetails.speculative_discarded = this.discardedRequests.length;
+        turn.latencyDetails.llm_timing = this.discardedRequests;
+        this.discardedRequests = [];
       }
     }
 
@@ -998,8 +1016,12 @@ export class CallSession {
       {
         onAudio: (pcm) => {
           if (turn !== this.current) return;
-          if (turn.ttsSegments[turn.activeSegment] === segment) this.onTtsAudio(turn, pcm);
-          else segment.buffer.push(Uint8Array.from(pcm));
+          if (turn.answerSegment !== null && turn.ttsSegments[turn.answerSegment] === segment) {
+            turn.latencyDetails.t_answer_tts_byte ??= this.now();
+          }
+          if (turn.ttsSegments[turn.activeSegment] === segment) {
+            this.playSegmentAudio(turn, segment, pcm);
+          } else segment.buffer.push(Uint8Array.from(pcm));
         },
         onDone: () => {
           if (turn !== this.current) return;
@@ -1011,6 +1033,7 @@ export class CallSession {
       this.format,
     );
     segment.stream = stream;
+    turn.ttsDone = false;
     turn.ttsSegments.push(segment as TtsSegment);
     this.advanceTts(turn);
     return stream;
@@ -1028,23 +1051,36 @@ export class CallSession {
       turn.activeSegment += 1;
       segment = turn.ttsSegments[turn.activeSegment];
       if (!segment) break;
-      if (segment.leadSilenceMs > 0) {
-        // FILLER_TIMING (ADR 0012): the gap only matters while the filler is
-        // still playing; time already passed since it ended counts toward it.
-        const lead = this.o.fillerTiming
-          ? Math.max(0, segment.leadSilenceMs - Math.max(0, this.now() - turn.playEnd))
-          : segment.leadSilenceMs;
-        if (lead > 0) this.enqueueSilence(turn, lead);
+      if (!this.o.fillerTiming && segment.leadSilenceMs > 0) {
+        this.enqueueSilence(turn, segment.leadSilenceMs);
+        segment.leadSilenceMs = 0;
       }
       segment.startFrame = turn.framesEnqueued;
       const buffered = segment.buffer;
       segment.buffer = [];
-      for (const pcm of buffered) this.onTtsAudio(turn, pcm);
+      for (const pcm of buffered) this.playSegmentAudio(turn, segment, pcm);
     }
     if (!segment?.done || turn.activeSegment < last) return;
     this.flushRemainder(turn);
     turn.ttsDone = true;
     this.maybeFinishTurn();
+  }
+
+  private playSegmentAudio(
+    turn: AgentTurn,
+    segment: Omit<TtsSegment, "stream">,
+    pcm: Uint8Array,
+  ): void {
+    if (this.o.fillerTiming && segment.leadSilenceMs > 0) {
+      // Apply the gap when the answer is ready, using the queued and audible
+      // filler rather than the time at which its synthesis completed.
+      if (turn.playEnd > this.now() || this.outbound.queued > 0 || turn.remainder.length > 0) {
+        this.enqueueSilence(turn, segment.leadSilenceMs);
+      }
+      segment.leadSilenceMs = 0;
+      segment.startFrame = turn.framesEnqueued;
+    }
+    this.onTtsAudio(turn, pcm);
   }
 
   /** Send a partial mu-law frame left over from TTS, padded with silence. */
@@ -1082,6 +1118,8 @@ export class CallSession {
       current.stream.finish();
     }
     turn.answerSegment = turn.ttsSegments.length - 1;
+    turn.latencyDetails.t_answer_tts_release = null;
+    turn.latencyDetails.t_answer_tts_byte = null;
   }
 
   private speakFixed(turn: AgentTurn, text: string): void {
@@ -1116,11 +1154,6 @@ export class CallSession {
     let roundTimer: NodeJS.Timeout | undefined;
     const cancelIdle = () => clearTimeout(sentenceIdle);
     signal.addEventListener("abort", cancelIdle, { once: true });
-    // ADR 0012: tools started before the round's end, and whether that round's
-    // assistant message reached history (if not, it is paired in finally).
-    let early: ToolRunner | null = null;
-    let partial: LlmMessage | null = null;
-    let roundInHistory = true;
     try {
       // Results from an interrupted turn's tools must precede the new words.
       await this.toolWork;
@@ -1135,9 +1168,9 @@ export class CallSession {
         turn.roundText = "";
         turn.roundOpen = true;
         turn.roundSpoke = false;
-        early = null;
-        partial = null;
-        roundInHistory = false;
+        turn.earlyTools = null;
+        turn.earlyPartial = null;
+        turn.roundInHistory = false;
         let requestAt = this.now();
         // M6: a round that goes quiet for llmTimeoutMs fails (and the caller
         // hears the fallback line) instead of the call going silent.
@@ -1176,6 +1209,7 @@ export class CallSession {
                 timing.t_request = requestAt;
                 turn.latencyDetails.t_llm_request ??= requestAt;
               },
+              (event) => noteProviderTiming(timing, event, this.now()),
             ),
           );
         }
@@ -1223,9 +1257,9 @@ export class CallSession {
               this.toolCtx &&
               !calls.some((c) => isControlTool(c.name))
             ) {
-              early ??= this.toolRunner(turn);
-              early.add({ id: event.id, name: event.name, input: event.input });
-              partial = event.partial ?? null;
+              turn.earlyTools ??= this.toolRunner(turn);
+              turn.earlyTools.add({ id: event.id, name: event.name, input: event.input });
+              turn.earlyPartial = event.partial ?? null;
             }
           } else if (event.type === "end") {
             end = event;
@@ -1245,9 +1279,20 @@ export class CallSession {
         const empty =
           !message ||
           (Array.isArray(message.content) ? message.content.length === 0 : !message.content);
-        if (message && !empty) this.history.push(message);
-        roundInHistory = true;
-        if (end?.stopReason !== "tool_use" || calls.length === 0 || !this.toolCtx) break;
+        if (turn.earlyTools && (empty || end?.stopReason !== "tool_use")) {
+          throw new Error("Model ended without a complete tool-use message");
+        }
+        const rememberRound = () => {
+          if (message && !empty) this.history.push(message);
+          turn.roundInHistory = true;
+        };
+        if (
+          !turn.earlyTools &&
+          (end?.stopReason !== "tool_use" || !calls.length || !this.toolCtx)
+        ) {
+          rememberRound();
+          break;
+        }
 
         // Transfer or voicemail (M6): the call acts, no data tools run.
         const control = calls.find((c) => isControlTool(c.name));
@@ -1255,17 +1300,26 @@ export class CallSession {
           cancelIdle();
           const said = splitter.flush();
           if (said) this.speak(turn, said);
-          const ran = early ? await early.done() : [];
-          this.pushUser(
-            calls.map(
-              (c) =>
-                ran.find((r) => r.type === "tool_result" && r.toolUseId === c.id) ?? {
-                  type: "tool_result" as const,
-                  toolUseId: c.id,
-                  content: JSON.stringify({ ok: true, handled_by: "call" }),
-                },
-            ),
+          if (signal.aborted) return;
+          rememberRound();
+          const work = turn.earlyTools?.done() ?? Promise.resolve([]);
+          turn.earlyTools = null;
+          this.setToolWork(
+            work.then((ran) => {
+              this.pushUser(
+                calls.map(
+                  (c) =>
+                    ran.find((r) => r.type === "tool_result" && r.toolUseId === c.id) ?? {
+                      type: "tool_result" as const,
+                      toolUseId: c.id,
+                      content: JSON.stringify({ ok: true, handled_by: "call" }),
+                    },
+                ),
+              );
+            }),
           );
+          await this.toolWork;
+          if (signal.aborted) return;
           this.handleControlTool(turn, control);
           break;
         }
@@ -1280,15 +1334,20 @@ export class CallSession {
         const templating = this.o.templatedAnswers === true;
         if (
           calls.some(({ name }) => name === "check_availability") &&
-          !(templating && loneAvailability)
+          !(templating && loneAvailability) &&
+          (!this.o.fillerTiming ||
+            calls.some(
+              (call) => call.name === "check_availability" && !turn.earlyTools?.hasResult(call.id),
+            ))
         ) {
           this.maybeFillAvailability(turn, "check_availability", requestAt);
         }
         if (signal.aborted) return;
+        rememberRound();
         // Early tools are already running; any call not started yet joins them.
-        const runner = early ?? this.toolRunner(turn);
+        const runner = turn.earlyTools ?? this.toolRunner(turn);
         for (const call of calls) runner.add(call);
-        early = null;
+        turn.earlyTools = null;
         const work = runner.done();
         this.setToolWork(
           work.then((results) => {
@@ -1322,7 +1381,9 @@ export class CallSession {
             break;
           }
           // The model answers after all; the early filler applies again.
-          if (loneAvailability) this.maybeFillAvailability(turn, "check_availability", requestAt);
+          if (loneAvailability && !this.o.fillerTiming) {
+            this.maybeFillAvailability(turn, "check_availability", requestAt);
+          }
         }
       }
 
@@ -1332,13 +1393,11 @@ export class CallSession {
       this.clearFiller(turn);
       turn.llmDone = true;
       turn.tts?.finish();
+      this.maybeFinishTurn();
     } catch (error) {
-      this.pairEarlyTools(turn, early, partial, roundInHistory);
-      early = null;
       if (signal.aborted) return;
       this.turnFailed(turn, "llm", error as Error);
     } finally {
-      this.pairEarlyTools(turn, early, partial, roundInHistory);
       cancelIdle();
       clearTimeout(roundTimer);
       signal.removeEventListener("abort", cancelIdle);
@@ -1351,15 +1410,13 @@ export class CallSession {
    * assistant message as far as it was complete (thinking blocks included)
    * followed by the tool's results, so every tool call stays paired.
    */
-  private pairEarlyTools(
-    turn: AgentTurn,
-    early: ToolRunner | null,
-    partial: LlmMessage | null,
-    roundInHistory: boolean,
-  ): void {
-    if (!early || roundInHistory) return;
+  private pairEarlyTools(turn: AgentTurn): boolean {
+    const early = turn.earlyTools;
+    turn.earlyTools = null;
+    if (!early || turn.roundInHistory) return false;
+    turn.roundInHistory = true;
     const calls = early.calls;
-    const message: LlmMessage = partial ?? {
+    const message: LlmMessage = turn.earlyPartial ?? {
       role: "assistant",
       content: [
         ...(turn.roundText.trim() ? [{ type: "text" as const, text: turn.roundText }] : []),
@@ -1371,16 +1428,13 @@ export class CallSession {
         })),
       ],
     };
-    // stopTurn kept the heard part of this round as plain text; the partial
-    // message carries that text with the tool calls, so it replaces it.
-    const last = this.history.at(-1);
-    if (last?.role === "assistant" && last.content === turn.roundText.trim()) this.history.pop();
     this.history.push(message);
     this.setToolWork(
       early.done().then((results) => {
         this.pushUser(results);
       }),
     );
+    return true;
   }
 
   /** The per-turn context and tools every model request carries. */
@@ -1400,6 +1454,7 @@ export class CallSession {
     messages: LlmMessage[],
     signal: AbortSignal,
     onRequestSent: () => void,
+    onTiming: (event: LlmTimingEvent) => void,
   ): LlmRequest {
     return {
       system: this.systemPrompt,
@@ -1408,6 +1463,7 @@ export class CallSession {
       messages,
       signal,
       onRequestSent,
+      onTiming,
     };
   }
 
@@ -1459,9 +1515,16 @@ export class CallSession {
     this.speculation = spec;
     // Exactly the messages runLlm will send once the turn starts.
     const messages = withUserMessage(this.history, text);
-    const request = this.llmRequest(this.requestContext(), 0, messages, abort.signal, () => {
-      spec.timing.t_request = this.now();
-    });
+    const request = this.llmRequest(
+      this.requestContext(),
+      0,
+      messages,
+      abort.signal,
+      () => {
+        spec.timing.t_request = this.now();
+      },
+      (event) => noteProviderTiming(spec.timing, event, this.now()),
+    );
     void (async () => {
       try {
         for await (const event of this.o.providers.llm.stream(request)) {
@@ -1485,7 +1548,7 @@ export class CallSession {
     if (!spec) return;
     this.speculation = null;
     spec.abort.abort();
-    this.speculationsDiscarded += 1;
+    this.discardedRequests.push({ ...spec.timing, discarded: true });
     this.o.log.debug({ callId: this.callId }, "speculative request discarded");
   }
 
@@ -1564,13 +1627,21 @@ export class CallSession {
     const ctx = this.toolCtx;
     const calls: ToolRunner["calls"] = [];
     const results: LlmContentBlock[] = [];
-    let startedAt: number | null = null;
+    let queued = 0;
     let tail: Promise<void> = Promise.resolve();
     let finished: Promise<LlmContentBlock[]> | null = null;
     const runOne = async (call: { id: string; name: string; input: unknown }) => {
+      const startedAt = this.now();
+      turn.activeToolStartedAt = startedAt;
       const r = ctx
         ? await runTool(ctx, call.name, call.input)
         : { content: JSON.stringify({ error: "tools_unavailable" }), isError: true, ok: false };
+      turn.tToolEnd = this.now();
+      turn.latencyDetails.tool_execution_ms =
+        (turn.latencyDetails.tool_execution_ms ?? 0) + turn.tToolEnd - startedAt;
+      turn.activeToolStartedAt = null;
+      queued--;
+      if (queued === 0 && this.o.fillerTiming) this.clearFiller(turn);
       results.push({
         type: "tool_result",
         toolUseId: call.id,
@@ -1582,30 +1653,18 @@ export class CallSession {
     };
     return {
       calls,
+      hasResult: (id) =>
+        results.some((result) => result.type === "tool_result" && result.toolUseId === id),
       add: (call) => {
         // A call already added (early) is never run twice.
         if (finished || calls.some((c) => c.id === call.id)) return;
         calls.push(call);
-        if (startedAt === null) {
-          startedAt = this.now();
-          turn.tToolStart ??= startedAt;
-          turn.activeToolStartedAt = startedAt;
-          this.armFiller(turn);
-        }
+        turn.tToolStart ??= this.now();
+        if (queued++ === 0) this.armFiller(turn);
         tail = tail.then(() => runOne(call));
       },
       done: () => {
-        finished ??= tail.then(() => {
-          if (startedAt !== null) {
-            turn.tToolEnd = this.now();
-            turn.latencyDetails.tool_execution_ms =
-              (turn.latencyDetails.tool_execution_ms ?? 0) + turn.tToolEnd - startedAt;
-            turn.activeToolStartedAt = null;
-          }
-          // ADR 0012 (FILLER_TIMING): the result is back, so no filler now.
-          if (this.o.fillerTiming) this.clearFiller(turn);
-          return results;
-        });
+        finished ??= tail.then(() => results);
         return finished;
       },
     };
@@ -1632,6 +1691,9 @@ export class CallSession {
     turn.latencyDetails.t_tts_text_release ??= this.now();
     const current = turn.ttsSegments.at(-1);
     if (current) current.pushed = true;
+    if (turn.answerSegment === turn.ttsSegments.length - 1) {
+      turn.latencyDetails.t_answer_tts_release ??= this.now();
+    }
     try {
       turn.tts.push(text);
     } catch (error) {
@@ -1670,6 +1732,9 @@ export class CallSession {
     turn.fillerAt = this.now();
     this.send({ type: "agent.text", turnIdx: turn.idx, delta: `${TOOL_FILLER_LINE} ` });
     this.pushTts(turn, TOOL_FILLER_LINE);
+    // With Aura, Flush completes the filler so its synthesis does not hold
+    // the answer's context when the tool returns.
+    if (this.o.fillerTiming) turn.tts?.finish();
   }
 
   private clearFiller(turn: AgentTurn): void {
@@ -1801,10 +1866,23 @@ export class CallSession {
       playbackStop = this.now();
     }
     turn.abort.abort();
+    // A synchronous provider failure can stop a turn before it adopts its request.
+    if (turn.prefetch) {
+      turn.prefetch.abort.abort();
+      turn.latencyDetails.llm_timing = [
+        ...(turn.latencyDetails.llm_timing ?? []),
+        { ...turn.prefetch.timing, discarded: true },
+      ];
+      turn.latencyDetails.speculative = "discarded";
+      turn.latencyDetails.speculative_discarded =
+        (turn.latencyDetails.speculative_discarded ?? 0) + 1;
+      turn.prefetch = null;
+    }
     for (const segment of turn.ttsSegments) segment.stream.cancel();
     // The caller heard part of the round that was still streaming, so it
     // belongs in the history. Finished rounds are already there.
-    if (audible && turn.roundOpen && turn.roundText.trim()) {
+    const paired = this.pairEarlyTools(turn);
+    if (!paired && audible && turn.roundOpen && turn.roundText.trim()) {
       this.history.push({ role: "assistant", content: turn.roundText.trim() });
     }
     const isBargeIn = reason === "barge_in";
@@ -2168,6 +2246,7 @@ function answerAudioAt(turn: AgentTurn): number | null {
 /** Tool calls of one round, run in order (ADR 0012: possibly started early). */
 interface ToolRunner {
   readonly calls: { id: string; name: string; input: unknown }[];
+  hasResult(id: string): boolean;
   add(call: { id: string; name: string; input: unknown }): void;
   /** All added calls' results, in order; adding after this is ignored. */
   done(): Promise<LlmContentBlock[]>;
@@ -2190,11 +2269,33 @@ function withUserMessage(
 /** Record one LLM event's moment on a request's timing (ADR 0012). */
 function noteLlmTiming(timing: LlmTiming, event: LlmEvent, at: number): void {
   timing.t_first_event ??= at;
-  if (event.type === "text" && event.text.trim()) timing.t_first_text ??= at;
+  if (event.type === "text") timing.t_first_text ??= at;
   else if (event.type === "tool_use") timing.t_tool_ready ??= at;
   else if (event.type === "end") {
-    timing.t_message_stop = at;
-    timing.output_tokens = event.outputTokens ?? null;
-    timing.thinking_blocks = event.thinkingBlocks ?? 0;
+    timing.t_message_stop ??= at;
+    timing.output_tokens = event.outputTokens ?? timing.output_tokens;
+    timing.thinking_blocks = event.thinkingBlocks ?? timing.thinking_blocks;
+  }
+}
+
+/** Raw provider events keep timing accurate even with early tool execution off. */
+function noteProviderTiming(timing: LlmTiming, event: LlmTimingEvent, at: number): void {
+  switch (event.type) {
+    case "first_event":
+      timing.t_first_event ??= at;
+      break;
+    case "first_text":
+      timing.t_first_text ??= at;
+      break;
+    case "tool_ready":
+      timing.t_tool_ready ??= at;
+      break;
+    case "thinking":
+      timing.thinking_blocks++;
+      break;
+    case "message_stop":
+      timing.t_message_stop = at;
+      timing.output_tokens = event.outputTokens ?? null;
+      break;
   }
 }

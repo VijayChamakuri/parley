@@ -44,17 +44,11 @@ export interface AnthropicOptions {
  * catalog, ADR 0012). Anything else gets no effort unless ANTHROPIC_EFFORT is
  * set explicitly: Claude Haiku 4.5, for one, has no effort parameter.
  */
-const EFFORT_MODELS = [
-  /^claude-haiku-5-5\b/,
-  /^claude-sonnet-5-5\b/,
-  /^claude-sonnet-5\b/,
-  /^claude-opus-5-5\b/,
-  /^claude-opus-5\b/,
-  /^claude-opus-4-8\b/,
-];
+const EFFORT_MODEL =
+  /^claude-(?:haiku-5-5|sonnet-(?:5-5|5|4-6)|opus-(?:5-5|5|4-[5-8])|fable-5(?:-[12])?|mythos-(?:5(?:-[12])?|preview))(?:-(?:latest|\d{8}))?$/;
 
 export function modelSupportsEffort(model: string): boolean {
-  return EFFORT_MODELS.some((re) => re.test(model));
+  return EFFORT_MODEL.test(model);
 }
 
 export class AnthropicLlm implements LlmProvider {
@@ -79,23 +73,30 @@ export class AnthropicLlm implements LlmProvider {
     });
     const early = this.options.earlyToolUse === true;
     const yielded = new Set<string>();
-    let lastStopped = -1;
+    let outputTokens: number | undefined;
     for await (const event of stream) {
       if (event.type === "message_start") {
+        request.onTiming?.({ type: "first_event" });
         yield { type: "start" };
       } else if (event.type === "content_block_start" && event.content_block.type === "tool_use") {
         yield { type: "tool_use_start", name: event.content_block.name };
+      } else if (
+        event.type === "content_block_start" &&
+        ["thinking", "redacted_thinking"].includes(event.content_block.type)
+      ) {
+        request.onTiming?.({ type: "thinking" });
       } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+        request.onTiming?.({ type: "first_text" });
         yield { type: "text", text: event.delta.text };
       } else if (event.type === "content_block_stop") {
-        lastStopped = Math.max(lastStopped, event.index);
         // The SDK accumulates each event into its snapshot before it reaches
         // this iterator, so the block at this index is complete and parsed.
         const block = stream.currentMessage?.content[event.index];
+        if (block?.type === "tool_use") request.onTiming?.({ type: "tool_ready" });
         if (early && block?.type === "tool_use" && !yielded.has(block.id)) {
           yielded.add(block.id);
           const completed = structuredClone(
-            stream.currentMessage?.content.slice(0, lastStopped + 1) ?? [],
+            stream.currentMessage?.content.slice(0, event.index + 1) ?? [],
           );
           yield {
             type: "tool_use",
@@ -109,6 +110,10 @@ export class AnthropicLlm implements LlmProvider {
             },
           };
         }
+      } else if (event.type === "message_delta") {
+        outputTokens = event.usage?.output_tokens ?? outputTokens;
+      } else if (event.type === "message_stop") {
+        request.onTiming?.({ type: "message_stop", outputTokens });
       }
     }
     const final = await stream.finalMessage();

@@ -73,6 +73,7 @@ export class EndOfTurnGate {
   private lastFinalAt: number | null = null;
   /** The armed timer is the continuation window. */
   private continuationArmed = false;
+  private completeArmed = false;
 
   /**
    * completeMs (ADR 0012, END_OF_TURN_COMPLETE_MS): the silence window after
@@ -105,11 +106,13 @@ export class EndOfTurnGate {
           : this.silenceMs,
       this.waitingForContinuation,
     );
+    this.completeArmed = complete;
   }
 
   /** If speech resumes on an unfinished line, allow time for the next final. */
   speechStarted(): void {
     if (this.waitingForContinuation) this.armTimer(this.continuationMs, true);
+    else if (this.completeArmed) this.stopTimer();
   }
 
   /** Interim words: the caller is still talking. */
@@ -152,5 +155,6 @@ export class EndOfTurnGate {
   private stopTimer(): void {
     this.cancelTimer?.();
     this.cancelTimer = null;
+    this.completeArmed = false;
   }
 }
