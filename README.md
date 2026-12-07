@@ -34,6 +34,8 @@ flowchart LR
   gw -.-> otel["OpenTelemetry"]
 ```
 
+For the full system and how it differs from the original blueprint, see [docs/architecture.md](docs/architecture.md).
+
 What is hard about it:
 
 - **Turn taking.** The gateway must decide when the caller has finished without cutting off a pause, and stop playback when the caller talks over it without stopping on noise or stale events. Barge-in needs confirmed words, and an end-of-turn gate holds incomplete phrases such as a half-spoken phone number. See [ADR 0002](docs/adr/0002-voice-loop.md) and [ADR 0012](docs/adr/0012-latency-round-3.md).
