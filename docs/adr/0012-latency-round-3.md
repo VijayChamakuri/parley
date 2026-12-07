@@ -57,4 +57,41 @@ The phone-number handling and benchmark clock fixes will follow in a separate PR
 - **Bench clock.** The date-only clock made scenario 02 see the pinned day after closing. The gateway starts the pinned date at `PARLEY_CALENDAR_TIME` (default 10:00 in the tenant’s zone) and advances it by real time elapsed since gateway startup. Only tools and model context see the pinned clock. Tests start the gateway clock at a real 8 PM and verify that the model and tools see the morning. The simulator records the configured start reported by the gateway, and older results still render.
 - **Templated answer latency.** Real-07 recorded a 1,391 ms median from the templated text release to its first TTS byte. The slow template turns carried long preliminary model speech, with no filler on those turns. Aura serializes synthesis on its socket, and playback also queues the template audio behind that speech. The gateway probes for `check_availability` for up to `TEMPLATE_HOLD_MS` (default 300) from the first text delta. Only an availability tool that starts within that window can keep text held until the template decision. Otherwise the gateway releases the buffered text and streams the rest, including idle sentence flushes and early clauses. A later tool still follows the already streamed text, and setting the window to zero streams it immediately. Fake tests cover early and late availability, no-tool streaming and the zero setting. The filler, clause splitting and warm socket defaults stay the same. [Real-07 answer waterfall](../../results/m4-bench-real-07.json)
 
-Real-08 will measure these changes after merge. Only fakes were used in this fix round.
+Real-08 measured these changes after merge. Only fakes were used in this fix round.
+
+## Outcome after fixes (real-08)
+
+Vijay ran real-08 at `53f4b07`, after the fixes merged, with the calendar pinned to 2026-12-09 at 10:00 in the tenant’s time zone. [real-06 report](../../results/m4-bench-real-06.json) · [real-07 report](../../results/m4-bench-real-07.json) · [real-08 report](../../results/m4-bench-real-08.json)
+
+| Metric | real-06 | real-07 | real-08 |
+| --- | ---: | ---: | ---: |
+| Task success | 20/20 | 17/20 | 20/20 |
+| Time to first audio p50 | 2,256 ms | 1,586 ms | 1,891 ms |
+| Time to first audio p95 | 2,969 ms | 4,971 ms | 2,910 ms |
+| Time to answer p50 | 4,784 ms | 6,263 ms | 2,454 ms |
+| Time to answer p95 | 7,326 ms | 14,194 ms | 10,226 ms |
+| Templated `answer_tts` p50 | not recorded | 1,391 ms | 174 ms |
+| `eot_to_llm_request` p95 | 10 ms | 7,608 ms | 0 ms |
+| `eot_to_llm_request` max | 19 ms | 22,125 ms | 10,274 ms |
+| Barge-in p50 | 1,082 ms | 1,249 ms | 1,380 ms |
+
+Time to first audio is the section 3 turn latency. Real-06 predates the answer waterfall, so it has no templated `answer_tts` value.
+
+Goals met:
+
+- Task success is back to 20/20.
+- Time to first audio p95 is the lowest of the three runs, and time to answer p50 is the lowest of the three runs.
+- The templated `answer_tts` median dropped from 1,391 ms to 174 ms, and `eot_to_llm_request` p95 fell from 7,608 ms to 0 ms.
+
+Goals not met:
+
+- The section 3 turn latency goal is not met. Real-08 time to first audio p50 is 1,891 ms against the 800 ms goal, and p95 is 2,910 ms against the 1,500 ms goal.
+- Real-07 keeps the lowest time to first audio p50 (1,586 ms), but it failed 3 of 20 scenarios.
+
+Open risks:
+
+- **Answer latency tail.** Time to answer p95 is 10,226 ms, above real-06’s 7,326 ms, and the maximum is 22,322 ms. The maximum is a templated answer in `02-beard-specific` whose `answer_tts` stage took 8,949 ms.
+- **Barge-in.** The barge-in p50 is 1,380 ms (n = 4), slower than real-06’s 1,082 ms and far above the 200 ms goal.
+- **`eot_to_llm_request` outlier.** One turn in `13-barge-no-booking` waited 10,274 ms between its end of turn and its model request, although p95 is 0 ms.
+
+Latency round 3 is closed; no further real runs are planned.
