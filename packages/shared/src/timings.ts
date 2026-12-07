@@ -159,6 +159,8 @@ export const turnLatencyDetailsSchema = z.object({
   t_answer_tts_byte: epochMs.optional(),
   /** ADR 0012: whether a speculative request served this turn. */
   speculative: z.enum(SPECULATIVE_OUTCOMES).optional(),
+  /** How long the adopted speculative request ran before the turn decision. */
+  speculative_head_start_ms: z.number().int().nonnegative().optional(),
   /** ADR 0012: speculative requests discarded since the previous agent turn. */
   speculative_discarded: z.number().int().nonnegative().optional(),
 });
@@ -180,12 +182,18 @@ export function detailedWaterfallStages(
   fillerSpoken = false,
 ) {
   const d = details ?? EMPTY_LATENCY_DETAILS;
+  const requestToText = diff(
+    d.t_llm_first_text,
+    d.speculative === "used" && d.t_llm_request !== null && d.t_end_of_turn !== null
+      ? Math.max(d.t_llm_request, d.t_end_of_turn)
+      : d.t_llm_request,
+  );
   return {
     speechToEotMs: diff(d.t_end_of_turn, t.t_speech_end),
     // A speculative request is sent before the end of turn (ADR 0012): that
     // wait is zero, not negative.
     eotToLlmRequestMs: nonNegative(diff(d.t_llm_request, d.t_end_of_turn)),
-    llmRequestToTextMs: diff(d.t_llm_first_text, d.t_llm_request),
+    llmRequestToTextMs: d.speculative === "used" ? nonNegative(requestToText) : requestToText,
     textToTtsMs: fillerSpoken ? null : diff(d.t_tts_text_release, d.t_llm_first_text),
     ttsSynthesisMs: diff(t.t_tts_first_byte, d.t_tts_text_release),
     toolModelMs: d.tool_model_ms,

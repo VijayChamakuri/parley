@@ -96,6 +96,7 @@ const benchmarkSchema = z.object({
     llm_output_tokens: metric.optional(),
     llm_requests_with_thinking: count.optional(),
     speculative_discarded: count.optional(),
+    speculative_head_start_ms: metric.optional(),
     eot_by_trigger: z
       .record(z.enum(EOT_REASONS), z.object({ count, speech_to_eot: metric, final_to_eot: metric }))
       .optional(),
@@ -284,6 +285,9 @@ export function renderBenchmarkMarkdown(reports: readonly Benchmark[]): string {
       lines.push(
         `| Requests with thinking blocks | — | — | ${summary.llm_requests_with_thinking} | — | ${commands} |`,
       );
+    }
+    if (summary.speculative_head_start_ms) {
+      lines.push(latency("Speculative request head start", summary.speculative_head_start_ms));
     }
     if (summary.speculative_discarded !== undefined) {
       lines.push(

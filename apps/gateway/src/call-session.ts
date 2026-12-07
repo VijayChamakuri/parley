@@ -1192,6 +1192,10 @@ export class CallSession {
           timing = prefetch.timing;
           requestAt = timing.t_request;
           turn.latencyDetails.t_llm_request ??= requestAt;
+          const eotAt = turn.latencyDetails.t_end_of_turn;
+          if (eotAt !== null) {
+            turn.latencyDetails.speculative_head_start_ms = Math.max(0, eotAt - requestAt);
+          }
           const stop = () => prefetch.abort.abort();
           signal.addEventListener("abort", stop, { once: true });
           timeout.signal.addEventListener("abort", stop, { once: true });
