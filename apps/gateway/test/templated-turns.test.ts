@@ -1,6 +1,7 @@
 import { DEMO_TENANT_ID } from "@parley/db";
 import { DEMO_BUSINESS_CONFIG } from "@parley/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { pinnedCalendarClock } from "../src/bench/calendar";
 import { CallSession, FILLER_GAP_MS } from "../src/call-session";
 import { createLogger } from "../src/logger";
 import { TOOL_FILLER_LINE } from "../src/prompt";
@@ -30,6 +31,7 @@ const CHECK = {
 let open: CallSession | undefined;
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
   await open?.end();
   open = undefined;
 });
@@ -37,6 +39,8 @@ afterEach(async () => {
 async function setup(o: {
   llm: FakeLlmOptions;
   templated?: boolean;
+  templateHoldMs?: number;
+  earlyClause?: boolean;
   bookings?: BookingStore;
   sms?: FakeSms;
   transcripts?: string[];
@@ -62,7 +66,11 @@ async function setup(o: {
     },
     toolFillerMs: o.toolFillerMs ?? 0,
     templatedAnswers: o.templated ?? true,
-    calendarDate: o.calendarDate,
+    templateHoldMs: o.templateHoldMs ?? 300,
+    earlyClause: o.earlyClause,
+    calendarNow: o.calendarDate
+      ? pinnedCalendarClock(o.calendarDate, "10:00", Date.now())
+      : undefined,
   });
   await session.start();
   open = session;
@@ -106,20 +114,75 @@ class SlowStore extends MemoryBookingStore {
   }
 }
 
+describe("template text hold", () => {
+  it.each([
+    { text: "Sure thing. More detail follows.", chunk: "Sure thing.", at: 380 },
+    { text: "I can help; here are more details.", chunk: "I can help;", at: 430 },
+  ])(
+    "streams the first chunk of a no-tool reply before message stop: $chunk",
+    async ({ text, chunk, at }) => {
+      vi.useFakeTimers();
+      const { session, transport, tts, store } = await setup({
+        llm: { reply: () => text, tokenDelayMs: 200 },
+        earlyClause: true,
+      });
+      callerTurn(session);
+      await vi.advanceTimersByTimeAsync(at);
+      expect(tts.streams[0]?.pushed).toEqual([chunk]);
+      await vi.advanceTimersByTimeAsync(45);
+      expect(transport.audioFrames()).toBeGreaterThan(0);
+      expect(transport.timings()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(store.turns[1]?.text).toBe(text);
+      const detail = store.turns[1]?.latencyDetails;
+      expect(detail?.t_tts_text_release).toBeLessThan(detail?.llm_timing?.[0]?.t_message_stop ?? 0);
+    },
+  );
+
+  it("keeps an already streamed preamble when availability starts after the hold expires", async () => {
+    vi.useFakeTimers();
+    const { session, transport, tts } = await setup({
+      llm: { script: availabilityScript, tokenDelayMs: 165, toolTailMs: 500 },
+    });
+    callerTurn(session);
+    await vi.advanceTimersByTimeAsync(425);
+    expect(tts.streams[0]?.pushed).toEqual(["Let me check."]);
+    expect(transport.messages("tool.call")).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(tts.streams[1]?.pushed[0]).toMatch(/^Good news/);
+    expect(said(transport, 1)).toMatch(/^Let me check\. Good news/);
+  });
+
+  it("streams immediately when TEMPLATE_HOLD_MS is zero and preserves the earlier template path", async () => {
+    vi.useFakeTimers();
+    const { session, transport, tts } = await setup({
+      llm: { script: availabilityScript, tokenDelayMs: 75, toolTailMs: 500 },
+      templateHoldMs: 0,
+    });
+    callerTurn(session);
+    await vi.advanceTimersByTimeAsync(220);
+    expect(tts.streams[0]?.pushed).toEqual(["Let me check."]);
+    expect(transport.messages("tool.call")).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(tts.streams[1]?.pushed[0]).toMatch(/^Good news/);
+    expect(said(transport, 1)).toMatch(/^Let me check\. Good news/);
+  });
+});
+
 describe("templated availability answer", () => {
-  it("makes exactly one LLM call and records a consistent history", async () => {
+  it("sends the template directly to TTS and keeps tool history paired", async () => {
     const { session, transport, llm, tts, store } = await setup({
-      llm: { script: availabilityScript },
+      llm: { script: availabilityScript, toolTailMs: 500 },
       transcripts: ["A haircut Saturday at ten?", "Thanks, that's all."],
     });
     callerTurn(session);
     await waitFor(() => completed(transport) === 1, { label: "templated answer" });
     expect(llm.requests).toHaveLength(1);
     expect(said(transport, 1)).toBe(
-      "Let me check. Good news, 10 AM on Saturday, June 8 is open for a haircut. Can I get your name and a mobile number for the text confirmation?",
+      "Good news, 10 AM on Saturday, June 8 is open for a haircut. Can I get your name and a mobile number for the text confirmation?",
     );
-    expect(tts.streams.flatMap((t) => t.pushed)).toEqual([
-      "Let me check.",
+    expect(tts.streams).toHaveLength(1);
+    expect(tts.streams[0]?.pushed).toEqual([
       "Good news, 10 AM on Saturday, June 8 is open for a haircut.",
       "Can I get your name and a mobile number for the text confirmation?",
     ]);
@@ -166,7 +229,7 @@ describe("templated availability answer", () => {
     await waitFor(() => completed(transport) === 1);
     expect(llm.requests).toHaveLength(1);
     expect(said(transport, 1)).toBe(
-      "Let me check. Sorry, 10 AM on Saturday, June 8 isn't available for a haircut. I can offer 9:30 AM or 10:30 AM instead. Would either work for you?",
+      "Sorry, 10 AM on Saturday, June 8 isn't available for a haircut. I can offer 9:30 AM or 10:30 AM instead. Would either work for you?",
     );
   });
 
@@ -229,7 +292,7 @@ describe("templated availability answer", () => {
     await waitFor(() => completed(transport) === 1);
     expect(llm.requests).toHaveLength(1);
     expect(said(transport, 1)).toBe(
-      "Let me check. Good news, 10 AM on Saturday, June 8 is open for a haircut. Can I get your name for the booking?",
+      "Good news, 10 AM on Saturday, June 8 is open for a haircut. Can I get your name for the booking?",
     );
   });
 
@@ -498,10 +561,10 @@ describe("time to answer (ADR 0009)", () => {
     const plain = await answerAudio({ llm: { reply: () => "Hello there." } });
     expect(plain.answer).toBe(plain.start);
 
-    // Templated: "Let me check." (13 characters, 130 ms of audio) plays first.
+    // The template goes first. The preliminary model text never enters TTS.
     const templated = await answerAudio({ llm: { script: availabilityScript } });
     expect(templated.d?.answer_path).toBe("templated");
-    expect(templated.answer).toBeGreaterThanOrEqual(templated.start + 100);
+    expect(templated.answer).toBe(templated.start);
 
     // Model after a tool: the second round's text is the answer.
     const model = await answerAudio({ llm: { script: availabilityScript }, templated: false });

@@ -1,7 +1,12 @@
 import type { EotTrigger } from "@parley/shared";
 import { CLIENT_FRAME_SAMPLES } from "@parley/shared";
 import { describe, expect, it } from "vitest";
-import { type EndOfTurnDetails, EndOfTurnGate, type Schedule } from "../src/providers/end-of-turn";
+import {
+  type EndOfTurnDetails,
+  EndOfTurnGate,
+  type Schedule,
+  soundsIncomplete,
+} from "../src/providers/end-of-turn";
 import { FakeAsr } from "../src/providers/fake";
 import type { AsrEvents } from "../src/providers/types";
 
@@ -236,6 +241,7 @@ describe("EndOfTurnGate: END_OF_TURN_COMPLETE_MS (ADR 0012)", () => {
   it.each([
     "What openings do you have for a haircut this coming Wednesday morning?", // 13
     "That's enough, I'm just checking.", // 13
+    "Can I book this?",
     "I'd like a haircut this coming Friday at ten in the morning.", // 15
     "My name is Sam Reed, and my number is 317-555-0115.", // 15
     "I'd like a haircut and beard trim this coming Thursday at ten.", // 19
@@ -256,6 +262,11 @@ describe("EndOfTurnGate: END_OF_TURN_COMPLETE_MS (ADR 0012)", () => {
       "Ten in the morning.",
     ],
     ["a split day", "I'd like a haircut this coming Friday.", "At ten in the morning."],
+    [
+      "the scenario 07 split",
+      "What times are available for a haircut and beard trim this",
+      "coming Wednesday?",
+    ],
     [
       "a phone number split across finals (19)",
       "My name is Sam Reed, and my number is 317.",
@@ -344,4 +355,16 @@ describe("EndOfTurnGate: END_OF_TURN_COMPLETE_MS (ADR 0012)", () => {
     g.speechFinal();
     expect(details).toEqual([{ reason: "speech_final", waitMs: 40 }]);
   });
+});
+
+it.each([
+  ["555-0112.", false],
+  ["555-011.", true],
+  ["My number is 317-555-01.", true],
+  ["My number is 317-555-011.", true],
+  ["My number is 317-555-0112.", false],
+  ["10.", false],
+  ["At 9.", false],
+])("classifies a trailing fragment %s as incomplete: %s", (text, incomplete) => {
+  expect(soundsIncomplete(text)).toBe(incomplete);
 });

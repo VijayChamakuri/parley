@@ -1,6 +1,7 @@
 import {
   benchmarkRunIdSchema,
   calendarDateSchema,
+  calendarTimeSchema,
   providerModeSchema,
   scenarioIdSchema,
   twilioCallSidSchema,
@@ -43,6 +44,7 @@ export const simResultSchema = z
     command: z.string().min(1),
     /** Pinned calendar date (ADR 0009 amendment); null or absent means the real date. */
     calendar_date: calendarDateSchema.nullable().optional(),
+    calendar_time: calendarTimeSchema.nullable().optional(),
     scenario_ids: z.array(scenarioIdSchema).min(1).max(40),
     calls: z.array(simCallSchema).min(1).max(40),
   })

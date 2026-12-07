@@ -1,6 +1,6 @@
 import { AUDIO_CHANNELS, type AudioFormat, audioSampleRate } from "@parley/shared";
 import WebSocket from "ws";
-import { EndOfTurnGate, wallClock } from "./end-of-turn";
+import { DEFAULT_PHONE_CONTINUATION_MS, EndOfTurnGate, wallClock } from "./end-of-turn";
 import type { AsrEvents, AsrProvider, AsrStream } from "./types";
 
 // Deepgram live streaming (v1/listen) over a raw WebSocket.
@@ -23,6 +23,7 @@ export const MAX_RECOVERED_WORDS = 3;
 export interface DeepgramOptions {
   /** END_OF_TURN_COMPLETE_MS (ADR 0012): shorter wait after a complete sentence; 0 = off. */
   endOfTurnCompleteMs?: number;
+  phoneContinuationMs?: number;
   apiKey: string;
   model: string;
   /** Silence (ms) before Deepgram marks speech_final. */
@@ -114,6 +115,8 @@ class DeepgramStream implements AsrStream {
         }),
       CONTINUATION_MS,
       options.endOfTurnCompleteMs ?? 0,
+      Date.now,
+      options.phoneContinuationMs ?? DEFAULT_PHONE_CONTINUATION_MS,
     );
     const params = new URLSearchParams({
       model: options.model,
