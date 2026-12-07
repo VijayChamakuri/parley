@@ -93,9 +93,10 @@ def check_bench_gateway(port: int, pinned: str | None, timeout: float = 3.0) -> 
     local_start = payload.get("calendar_time")
     if local_start is None:
         return None
-    if not isinstance(local_start, str) or re.fullmatch(
-        r"(?:[01]\d|2[0-3]):[0-5]\d", local_start
-    ) is None:
+    if (
+        not isinstance(local_start, str)
+        or re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", local_start) is None
+    ):
         raise ValueError(f"{url} returned an invalid bench calendar time")
     return local_start
 
