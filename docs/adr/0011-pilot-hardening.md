@@ -1,6 +1,6 @@
 # ADR 0011: M6 pilot hardening
 
-Accepted for M6, the last roadmap milestone. Zero spend: fake providers and the simulated phone line only. There was no real call, no Twilio number, no deploy and no paid provider run. ADR 0004 still holds: a real phone call needs a paid Twilio account and the owner's written OK.
+Accepted for M6, the last roadmap milestone. Zero spend: fake providers and the simulated phone line only. There was no real call, no Twilio number, no deploy and no paid provider run. ADR 0004 still holds: a real phone call needs a paid Twilio account.
 
 ## Why
 
@@ -160,7 +160,7 @@ A second signal exits at once with status 1.
 
 - one `call` span per call;
 - one `turn` span per agent turn, from caller speech end to first agent audio;
-- child spans `asr_final`, `llm_first_token`, `tts_first_byte`, `transport` (the section 3 stages, from the stored timestamps) and `tool_calls`.
+- child spans `asr_final`, `llm_first_token`, `tts_first_byte`, `transport` (the latency waterfall stages, from the stored timestamps) and `tool_calls`.
 
 **Metrics:**
 
@@ -184,7 +184,7 @@ A second signal exits at once with status 1.
 | Prometheus | prom/prometheus v3.16.0 | 9091 |
 | Grafana | grafana/grafana 12.4.16 | 3300 |
 
-- **Ports:** these are the reserved ports in AGENTS.md section 8; none of the forbidden defaults are bound on the host.
+- **Ports:** these are the reserved ports listed in AGENTS.md; none of the forbidden defaults are bound on the host.
 - **Routing:** the collector sends traces to Tempo and exposes metrics for Prometheus.
 - **Grafana:** provisions both data sources and the "Parley gateway" dashboard. It shows active calls, failures by stage, voicemails, transfers and drains, turn latency by stage at p50 and p95, turns by end reason, and calls by status. Anonymous viewers can read it; it is bound to 127.0.0.1.
 - **Stopping:** `pnpm obs:down` stops and removes the four containers and leaves Postgres running.
@@ -220,7 +220,7 @@ A second signal exits at once with status 1.
 
 ## Outcome: load-m6
 
-Vijay's run, committed as [results/m6-load-load-m6.json](../../results/m6-load-load-m6.json): `pnpm load --run-id load-m6 --steps 1,25,50,100,150,200,300` at `a48b5cd` (clean tree), on Apple M2, 8 cores, 8 GB, darwin 27.3.0, Node v24.19.0. It measures the gateway with fake providers, not provider rate limits, provider latency, network or real telephony.
+The run, committed as [results/m6-load-load-m6.json](../../results/m6-load-load-m6.json): `pnpm load --run-id load-m6 --steps 1,25,50,100,150,200,300` at `a48b5cd` (clean tree), on Apple M2, 8 cores, 8 GB, darwin 27.3.0, Node v24.19.0. It measures the gateway with fake providers, not provider rate limits, provider latency, network or real telephony.
 
 **Capacity: 150 concurrent calls** (`capacity_is_lower_bound: false`): the 150-call step passed, and the next step failed.
 

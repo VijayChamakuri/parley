@@ -1,0 +1,294 @@
+# Parley guide
+
+Setup, day-to-day use and every script. The [README](../README.md) has the overview and a short quick start; [architecture.md](architecture.md) has the system diagram.
+
+## Prerequisites
+
+Apple Silicon Mac with zsh. No Homebrew needed.
+
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/)
+- Node.js 22 or newer, with corepack (ships with Node)
+- [uv](https://docs.astral.sh/uv/) for the Python simulator
+- [gh](https://cli.github.com/), the GitHub CLI
+
+## Full setup
+
+From the repo root:
+
+```
+cp -n .env.example .env
+corepack enable
+pnpm install
+pnpm db:up
+pnpm db:migrate
+pnpm db:seed
+pnpm check
+pnpm dev
+```
+
+Then, in a second terminal tab:
+
+```
+curl -s http://localhost:8788/healthz
+curl -s http://localhost:8788/readyz
+open http://127.0.0.1:3100
+```
+
+Both curls should print JSON containing `"service":"parley-gateway"`. Stop `pnpm dev` with Ctrl+C, then stop Postgres with `pnpm db:down`.
+
+**Upgrading an existing `.env`:** copy the new `MAX_CONCURRENT_CALLS` through `OTEL_SERVICE_NAME` block from `.env.example` too. The defaults are safe. Set `TALK_TOKEN_SECRET` (`openssl rand -hex 32`) so `/talk` runs as your tenant instead of the demo tenant.
+
+`cp -n` does not overwrite an existing `.env`, so also copy these lines from `.env.example` into it, then run `pnpm db:migrate` again: `POSTGRES_APP_PASSWORD`, `DATABASE_URL_APP` and, for a demo login, `DEMO_OWNER_PASSWORD` (12 characters or more). The gateway refuses to start without `DATABASE_URL_APP`.
+
+## Log in
+
+The dashboard, including `/talk`, needs a login. Either set `DEMO_OWNER_PASSWORD` in `.env` and run `pnpm db:seed`, which creates the owner `owner@demo-barbershop.test`, or create a user yourself:
+
+```
+pnpm user:create --tenant 00000000-0000-4000-8000-000000000001 --email EMAIL --role owner
+```
+
+It asks for the password with a hidden prompt (or reads it from a pipe); it is never a command-line argument. Then open `http://127.0.0.1:3100/login`.
+
+- **Owners** see everything, can show a caller's full number on a call page, delete a call, and open **Audit** and **Billing**.
+- **Staff** see calls, bookings and the demo, with phone numbers masked.
+- Five failed logins for one email lock it for 15 minutes. Sessions last 12 hours; **Log out** is in the top bar.
+
+## Talk to it and book an appointment
+
+Fake mode (the default, no keys, $0):
+
+```
+pnpm dev
+open http://127.0.0.1:3100/talk
+```
+
+Press Start, allow the microphone, and say three things, pausing after each; the words themselves don't matter. The fake speech recognizer "hears" a caller who:
+
+1. asks for a haircut on Saturday at 10,
+2. gives the name Sam Lee and the number 317 555 0100,
+3. says goodbye.
+
+The fake agent runs the real tools: it checks availability, books the slot, records a confirmation text and reads the booking back. Speak while it is answering to interrupt it. Then see the result:
+
+```
+open http://127.0.0.1:3100/calls
+open http://127.0.0.1:3100/bookings
+```
+
+Run the same call again and the agent says 10 AM is taken. The database refuses overlapping bookings.
+
+Real mode (calls paid APIs):
+
+1. In `.env`, set `PARLEY_PROVIDERS=real` and fill in `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` and `DEEPGRAM_API_KEY`. The voice is Deepgram Aura by default (`TTS_PROVIDER=deepgram`, voice from `DEEPGRAM_TTS_MODEL`, default `aura-2-thalia-en`), using the same Deepgram key. For Cartesia instead, set `TTS_PROVIDER=cartesia` plus `CARTESIA_API_KEY` and `CARTESIA_VOICE_ID`. The gateway refuses to start in real mode if a required variable is missing, and names the missing ones.
+2. Restart `pnpm dev` and open `http://127.0.0.1:3100/talk`. Use headphones so the agent does not hear itself.
+3. Ask for an appointment in your own words: a service, a day and time, your name and a mobile number. Interrupt it a few times, then run:
+
+```
+pnpm measure:m1 --channel browser
+```
+
+That writes `results/m1-browser-turns-YYYYMMDD-HHMM.json` with the raw per-turn timings, p50 and p95 turn latency and barge-in latencies from your real-mode browser sessions.
+
+Tuning: `END_OF_TURN_SILENCE_MS` (default 500) sets how long the gateway waits for more words after a final transcript segment before it answers. Lower values answer sooner and can cut off a slow speaker. `0` disables the ordinary gateway timer. Deepgram uses 300 ms acoustic endpointing, and incomplete scheduling phrases get a separate continuation window. Trailing phone fragments use `PHONE_CONTINUATION_MS` (default 2500). `BARGE_IN_MIN_WORDS` (default 2) is how many of your words it takes to interrupt the agent while it speaks. `BARGE_IN_ONSET_WINDOW_MS` (default 1500) limits how far before those words a detected speech onset still counts as the start of the interruption. `TOOL_FILLER_MS` (default 700) sets the tool filler delay. When the model uses that silence budget before requesting availability, the agent can say "One moment, let me check that" as soon as the request begins. A breath or click never interrupts it, and higher values mean fewer false interruptions but slower real ones. `TEMPLATED_AVAILABILITY` (default `true`) lets the agent answer an unambiguous availability result, or a confirmed booking with its text sent, with a fixed sentence instead of another model round. A template replaces preliminary model text if the availability lookup starts within `TEMPLATE_HOLD_MS`. Set it to `false` to have the model word every reply ([ADR 0008](adr/0008-latency-round-2.md)). `LOG_ASR_SEGMENTS` (default `false`) logs every speech recognition result with its words and timings, to find where a caller's word went missing. It logs what callers say, so use it only locally or with the simulator's synthetic callers ([ADR 0009](adr/0009-real-run-variance.md)). `ASR_INTERIM_RECOVERY` (default `true`) puts back up to 3 words that a Deepgram interim result had but the next final dropped, such as "ten" before "in the morning" after a pause. `PARLEY_BENCH` (default `false`) marks a local benchmark gateway. Only then is `PARLEY_CALENDAR_DATE` (YYYY-MM-DD) allowed: the agent's tools and model context use that date and the `PARLEY_CALENDAR_TIME` start, while latency timings use the real clock. Never set either in production.
+
+Text messages stay fake (`PARLEY_SMS=fake`): they are stored and shown on the call page as "not actually sent". `PARLEY_SMS=twilio` sends real, paid texts and needs `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_PHONE_NUMBER`. It is off by default because real texts cost money.
+
+### Latency settings
+
+[ADR 0012](adr/0012-latency-round-3.md) describes what the benchmark measures and compares real-06, real-07 and real-08. The rollback value restores the earlier response behavior.
+
+| Variable | Default | What it controls | Rollback value |
+| --- | --- | --- | --- |
+| `ANTHROPIC_EFFORT` | `low` on supported models when unset | Effort for the existing model. An explicitly empty value omits effort. | Empty |
+| `ANTHROPIC_MAX_TOKENS` | `1024` | Output token cap, including thinking | `4096` |
+| `ANTHROPIC_THINKING` | `auto` | Use documented reduced thinking where supported. `adaptive` omits the setting. Explicit `disabled` or `between_tools` require a model that supports that mode. | `adaptive` |
+| `EARLY_TOOL_START` | `true` | Run completed data-tool blocks while the model finishes its message | `false` |
+| `SPECULATIVE_LLM` | `true` | Buffer an early request at a complete-sounding final. Discarded requests can still use credits. | `false` |
+| `PHONE_CONTINUATION_MS` | `2500` | Wait for another ASR final after a trailing phone fragment | `1300` |
+| `END_OF_TURN_COMPLETE_MS` | `250` | Short silence timer for complete, punctuated lines. Incomplete lines retain the continuation window. | `0` |
+| `TTS_KEEP_WARM` | `true` | Reconnect the Aura socket between turns on close | `false` |
+| `EARLY_CLAUSE` | `true` | Also release a meaningful first clause at a semicolon, colon or dash | `false` |
+| `TEMPLATE_HOLD_MS` | `300` | Probe for an availability tool from the first model text delta. If none starts in time, stream the reply. | `0` |
+| `FILLER_TIMING` | `true` | Cancel filler once the tool result arrives. Queue the post-filler gap if its audio is still queued or playing. | `false` |
+
+## Test the phone pipeline locally
+
+1. Complete the database setup in Full setup.
+2. Generate a stream secret with `openssl rand -hex 32` and save it as `TWILIO_STREAM_TOKEN_SECRET` in your gitignored `.env`. Keep `PARLEY_RECORDINGS=local` and `PARLEY_SMS=fake`. The gateway and simulator read the same file.
+3. To use real providers, set `PARLEY_PROVIDERS=real` and configure the five voice-provider variables above, with `ANTHROPIC_MODEL` set to a Haiku model. The simulation uses voice API credits in real mode. For a free smoke test, use `PARLEY_PROVIDERS=fake`.
+4. Start the gateway and dashboard, then run the simulator from a second terminal.
+
+```zsh
+pnpm dev
+```
+
+```zsh
+pnpm phone:sim
+open http://127.0.0.1:3100/calls
+pnpm measure:m3 --mode real
+```
+
+`pnpm phone:sim` pins the calendar date to Wednesday 2026-12-09, so the gateway needs `PARLEY_BENCH=true` in `.env`. Pass `--calendar-date today` to use the real date instead.
+
+The simulator waits for the disclosure and greeting to play, streams `sim/audio/haircut-request.wav`, acknowledges playback marks, then prints the saved call's local URL. The clip was generated with macOS `say`. The call is listed as `phone`, with a masked synthetic caller number and an audio player on the call detail page. Use `--mode fake` for measurements after a fake run. Phone results go to `results/m3-phone-turns-TIMESTAMP.json`.
+
+Local WAV files are private to the user running the gateway and are gitignored. `RECORDINGS_DIR` is relative to the repo root unless set to an absolute path. To use S3-compatible storage, select `PARLEY_RECORDINGS=s3` and set `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY`. Both the gateway and the dashboard use this configuration. `MAX_CALL_SECONDS` defaults to 300 and includes the short goodbye.
+
+### Optional Twilio setup — needs a paid Twilio account
+
+No real phone call has been made and there is no hosted deployment, because both need a paid Twilio account. These steps require an owned, voice-capable number on a paid account. See [ADR 0004](adr/0004-phone-line-local.md).
+
+1. Download the Apple Silicon `cloudflared` binary using [Cloudflare's macOS instructions](https://developers.cloudflare.com/tunnel/downloads/). Start a quick tunnel to the local gateway and keep the terminal open.
+
+```zsh
+cloudflared tunnel --url http://localhost:8788
+```
+
+2. Set `PUBLIC_BASE_URL` in `.env` to the printed HTTPS origin. Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, and `TWILIO_STREAM_TOKEN_SECRET`. Keep `PARLEY_SMS=fake` and start or restart `pnpm dev`.
+3. Link the owned number to the new tunnel URL. The quick tunnel URL changes on restart.
+
+```zsh
+pnpm phone:link
+```
+
+4. Call the linked number and find the call and recording at `http://127.0.0.1:3100/calls`. Stop the quick tunnel after testing.
+
+## Run the simulator
+
+The quickest path is one command. It starts a bench gateway on port 18788 with `PARLEY_BENCH=true`, replays every scenario in fake mode, scores the run and stops the gateway:
+
+```zsh
+cd sim
+uv sync
+cd ..
+pnpm bench --run-id local-fake
+```
+
+Runs start the benchmark calendar at 10 AM on Wednesday 2026-12-09 in the tenant’s time zone. Set `PARLEY_CALENDAR_TIME` in HH:MM to pin another start time. The calendar advances with elapsed gateway time, while latency timings use the real clock. Use `--calendar-date YYYY-MM-DD` for another date or `--calendar-date today` for the real clock. Both results files record `calendar_date` and `calendar_time`.
+
+To drive a gateway you started yourself, start it with `PARLEY_PROVIDERS=fake`, `PARLEY_SMS=fake` and `PARLEY_BENCH=true`. Set `TWILIO_STREAM_TOKEN_SECRET` in the repo-root `.env` as described above. In another terminal, run:
+
+```zsh
+cd sim
+uv run parley-sim run --mode fake --scenarios all --run-id local-fake-2
+cd ..
+pnpm bench:report --run local-fake-2
+```
+
+The simulator writes `results/m4-sim-local-fake.json`, and the scorer joins recorded simulator CallSids to Postgres and writes `results/m4-bench-local-fake.json`. A nonpassing scenario makes scoring exit nonzero. Use a fresh run ID for each replay. Each call gets an isolated copy of the demo business data, with an occupied slot for the corresponding scenario.
+
+Real-provider runs use paid credits and are opt-in. After setting `PARLEY_PROVIDERS=real` and `PARLEY_BENCH=true` and restarting the gateway, run the simulator with `--mode real --max-calls N --run-id RUN_ID`. The hard cap is 40 and replays use committed caller WAVs in both modes. See the [simulator README](../sim/README.md) for scenario selection and optional caller clip generation.
+
+The [latency round](adr/0006-latency-round.md) adds stages for the turn decision, model dispatch, first text and TTS release. New reports include separate tool model and execution times and split turn latency by tool usage. Earlier reports still render with their original waterfall. [Latency round 2](adr/0008-latency-round-2.md) tags each turn as a templated or model answer. Reports add turn latency by path (templated, model after a tool, no tool) and the prompt cache hit rate; older reports render without them. The [variance round](adr/0009-real-run-variance.md) adds time to answer: from the end of the caller's speech to the first audio of the actual answer, not the filler or a "let me check" line. The report shows it overall and by path. It also scores "offered an alternative" from the tool-backed times the agent spoke, with the old wording match kept for older calls.
+
+To publish a real run, review and commit its JSON report before running:
+
+```zsh
+pnpm bench:md
+```
+
+This generates `BENCHMARKS.md` and a waterfall SVG for each committed real report. Fake runs stay local or in CI artifacts. See [ADR 0005](adr/0005-simulator-and-benchmarks.md).
+
+## Retention and deletion
+
+Each business keeps calls for `retention_days` (default 30). To see what would be purged, and then purge it:
+
+```
+pnpm retention:run --dry-run
+pnpm retention:run
+```
+
+The run deletes older calls with their transcripts, recordings (rows and files) and texts, and bookings that have already ended. Each business gets one audit row with the counts. Owners can also delete a single call from its page. See [docs/retention.md](retention.md). Recording consent is covered in [docs/consent.md](consent.md) (not legal advice).
+
+## Billing (Stripe test mode only)
+
+With the `STRIPE_*` variables empty (the default), billing uses a fake provider: **Billing → Upgrade to pro** opens a local fake checkout that marks the business as pro, with an audit row. To try Stripe's own test checkout, set `STRIPE_SECRET_KEY` to a test key (`sk_test_...`), `STRIPE_PRICE_ID_PRO` to a test price and, for the webhook at `/api/stripe/webhook`, `STRIPE_WEBHOOK_SECRET`. The web app refuses to start with a live key. Call minutes per month are shown on the Billing page and not sent to Stripe.
+
+## Load test (capacity)
+
+```
+pnpm load --run-id LOAD_RUN_ID
+```
+
+This starts a bench gateway with fake providers on port 18789 and drives synthetic phone callers over the Twilio media protocol in real time. It steps through 1, 5, 10, 20, 40, 60, 80 and 100 concurrent calls, three turns each, and writes `results/m6-load-LOAD_RUN_ID.json`. That file records:
+
+- calls completed and failed;
+- turn latency p50 and p95;
+- event-loop lag, CPU and memory per step;
+- your machine and the commit.
+
+Capacity is the highest step with no failed call, p95 within 250 ms of the 1-call step, and event-loop lag p99 at most 50 ms ([ADR 0011](adr/0011-pilot-hardening.md)). If every step passes, the result is a lower bound: the JSON sets `capacity_is_lower_bound: true` and `BENCHMARKS.md` says "at least N concurrent calls". Add higher steps (`--steps 1,50,100,150,200`) to find the actual limit.
+
+It measures the gateway alone, not provider rate limits or real telephony. A run id that already has a results file is refused before anything starts. `--steps 1,5,10` and `--turns 2` shorten the run. Commit the JSON from the machine that ran it, then run `pnpm bench:md` to fill the capacity section of [BENCHMARKS.md](../BENCHMARKS.md).
+
+The committed result is `load-m6`: **150 concurrent calls** on Apple M2 (8 cores, 8 GB), with fake providers. At 200 calls, turn latency p95 rose to 936 ms, over the 709 ms limit. This is the gateway alone on one machine, not provider rate limits or real telephony. `MAX_CONCURRENT_CALLS` stays 20.
+
+## Observability and status
+
+```
+pnpm obs:up
+open http://localhost:3300
+pnpm obs:down
+```
+
+- **The stack:** `pnpm obs:up` starts an OpenTelemetry collector (127.0.0.1:14317 and 14318), Prometheus (9091), Tempo (3201) and Grafana (3300), with a provisioned "Parley gateway" dashboard: turn latency by stage, active calls, failures, voicemails, transfers and drains.
+- **Exporting:** start the gateway with `OTEL_ENABLED=true` to export spans and metrics. They carry ids and stages only, never caller words or numbers.
+- **Stopping:** `pnpm obs:down` stops the four containers and leaves Postgres running.
+- **Status page:** `http://localhost:3100/status` is public, with no login. It shows whether the gateway is ready or draining, the active call count, and when the last bench and load reports were committed.
+- **Draining:** stopping the gateway (Ctrl+C or SIGTERM) drains it. New phone calls go to voicemail, browser sessions are refused, and active calls get `DRAIN_TIMEOUT_MS` (30 s) before a goodbye line. A second Ctrl+C exits at once.
+
+## Scripts
+
+| Command | What it does |
+| --- | --- |
+| `pnpm dev` | Runs the gateway and the web app together |
+| `pnpm check` | Biome lint and format check, typecheck, all TypeScript tests |
+| `pnpm test` | All TypeScript tests (DB tests need `pnpm db:up`) |
+| `pnpm build` | Production build of the web app |
+| `pnpm format` | Format and fix with Biome |
+| `pnpm db:up` / `pnpm db:down` | Start or stop Postgres in Docker |
+| `pnpm db:migrate` | Apply SQL migrations |
+| `pnpm db:seed` | Create the demo tenant, and the demo owner when `DEMO_OWNER_PASSWORD` is set (safe to repeat) |
+| `pnpm user:create --tenant TENANT_ID --email EMAIL --role owner` | Create a dashboard user; the password comes from stdin |
+| `pnpm retention:run [--dry-run]` | Purge calls older than each business's retention period |
+| `pnpm measure:m1` | Export stored agent timings for `--channel browser\|phone\|all` (default all) |
+| `pnpm measure:m3` | Export stored phone-channel timings |
+| `pnpm phone:sim` | Run a local Twilio media simulation with the speech fixture |
+| `pnpm phone:link` | Point an owned Twilio number at the configured webhook (paid account) |
+| `pnpm bench --run-id RUN_ID` | Start a bench gateway, replay all scenarios (fake by default) and score them |
+| `pnpm load --run-id RUN_ID` | Step synthetic phone callers up against a fake-provider gateway and record capacity |
+| `pnpm obs:up` / `pnpm obs:down` | Start or stop the local collector, Prometheus, Tempo and Grafana |
+| `pnpm bench:report --run RUN_ID` | Score a saved simulator run against Postgres |
+| `pnpm bench:md` | Regenerate benchmarks and charts from committed real reports |
+| `pnpm sim:voices --dry-run` | Count caller TTS characters needed for missing WAVs |
+
+## Ports
+
+Parley avoids common default ports so it can run beside other local stacks. It never binds 5432, 3000, 6379, 9090, 3200, 4317 or 4318.
+
+| Service | Host port |
+| --- | --- |
+| Postgres | 5433 |
+| Gateway | 8788 |
+| Web | 3100 |
+| Redis (reserved) | 6380 |
+| OTel collector (`pnpm obs:up`) | 14317, 14318 |
+| Grafana (`pnpm obs:up`) | 3300 |
+| Prometheus (`pnpm obs:up`) | 9091 |
+| Tempo (`pnpm obs:up`) | 3201 |
+| Bench gateway (`pnpm bench`) | 18788 |
+| Load gateway (`pnpm load`) | 18789 |
+
+## Repo layout
+
+| Path | What |
+| --- | --- |
+| `apps/gateway` | Fastify media gateway: voice sessions, tools, providers, measurement |
+| `apps/web` | Next.js app: `/talk` voice demo and the `/calls` and `/bookings` dashboard |
+| `packages/shared` | Wire protocol, tool input schemas, business config, time-zone helpers |
+| `packages/db` | Drizzle schema, SQL migrations, seed, dashboard queries |
+| `sim` | Python call simulator (`parley-sim`) |
+| `infra` | Docker Compose for local Postgres |
+| `results` | Raw benchmark JSON; every published number must have a file here |
+| `docs/adr` | Architecture decision records |

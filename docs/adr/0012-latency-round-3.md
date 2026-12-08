@@ -1,6 +1,6 @@
 # ADR 0012 — Time to first audio and time to answer
 
-Vijay approved this round after M6. The published real-06 baseline has 20/20 task success and 42 measured turns. Time to first audio was 2,256 ms p50 and 2,969 ms p95, above the 800 and 1,500 ms targets. Time to answer was 4,784 ms p50 and 7,326 ms p95. The 31 templated turns had medians of 2,397 ms to first audio and 4,800 ms to answer. They still wait for the first model round and tool before the template is available. [Committed real-06 report](../../results/m4-bench-real-06.json)
+Accepted. This round ran after M6. The published real-06 baseline has 20/20 task success and 42 measured turns. Time to first audio was 2,256 ms p50 and 2,969 ms p95, above the 800 and 1,500 ms targets. Time to answer was 4,784 ms p50 and 7,326 ms p95. The 31 templated turns had medians of 2,397 ms to first audio and 4,800 ms to answer. They still wait for the first model round and tool before the template is available. [Committed real-06 report](../../results/m4-bench-real-06.json)
 
 | Stage | real-06 p50 (ms) | real-06 p95 (ms) |
 | --- | ---: | ---: |
@@ -27,13 +27,13 @@ The benchmark preserves both latency definitions. Time to first audio includes a
 
 A pause after an apparently complete sentence can still be mistaken for an endpoint. A speech onset during the short timer restores the normal deadline measured from the last final, while a partial with words cancels that timer and incomplete scheduling or contact phrases retain the continuation window. Speculation can only run while listening with current history and without pending tools, and nothing can leave its buffer before the endpoint. Early tool execution can commit a valid tool before a subsequent interruption. Each complete tool-call ID runs once and its result is paired with the matching assistant block. A discarded request is stored with the next turn. If the call ends first, its timing stays on the call.
 
-Use the rollback values in the README to restore the M6 response behavior while keeping telemetry. The existing Claude Haiku 5.5 model accepts disabled thinking at high effort or below. Claude Sonnet 5.5 uses `between_tools` to skip up-front thinking. Models without an applicable setting keep their API default. An empty effort value still sends no effort. [Claude Messages effort](https://platform.claude.com/docs/en/build-with-claude/effort) and [thinking options by model](https://platform.claude.com/docs/en/build-with-claude/thinking)
+Use the rollback values in the [guide](../guide.md#latency-settings) to restore the M6 response behavior while keeping telemetry. The existing Claude Haiku 5.5 model accepts disabled thinking at high effort or below. Claude Sonnet 5.5 uses `between_tools` to skip up-front thinking. Models without an applicable setting keep their API default. An empty effort value still sends no effort. [Claude Messages effort](https://platform.claude.com/docs/en/build-with-claude/effort) and [thinking options by model](https://platform.claude.com/docs/en/build-with-claude/thinking)
 
 Tests and CI use fake providers. Development of this round used no provider credits.
 
 ## Outcome
 
-Vijay ran real-07 after the latency changes merged. Both reports used the same pinned calendar date. [real-06 report](../../results/m4-bench-real-06.json) · [real-07 report](../../results/m4-bench-real-07.json)
+real-07 ran after the latency changes merged. Both reports used the same pinned calendar date. [real-06 report](../../results/m4-bench-real-06.json) · [real-07 report](../../results/m4-bench-real-07.json)
 
 | Metric | real-06 | real-07 |
 | --- | ---: | ---: |
@@ -61,7 +61,7 @@ Real-08 measured these changes after merge. Only fakes were used in this fix rou
 
 ## Outcome after fixes (real-08)
 
-Vijay ran real-08 at `53f4b07`, after the fixes merged, with the calendar pinned to 2026-12-09 at 10:00 in the tenant’s time zone. [real-06 report](../../results/m4-bench-real-06.json) · [real-07 report](../../results/m4-bench-real-07.json) · [real-08 report](../../results/m4-bench-real-08.json)
+real-08 ran at `53f4b07`, after the fixes merged, with the calendar pinned to 2026-12-09 at 10:00 in the tenant’s time zone. [real-06 report](../../results/m4-bench-real-06.json) · [real-07 report](../../results/m4-bench-real-07.json) · [real-08 report](../../results/m4-bench-real-08.json)
 
 | Metric | real-06 | real-07 | real-08 |
 | --- | ---: | ---: | ---: |
@@ -75,7 +75,7 @@ Vijay ran real-08 at `53f4b07`, after the fixes merged, with the calendar pinned
 | `eot_to_llm_request` max | 19 ms | 22,125 ms | 10,274 ms |
 | Barge-in p50 | 1,082 ms | 1,249 ms | 1,380 ms |
 
-Time to first audio is the section 3 turn latency. Real-06 predates the answer waterfall, so it has no templated `answer_tts` value.
+Time to first audio is the turn latency defined in AGENTS.md. Real-06 predates the answer waterfall, so it has no templated `answer_tts` value.
 
 Goals met:
 
@@ -85,7 +85,7 @@ Goals met:
 
 Goals not met:
 
-- The section 3 turn latency goal is not met. Real-08 time to first audio p50 is 1,891 ms against the 800 ms goal, and p95 is 2,910 ms against the 1,500 ms goal.
+- The turn latency goal is not met. Real-08 time to first audio p50 is 1,891 ms against the 800 ms goal, and p95 is 2,910 ms against the 1,500 ms goal.
 - Real-07 keeps the lowest time to first audio p50 (1,586 ms), but it failed 3 of 20 scenarios.
 
 Open risks:

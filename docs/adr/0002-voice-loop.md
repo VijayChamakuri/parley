@@ -64,8 +64,6 @@ Changes:
 
 ## Revision 2: barge-in needs confirmed words
 
-This round is an approved deviation from the one-fix-round rule.
-
 **Problem.** In a real browser call with headphones, nearly every agent turn ended as `barge_in` while the caller was silent: the agent stopped mid-sentence on its own. Some measured barge-in latencies were only a millisecond, which points to stale or non-speech ASR events, not real interruptions. While the agent was audible, any of these stopped it:
 
 - Deepgram's `SpeechStarted`, which also fires on breaths, clicks and noise;
@@ -94,13 +92,13 @@ Agent audio goes through a bounded queue (750 frames, about 30 s). A frame is wr
 
 ## Timestamps
 
-All five timestamps from AGENTS.md section 3 are taken with `Date.now()` on the gateway and stored as `timestamptz(3)` on the agent turn:
+All five timestamps from the latency definitions in AGENTS.md are taken with `Date.now()` on the gateway and stored as `timestamptz(3)` on the agent turn:
 
 - `t_speech_end`: when the frame containing the caller's last speech arrived. The ASR reports the end of speech as an offset into the audio stream; the gateway keeps the receive time of each frame and maps the offset to the frame that contains it.
 - `t_asr_final`: when the end-of-turn event arrived with the final transcript.
 - `t_llm_first_token`: the first text delta.
 - `t_tts_first_byte`: the first TTS audio chunk.
-- **`t_playback_start`: when the first agent audio frame of the turn is written to the socket.** This follows the section 3 definition ("first agent audio byte sent"). It does not include network transit or the browser's 80 ms jitter buffer. The browser reports when audio actually starts with `playback.started`; the gateway accepts it and logs it at debug level but does not store it in M1.
+- **`t_playback_start`: when the first agent audio frame of the turn is written to the socket.** This follows the AGENTS.md definition ("first agent audio byte sent"). It does not include network transit or the browser's 80 ms jitter buffer. The browser reports when audio actually starts with `playback.started`; the gateway accepts it and logs it at debug level but does not store it in M1.
 
 Barge-in latency is `t_playback_stop - t_barge_in_start`: from the caller's speech onset, mapped to its frame's receive time, to `playback.stop` being sent. Both are stored on the interrupted agent turn. With Deepgram, onset detection happens inside Deepgram, so this number excludes Deepgram's own detection delay. That delay is part of what M4 will measure end to end.
 

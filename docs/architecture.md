@@ -1,6 +1,6 @@
 # Architecture
 
-This is the system as built on `main`. The blueprint it is compared with is section 2 of [AGENTS.md](../AGENTS.md). Dashed nodes are not built. Labels marked "(simulated)" run only locally. Labels marked "(addition)" are not in the blueprint.
+This is the system as built on `main`. The original design it is compared with is in the table below. Dashed nodes are not built. Labels marked "(simulated)" run only locally. Labels marked "(addition)" are not in the original design.
 
 ```mermaid
 flowchart TB
@@ -92,24 +92,24 @@ flowchart TB
   class phonesim,simulator,twiliows simulated
 ```
 
-## Blueprint vs built
+## Original design vs built
 
-| Component | Blueprint | Built | Why | ADR |
+| Component | Original design | Built | Why | ADR |
 | --- | --- | --- | --- | --- |
-| Telephony | Twilio Media Streams from the phone network | The same Media Streams protocol at `/twilio/voice` and `/twilio/media`, driven only by `pnpm phone:sim` and `parley-sim` over a local connection. No real call was made. | The Twilio trial account blocks Stream and has no owned number, and a paid upgrade was declined. A real call needs a paid Twilio account. | [0004](adr/0004-phone-line-local.md) |
-| LiveKit SIP | Named as a later telephony option | Not built | The Twilio Media Streams protocol covered the simulated phone path. | [0013](adr/0013-unbuilt-blueprint-items.md) |
+| Telephony | Twilio Media Streams from the phone network | The same Media Streams protocol at `/twilio/voice` and `/twilio/media`, driven only by `pnpm phone:sim` and `parley-sim` over a local connection. No real call was made. | The Twilio trial account blocks Stream and has no owned number; a real call needs a paid Twilio account. | [0004](adr/0004-phone-line-local.md) |
+| LiveKit SIP | Named as a later telephony option | Not built | The Twilio Media Streams protocol covered the simulated phone path. | [0013](adr/0013-unbuilt-design-items.md) |
 | Deploy | Fly.io | None. Everything runs on the Mac. | Fly.io deployment was out of scope; there was no deploy. | [0004](adr/0004-phone-line-local.md), [0011](adr/0011-pilot-hardening.md) |
-| TTS default | Cartesia first in the original blueprint; AGENTS section 2 now says Aura since ADR 0007 | Deepgram Aura by default (`TTS_PROVIDER=deepgram`, `aura-2-thalia-en`), Cartesia with `TTS_PROVIDER=cartesia` | Cartesia's free credits ran out, and the existing Deepgram credits cover Aura. | [0007](adr/0007-deepgram-aura-tts.md) |
+| TTS default | Cartesia first; Aura since ADR 0007 | Deepgram Aura by default (`TTS_PROVIDER=deepgram`, `aura-2-thalia-en`), Cartesia with `TTS_PROVIDER=cartesia` | Cartesia's free credits ran out, and the existing Deepgram credits cover Aura. | [0007](adr/0007-deepgram-aura-tts.md) |
 | Simulator callers | LLM-driven synthetic callers with personas, accents and background noise | 20 scripted JSON scenarios with committed caller clips, plus white, pink or babble noise mixed at runtime | Replays use the same clips across provider modes and make no caller-synthesis requests, so runs are comparable and cost nothing. | [0005](adr/0005-simulator-and-benchmarks.md) |
 | Recordings storage | S3-compatible storage with per-tenant retention | `@parley/recordings`: local files under `data/recordings` by default (`PARLEY_RECORDINGS=local`), S3-compatible storage with `PARLEY_RECORDINGS=s3`. Retention deletes both rows and files. | Local files keep the default at zero cost; the S3 path is opt-in. | [0004](adr/0004-phone-line-local.md), [0010](adr/0010-tenancy-and-compliance.md) |
-| Dashboard onboarding | Onboarding is listed in the dashboard | Not built. There is no sign-up or onboarding page; owners and staff are created with `pnpm user:create --tenant TENANT_ID --email EMAIL --role owner\|staff` (password on stdin), and there is no tenant-creation command: `pnpm db:seed` creates only the demo tenant. | A self-serve flow was outside the zero-spend portfolio scope; AGENTS.md lists "no sign-up, invitations or password reset" as a known limit. | [0013](adr/0013-unbuilt-blueprint-items.md) |
-| Stripe billing | Listed as later in the dashboard | Test mode only. `/billing` shows the plan, a checkout link and monthly call minutes; the fake billing provider is the default, Stripe accepts only `sk_test_` keys and refuses live keys, and usage is not reported to Stripe. Live billing is not built. | Zero-spend portfolio scope with no paying tenants. | [0010](adr/0010-tenancy-and-compliance.md), [0013](adr/0013-unbuilt-blueprint-items.md) |
-| CRM write tool | One of the tools | Not built | Booking data lives in Parley's own Postgres, and there was no CRM to write to within the zero-spend scope. | [0013](adr/0013-unbuilt-blueprint-items.md) |
-| faster-whisper, ElevenLabs, Piper | Listed as options: faster-whisper as a local ASR, ElevenLabs or Piper as later TTS | Not built. ASR is Deepgram or fake; TTS is Aura, Cartesia or fake. | The options were never needed. | [0013](adr/0013-unbuilt-blueprint-items.md) |
-| Redis | Listed as later in the original stack; today only a reserved port (6380) | Not built | Nothing needed it: the login rate limit is stored in Postgres, and scheduled retention takes a Postgres advisory lock. | [0013](adr/0013-unbuilt-blueprint-items.md) |
-| Playwright E2E | Listed as later in the original stack; section 4 asks for E2E tests that drive simulated calls in CI | No browser test harness. CI runs all scenarios through `parley-sim` against a fake gateway and scores them. | The simulated-call E2E requirement is met without a browser harness. | [0005](adr/0005-simulator-and-benchmarks.md), [0013](adr/0013-unbuilt-blueprint-items.md) |
-| Templated answers | Not in the blueprint | An unambiguous `check_availability` result, a closed day, or a successful booking text is spoken from a template, skipping the next model round (`TEMPLATED_AVAILABILITY`, default true) | The second model round was the largest remaining cost on availability turns. | [0008](adr/0008-latency-round-2.md) |
-| Speculative LLM and early tool start | Not in the blueprint | A model request can start at a complete-sounding final and stays buffered until the end of turn adopts it; a data tool starts when its tool block is complete | Overlap the model and tools with the end of the caller's turn. | [0012](adr/0012-latency-round-3.md) |
+| Dashboard onboarding | Onboarding is listed in the dashboard | Not built. There is no sign-up or onboarding page; owners and staff are created with `pnpm user:create --tenant TENANT_ID --email EMAIL --role owner\|staff` (password on stdin), and there is no tenant-creation command: `pnpm db:seed` creates only the demo tenant. | A self-serve flow was outside the zero-spend portfolio scope; AGENTS.md lists "no sign-up, invitations or password reset" as a known limit. | [0013](adr/0013-unbuilt-design-items.md) |
+| Stripe billing | Listed as later in the dashboard | Test mode only. `/billing` shows the plan, a checkout link and monthly call minutes; the fake billing provider is the default, Stripe accepts only `sk_test_` keys and refuses live keys, and usage is not reported to Stripe. Live billing is not built. | Zero-spend portfolio scope with no paying tenants. | [0010](adr/0010-tenancy-and-compliance.md), [0013](adr/0013-unbuilt-design-items.md) |
+| CRM write tool | One of the tools | Not built | Booking data lives in Parley's own Postgres, and there was no CRM to write to within the zero-spend scope. | [0013](adr/0013-unbuilt-design-items.md) |
+| faster-whisper, ElevenLabs, Piper | Listed as options: faster-whisper as a local ASR, ElevenLabs or Piper as later TTS | Not built. ASR is Deepgram or fake; TTS is Aura, Cartesia or fake. | The options were never needed. | [0013](adr/0013-unbuilt-design-items.md) |
+| Redis | Listed as later in the original stack; today only a reserved port (6380) | Not built | Nothing needed it: the login rate limit is stored in Postgres, and scheduled retention takes a Postgres advisory lock. | [0013](adr/0013-unbuilt-design-items.md) |
+| Playwright E2E | Listed as later in the original stack; the quality bar asks for E2E tests that drive simulated calls in CI | No browser test harness. CI runs all scenarios through `parley-sim` against a fake gateway and scores them. | The simulated-call E2E requirement is met without a browser harness. | [0005](adr/0005-simulator-and-benchmarks.md), [0013](adr/0013-unbuilt-design-items.md) |
+| Templated answers | Not in the original design | An unambiguous `check_availability` result, a closed day, or a successful booking text is spoken from a template, skipping the next model round (`TEMPLATED_AVAILABILITY`, default true) | The second model round was the largest remaining cost on availability turns. | [0008](adr/0008-latency-round-2.md) |
+| Speculative LLM and early tool start | Not in the original design | A model request can start at a complete-sounding final and stays buffered until the end of turn adopts it; a data tool starts when its tool block is complete | Overlap the model and tools with the end of the caller's turn. | [0012](adr/0012-latency-round-3.md) |
 
 ## Where each piece lives
 

@@ -1,10 +1,10 @@
 # ADR 0007 — Deepgram Aura as the default voice
 
-Accepted as a roadmap deviation approved by Vijay.
+Accepted.
 
 ## Why
 
-The month's Cartesia free credits are used up, so real-mode calls cannot synthesize speech with Cartesia until they renew. Parley already uses Deepgram for speech recognition, and the owner's existing Deepgram free credits cover Aura text-to-speech. Switching the agent's voice to Aura keeps real mode working at zero spend:
+The month's Cartesia free credits are used up, so real-mode calls cannot synthesize speech with Cartesia until they renew. Parley already uses Deepgram for speech recognition, and the existing Deepgram free credits cover Aura text-to-speech. Switching the agent's voice to Aura keeps real mode working at zero spend:
 
 - no paid plan;
 - no new provider account;

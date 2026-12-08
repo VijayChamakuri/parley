@@ -1,6 +1,6 @@
 # ADR 0008 — Latency round 2: answer common tool results without a second model round
 
-Accepted as a roadmap deviation approved by Vijay before M5. It uses the same providers and models at zero spend: no paid plans, no new providers, no model changes.
+Accepted. This round ran before M5 and uses the same providers and models at zero spend: no paid plans, no new providers, no model changes.
 
 ## Why
 
@@ -28,7 +28,7 @@ The diagnosis comes from the local Postgres rows of the real-04 calls (`calls.ch
 - **Tools:** `book_appointment` returned `ok: false` with `invalid_phone`. The agent correctly asked the caller to repeat the number. The script has no further caller turn, so the call ended with `no_booking`. The scorer reported `wrong_outcome` and `booking_missing`, which is correct.
 - **Cause:** the babble background mixes the first three other clips by file name. One of them is `01-haircut-specific-2.wav`: "My name is Sam Reed, and my number is 317-555-0101." With its seeded offset, that voice runs about 1.3 s ahead of the caller through the same sentence, so it recites "three one seven, five five five" while the caller says the same digits. The recognizer picked up one of the competing "five"s. A second talker reading a nearly identical phone number over the caller is not background chatter: no recognizer can tell which talker said which digit, and the gateway is right to refuse a number with 11 digits rather than guess which one to drop.
 - **Fix:** babble is now built only from clips with no digits in their script line (the request lines), so background talkers no longer recite phone numbers. No WAV changes; the white and pink noise scenarios are unchanged. A regression test checks that no babble voice's line contains a digit; it fails on the old selection. Scenario 19's audio therefore differs from real-04, so its per-scenario latency is not comparable across that change.
-- **Judgment call for review:** this changes the simulator's noise, not the gateway. The scorer is not wrong, and the agent's behavior was correct. The simulator's construction made the expected booking impossible. Vijay should confirm this is the intended meaning of "background speech".
+- **Simulator, not gateway:** this changes the simulator's noise, not the gateway. The scorer is not wrong, and the agent's behavior was correct. The simulator's construction made the expected booking impossible. Background speech here means other talkers who do not recite digits over the caller.
 
 ## Changes and hypotheses
 

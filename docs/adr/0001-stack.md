@@ -4,7 +4,7 @@ Status: accepted (M0)
 
 ## Context
 
-Parley needs a low-latency media gateway that streams audio, talks to several streaming providers at once and cancels work quickly on barge-in. It also needs a dashboard, a database and an evaluation harness that can drive many synthetic calls. One person builds it, mostly with coding agents, on an Apple Silicon Mac that already runs other Docker stacks.
+Parley needs a low-latency media gateway that streams audio, talks to several streaming providers at once and cancels work quickly on barge-in. It also needs a dashboard, a database and an evaluation harness that can drive many synthetic calls. It is developed on an Apple Silicon Mac that already runs other Docker stacks.
 
 ## Decisions
 
@@ -49,4 +49,4 @@ Postgres binds only to 127.0.0.1. The gateway binds to 127.0.0.1 by default (`GA
 
 - Two language toolchains (Node and Python) in CI and on the Mac; both are installed without Homebrew (corepack and uv).
 - Provider SDK choices stay in TypeScript; anything the simulator needs is reached over the gateway's network API.
-- Gateway port: the default moved from 8787 to 8788 during M2, because another Docker stack on the owner's Mac already publishes 8787. `GATEWAY_PORT` still overrides it (with `NEXT_PUBLIC_GATEWAY_URL` and `PARLEY_GATEWAY_URL` pointing at the same port).
+- Gateway port: the default moved from 8787 to 8788 during M2, because 8787 is commonly taken by other local Docker stacks. `GATEWAY_PORT` still overrides it (with `NEXT_PUBLIC_GATEWAY_URL` and `PARLEY_GATEWAY_URL` pointing at the same port).

@@ -91,7 +91,7 @@ The server-side refusal fallback is still not enabled, as in M1: the model is ch
 - **`FakeSms`** (`PARLEY_SMS=fake`, the default, and the only one tests and CI use) sends nothing.
 - **`TwilioSms`** posts to Twilio's REST API with `fetch`, so there is no new dependency. It is used only with `PARLEY_SMS=twilio`. Config then requires `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_PHONE_NUMBER`, and fails fast naming any missing one without printing values. Its tests inject `fetch`, so no network is used.
 
-Either way, the tool records the message in `sms_messages`, and the dashboard labels fake texts "not actually sent". No real SMS has been sent; that waits for the owner's written OK.
+Either way, the tool records the message in `sms_messages`, and the dashboard labels fake texts "not actually sent". No real SMS has been sent; real texts cost money and stay opt-in.
 
 ## Call outcome
 
