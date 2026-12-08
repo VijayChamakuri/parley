@@ -1,10 +1,10 @@
-# ADR 0013: Unbuilt blueprint items
+# ADR 0013: Unbuilt original design items
 
 Status: Accepted, 2026-12-06.
 
 ## Context
 
-M6 was the last roadmap milestone. The blueprint in section 2 of [AGENTS.md](../../AGENTS.md) names some items that were never built. This ADR records them, so the gap is a decision rather than an omission. [docs/architecture.md](../architecture.md) compares the full blueprint with what was built.
+M6 was the last roadmap milestone. The original design names some items that were never built. This ADR records them, so the gap is a decision rather than an omission. [docs/architecture.md](../architecture.md) compares the full original design with what was built.
 
 ## Decision
 
@@ -17,7 +17,7 @@ These items are not built:
 - **faster-whisper.** It was listed as a local ASR option. Deepgram in real mode and the deterministic fake ASR covered every need.
 - **ElevenLabs and Piper.** They were listed as later TTS options. Deepgram Aura (the default since [ADR 0007](0007-deepgram-aura-tts.md)), Cartesia and the fake TTS covered every need.
 - **Redis.** Listed as later in the original stack; today only a reserved port (6380). Nothing needed it: the login rate limit is stored in Postgres, and scheduled retention takes a Postgres advisory lock.
-- **Playwright E2E.** Listed as later in the original stack. No browser test harness was added. The blueprint's E2E requirement, tests that drive simulated calls in CI, is met by `parley-sim` replaying every scenario against a fake gateway ([ADR 0005](0005-simulator-and-benchmarks.md)).
+- **Playwright E2E.** Listed as later in the original stack. No browser test harness was added. The original design's E2E requirement, tests that drive simulated calls in CI, is met by `parley-sim` replaying every scenario against a fake gateway ([ADR 0005](0005-simulator-and-benchmarks.md)).
 
 ## Consequences
 

@@ -4,7 +4,7 @@ Accepted for M3.
 
 ## Scope
 
-Parley adds Twilio bidirectional Media Streams to the existing receptionist pipeline. Vijay's trial account blocks Stream and has no owned number, and he declined a paid upgrade. M3 uses a local media simulation for acceptance. A real phone call and Fly.io deployment are out of scope for this milestone. A real call needs a paid Twilio account. The paid-account setup stays documented with a temporary Cloudflare quick tunnel into the Mac. M3 requires no Twilio spend or public deployment.
+Parley adds Twilio bidirectional Media Streams to the existing receptionist pipeline. The Twilio trial account blocks Stream and has no owned number, and a real call needs a paid account, so M3 uses a local media simulation for acceptance. A real phone call and Fly.io deployment are out of scope for this milestone. A real call needs a paid Twilio account. The paid-account setup stays documented with a temporary Cloudflare quick tunnel into the Mac. M3 requires no Twilio spend or public deployment.
 
 M3 acceptance is a local `pnpm phone:sim` with Deepgram, Anthropic Haiku, and Cartesia. The synthetic caller asks for an appointment. Its reply, transcript, and recording appear under a phone-channel call in the dashboard. CI runs the same transport with fakes.
 
