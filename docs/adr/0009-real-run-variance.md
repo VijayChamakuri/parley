@@ -1,6 +1,6 @@
 # ADR 0009 — Close out real-run variance before real-06
 
-Accepted as a roadmap deviation approved by Vijay before M5. real-06 is the last real run before M5, so this round fixes every known cause of a failed or wobbly real call, not only the three real-05 failures. Everything here was built and verified with fakes at zero spend; no real provider was called. Each change below says how real-06 measures it. This ADR states no latency numbers: those belong to committed real runs.
+Accepted. This round ran before M5. real-06 is the last real run before M5, so this round fixes every known cause of a failed or wobbly real call, not only the three real-05 failures. Everything here was built and verified with fakes at zero spend; no real provider was called. Each change below says how real-06 measures it. This ADR states no latency numbers: those belong to committed real runs.
 
 ## Audit of real-04 and real-05
 
@@ -61,7 +61,7 @@ According to Anthropic's migration notes for that API version, a Messages reques
 
 **Change.** No `LLM_TEMPERATURE` setting: it could only make every request fail. Every request keeps the API default.
 
-The exact API error text was not captured, because capturing it needs a paid request and this round is zero spend. If Vijay wants it on record, one minimal request during real-06 would show it.
+The exact API error text was not captured, because capturing it needs a paid request and this round is zero spend. One minimal request during a real run would show it.
 
 Determinism on this API comes from the prompt and the gateway's own templates (changes 4 to 6), not from sampling.
 
@@ -102,7 +102,7 @@ Determinism on this API comes from the prompt and the gateway's own templates (c
 **real-06.**
 - Run with `LOG_ASR_SEGMENTS=true` and read the "asr segment" and "asr words lost" log lines for 15-pause-time.
 - If Deepgram's interim had the word, a recovery from interims becomes a data-backed next step.
-- If Deepgram never returned the word, a word-hinting option or a changed endpoint is the next candidate (any spend first needs Vijay's OK).
+- If Deepgram never returned the word, a word-hinting option or a changed endpoint is the next candidate (any spend needs a cost estimate first).
 
 ### 3. Booking rules in the prompt, classes (b), (c), (d) and (e)
 
@@ -246,7 +246,7 @@ The other two calls had the same gap: "ten" at 7.83 s with the final starting at
 - **Alignment:** the words must be one contiguous run in the latest interim, and the interim word right after that run must match the final's first word by normalized text; otherwise none are recovered and the stream warns "asr words lost before final" with the count, so a corrected and re-timed word (interim "for", final "four") is not put back as a duplicate.
 - **Cap:** at most 3 words. If more qualify, none are recovered and the stream warns "asr words lost before final" with the count.
 - **Logs:** "asr recovered words" at info with the count only. The words go to debug only with `LOG_ASR_SEGMENTS=true`.
-- **Upper bound on the word's start, not its end.** The brief bounded the recovered word's end by the final's first word start plus 0.05 s. In the logged call 1, "ten" ends at 8.03 s in the interim, after the final's "in" starts at 7.87 s, because Deepgram re-times words between interim and final. An end bound would recover nothing in that call, so the bound is that the word starts before the final's first word.
+- **Upper bound on the word's start, not its end.** The first design bounded the recovered word's end by the final's first word start plus 0.05 s. In the logged call 1, "ten" ends at 8.03 s in the interim, after the final's "in" starts at 7.87 s, because Deepgram re-times words between interim and final. An end bound would recover nothing in that call, so the bound is that the word starts before the final's first word.
 
 **Detector:**
 - **New window:** interim words between the previous final and the new final's first word. It warns "asr words lost before final" with a count when recovery is off or the words exceed the cap.

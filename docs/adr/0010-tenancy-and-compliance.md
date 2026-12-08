@@ -133,4 +133,4 @@ Table-driven tests cover false positives: times, prices, dates, UUIDs, Luhn-inva
 - **Unknown dialled numbers:** a phone call to a number no tenant owns falls back to the demo tenant and logs a warning. A pilot deployment should reject it instead (M6).
 - **Audit log:** it has no retention limit of its own.
 - **No users UI:** there is no in-dashboard user management or password reset; use `pnpm user:create`.
-- **Latency:** this round changes nothing. AGENTS.md lists it as an open risk.
+- **Latency:** this round changes nothing. It remains an open risk ([ADR 0012](0012-latency-round-3.md)).
