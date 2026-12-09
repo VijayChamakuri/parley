@@ -1,65 +1,57 @@
 # Parley
 
-Parley is a real-time AI voice receptionist for small service businesses: it answers a caller, checks availability and books appointments over voice, and stops talking when the caller interrupts. It was built and benchmarked end to end at zero cost, with fake providers by default, a scripted caller simulator, and every published number backed by a committed results file.
+Parley is a real-time voice receptionist that answers callers, checks availability, books appointments and stops speaking when interrupted. It completed 20/20 scripted scenarios on real providers and handled 150 concurrent simulated calls on fake providers with 0 failures and 508 ms p95 turn latency. Parley was built at zero cost with fake providers by default, and every measured number comes from a committed results file.
 
 ## Results
 
-| Metric | Value | Source |
+| Metric | Value | Run |
 | --- | --- | --- |
-| Task success, real-08 | 20/20 scripted scenarios | [results/m4-bench-real-08.json](results/m4-bench-real-08.json) |
-| Time to first audio p50 / p95, real-08 | 1891 ms / 2910 ms (n = 42) | [results/m4-bench-real-08.json](results/m4-bench-real-08.json) |
-| Time to answer p50 / p95, real-08 | 2454 ms / 10226 ms (n = 42) | [results/m4-bench-real-08.json](results/m4-bench-real-08.json) |
-| Barge-in latency p50, real-08 | 1380 ms (n = 4) | [results/m4-bench-real-08.json](results/m4-bench-real-08.json) |
-| Capacity, load-m6 | 150 concurrent simulated calls on Apple M2, fake providers | [results/m6-load-load-m6.json](results/m6-load-load-m6.json) |
-| Turn latency p95 at 150 calls, load-m6 | 508 ms | [results/m6-load-load-m6.json](results/m6-load-load-m6.json) |
-| Failed calls at 150 calls, load-m6 | 0 of 150 | [results/m6-load-load-m6.json](results/m6-load-load-m6.json) |
+| Task success | 20/20 scripted scenarios | real-08 |
+| Time to first audio, p50 / p95 | 1891 ms / 2910 ms (n = 42) | real-08 |
+| Time to answer, p50 / p95 | 2454 ms / 10226 ms (n = 42) | real-08 |
+| Barge-in latency, p50 | 1380 ms (n = 4) | real-08 |
+| Capacity | 150 concurrent simulated calls on Apple M2, fake providers | load-m6 |
+| Turn latency, p95 at 150 calls | 508 ms | load-m6 |
+| Failed calls at 150 calls | 0 of 150 | load-m6 |
 
-The latency goals (p50 800 ms, p95 1500 ms) are not met; see [ADR 0012](docs/adr/0012-latency-round-3.md#outcome-after-fixes-real-08).
+Time to first audio missed both latency goals (p50 800 ms and p95 1500 ms). [ADR 0012](docs/adr/0012-latency-round-3.md#outcome-after-fixes-real-08)
 
-Real-08 used Deepgram ASR, Anthropic Claude Haiku 5.5 and Deepgram Aura TTS against simulated callers over the local phone transport. Time to first audio is caller speech end to the first agent audio frame sent (a reply or a filler line); time to answer ends at the actual answer's audio. All runs are in [BENCHMARKS.md](BENCHMARKS.md).
+Real-08 used Deepgram ASR, Anthropic Claude Haiku 5.5 and Deepgram Aura TTS with simulated callers on the local phone transport. Both timings start when the caller finishes speaking: time to first audio includes a filler line, while time to answer ends when the gateway sends the first audio frame of the actual answer.
 
-## How it works
+Source files: [real-08][real] · [load-m6][load] · [All benchmark runs](BENCHMARKS.md)
+
+## Architecture
 
 ```mermaid
 flowchart LR
-  caller["Caller audio: browser /talk or local Twilio Media Streams sim"] --> gw["Gateway, Fastify"]
-  gw --> asr["Deepgram nova-3 streaming ASR"]
+  caller["Browser or phone simulator"] --> gw["Fastify gateway"]
+  gw --> asr["Deepgram nova-3 ASR"]
   asr --> eot["End-of-turn gate"]
-  eot --> llm["Anthropic Claude Haiku with tools: check_availability, book_appointment, transfer_to_human, leave_voicemail"]
-  llm --> answer{"Templated answer or model text"}
+  eot --> llm["Claude Haiku"]
+  llm --> answer{"Template or model text"}
   answer --> tts["Deepgram Aura TTS"]
   tts --> out["Caller"]
   gw --- pg[("Postgres with row-level security")]
-  pg --- dash["Dashboard, Next.js"]
+  pg --- dash["Next.js dashboard"]
   gw -.-> otel["OpenTelemetry"]
 ```
 
-For the full system and how it differs from the original design, see [docs/architecture.md](docs/architecture.md).
+The model can call `check_availability`, `book_appointment`, `transfer_to_human` and `leave_voicemail`. [Architecture](docs/architecture.md)
 
-What is hard about it:
+## How it works
 
-- **Turn taking.** The gateway must decide when the caller has finished without cutting off a pause, and stop playback when the caller talks over it without stopping on noise or stale events. Barge-in needs confirmed words, and an end-of-turn gate holds incomplete phrases such as a half-spoken phone number. See [ADR 0002](docs/adr/0002-voice-loop.md) and [ADR 0012](docs/adr/0012-latency-round-3.md).
-- **Overlapping the model with the caller.** A model request can start speculatively at a complete-sounding final and stay buffered until the turn is confirmed, and a tool starts as soon as its block is complete. See [ADR 0012](docs/adr/0012-latency-round-3.md).
-- **Templated availability answers.** An unambiguous availability result is spoken as a deterministic sentence, skipping a second model round. See [ADR 0008](docs/adr/0008-latency-round-2.md).
-- **Measuring it honestly.** Every turn stores its timestamps, and a Python simulator replays 20 scripted callers with pauses, noise and interruptions over the phone protocol; reports and charts are generated only from committed JSON. See [ADR 0005](docs/adr/0005-simulator-and-benchmarks.md).
-- **Multi-tenant data.** Postgres row-level security is forced on every tenant table and the app role cannot bypass it, with PII masking, an audit log, retention and a recording disclosure. See [ADR 0010](docs/adr/0010-tenancy-and-compliance.md).
-- **Pilot hardening.** Provider drops reconnect or fall back to a spoken line and voicemail, a restart drains active calls, and a capacity cap sends overflow to voicemail. See [ADR 0011](docs/adr/0011-pilot-hardening.md).
-
-## Limitations
-
-- **No real phone call was made.** Calls are simulated over the Media Streams protocol because the Twilio trial blocks Stream and has no owned number; a real call needs a paid account. The Twilio transfer is unit-tested only. ([ADR 0004](docs/adr/0004-phone-line-local.md), [ADR 0011](docs/adr/0011-pilot-hardening.md))
-- **No hosted deployment.** There was no deploy, and there is no hosted status page, alerting or paging. ([ADR 0011](docs/adr/0011-pilot-hardening.md))
-- **Latency goals are not met.** Real-08 time to first audio p50 is 1891 ms against the 800 ms goal, and p95 is 2910 ms against the 1500 ms goal. ([ADR 0012](docs/adr/0012-latency-round-3.md#outcome-after-fixes-real-08))
-- **Barge-in is slow.** Real-08 barge-in p50 is 1380 ms (n = 4), slower than real-06's 1082 ms and far above the 200 ms goal. ([ADR 0012](docs/adr/0012-latency-round-3.md#outcome-after-fixes-real-08))
-- **Answer latency tail.** Real-08 time to answer p95 is 10226 ms and the maximum is 22322 ms. ([ADR 0012](docs/adr/0012-latency-round-3.md#outcome-after-fixes-real-08))
-- **Fake SMS and Stripe test mode only.** Texts are recorded, not sent, and billing refuses any key that is not a Stripe test key. ([ADR 0003](docs/adr/0003-tools-and-bookings.md), [ADR 0010](docs/adr/0010-tenancy-and-compliance.md))
-- **Capacity was measured with fake providers only.** It says nothing about provider rate limits, provider latency, network or real telephony, so `MAX_CONCURRENT_CALLS` stays 20. ([ADR 0011](docs/adr/0011-pilot-hardening.md))
+- **Turn taking.** The gateway waits on incomplete phrases such as a partial phone number and stops playback when it detects confirmed words during an interruption. [ADR 0002](docs/adr/0002-voice-loop.md) · [ADR 0012](docs/adr/0012-latency-round-3.md)
+- **Overlapping the model with the caller.** When a phrase sounds complete, the gateway can start a model request and buffer its output until the turn is confirmed. Each tool can run as soon as its arguments arrive in full. [ADR 0012](docs/adr/0012-latency-round-3.md)
+- **Templated answers.** The gateway speaks an unambiguous availability result from a template, saving a second model request. [ADR 0008](docs/adr/0008-latency-round-2.md)
+- **Measuring turns.** The simulator replays callers with pauses, noise and interruptions over the phone protocol, and the scorer joins each call to its stored timestamps. [ADR 0005](docs/adr/0005-simulator-and-benchmarks.md)
+- **Multi-tenant data.** Postgres enforces row-level security for the app role on every tenant table. The service masks personal data, records an audit log, enforces retention and plays a recording disclosure. [ADR 0010](docs/adr/0010-tenancy-and-compliance.md)
+- **Pilot hardening.** On a provider disconnect, the gateway reconnects or plays a fallback line and offers voicemail. It drains active calls on restart and routes overflow to voicemail. [ADR 0011](docs/adr/0011-pilot-hardening.md)
 
 ## Quick start
 
 Needs Docker Desktop, Node.js 22 or newer with corepack, and [uv](https://docs.astral.sh/uv/) for the simulator. From the repo root:
 
-```
+```sh
 cp -n .env.example .env
 corepack enable
 pnpm install
@@ -71,9 +63,48 @@ pnpm dev
 
 Set `DEMO_OWNER_PASSWORD` (12 characters or more) in `.env` before `pnpm db:seed` to create the demo login `owner@demo-barbershop.test`. Then open `http://127.0.0.1:3100`, log in and try the voice demo at `/talk`. Everything runs on deterministic fake providers by default, at no cost. To stream a synthetic phone call through the gateway, set `TWILIO_STREAM_TOKEN_SECRET` and `PARLEY_BENCH=true` in `.env`, restart `pnpm dev`, and in a second terminal run:
 
-```
+```sh
 pnpm phone:sim
 ```
+
+## Reproduce
+
+For real-08, start the gateway on port 18788 with `PARLEY_BENCH=true`, `PARLEY_PROVIDERS=real`, and Deepgram and Anthropic keys. Real providers cost money. Run these commands from the repository root with fresh run IDs to preserve the published files. [Provider and simulator setup](docs/guide.md#run-the-simulator)
+
+```sh
+(cd sim && GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-08-replay --max-calls 20 --calendar-date 2026-12-09)
+pnpm bench:report --run real-08-replay
+```
+
+The load test starts its own gateway and uses free fake providers.
+
+```sh
+pnpm load --run-id load-m6-replay --steps 1,25,50,100,150,200,300
+```
+
+## Status
+
+| Milestone | What it added | Result file |
+| --- | --- | --- |
+| M0 | Workspace, gateway, dashboard and local database | — |
+| M1 | Browser voice loop and interruption handling | — |
+| M2 | Availability, booking and simulated SMS | — |
+| M3 | Local phone transport and stereo recordings | — |
+| M4 | Scripted caller simulator and latency reports | [Real-provider report][real] |
+| M5 | Tenant isolation, retention, audit log and test billing | — |
+| M6 | Transfer, voicemail, graceful drain and capacity testing | [Load report][load] |
+
+[Release notes for v0.1.0](docs/release-notes-v0.1.0.md)
+
+## Limits
+
+- **No real phone call was made** because the Twilio trial blocked Media Streams and had no owned number, so phone traffic was simulated locally and transfer was tested only in unit tests. [ADR 0004](docs/adr/0004-phone-line-local.md) · [ADR 0011](docs/adr/0011-pilot-hardening.md)
+- The project has no hosted deployment, public status page, alerting or paging. [ADR 0011](docs/adr/0011-pilot-hardening.md)
+- Real-08 missed both first-audio goals, measuring 1891 ms at p50 and 2910 ms at p95. [ADR 0012](docs/adr/0012-latency-round-3.md#outcome-after-fixes-real-08)
+- Barge-in p50 rose from 1082 ms in real-06 to 1380 ms in real-08 (n = 4), above the 200 ms goal. [ADR 0012](docs/adr/0012-latency-round-3.md#outcome-after-fixes-real-08)
+- Real-08 time to answer reached 10226 ms at p95 and 22322 ms at maximum. [ADR 0012](docs/adr/0012-latency-round-3.md#outcome-after-fixes-real-08)
+- SMS confirmations are stored locally and billing accepts only Stripe test keys. [ADR 0003](docs/adr/0003-tools-and-bookings.md) · [ADR 0010](docs/adr/0010-tenancy-and-compliance.md)
+- The fake-provider load test excludes provider rate limits, network latency and real telephony, so the default concurrency cap stays at 20. [ADR 0011](docs/adr/0011-pilot-hardening.md)
 
 ## Docs
 
@@ -87,3 +118,6 @@ pnpm phone:sim
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+[real]: results/m4-bench-real-08.json
+[load]: results/m6-load-load-m6.json
