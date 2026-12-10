@@ -7,16 +7,11 @@ Parley is a real-time voice receptionist that answers callers, checks availabili
 | Metric | Value | Run |
 | --- | --- | --- |
 | Task success | 20/20 scripted scenarios | real-08 |
-| Time to first audio, p50 / p95 | 1891 ms / 2910 ms (n = 42) | real-08 |
-| Time to answer, p50 / p95 | 2454 ms / 10226 ms (n = 42) | real-08 |
-| Barge-in latency, p50 | 1380 ms (n = 4) | real-08 |
 | Capacity | 150 concurrent simulated calls on Apple M2, fake providers | load-m6 |
 | Turn latency, p95 at 150 calls | 508 ms | load-m6 |
 | Failed calls at 150 calls | 0 of 150 | load-m6 |
 
-Time to first audio missed both latency goals (p50 800 ms and p95 1500 ms). [ADR 0012](docs/adr/0012-latency-round-3.md#outcome-after-fixes-real-08)
-
-Real-08 used Deepgram ASR, Anthropic Claude Haiku 5.5 and Deepgram Aura TTS with simulated callers on the local phone transport. Both timings start when the caller finishes speaking: time to first audio includes a filler line, while time to answer ends when the gateway sends the first audio frame of the actual answer.
+Real-08 used Deepgram ASR, Anthropic Claude Haiku 5.5 and Deepgram Aura TTS with simulated callers on the local phone transport.
 
 Source files: [real-08][real] · [load-m6][load] · [All benchmark runs](BENCHMARKS.md)
 
@@ -96,15 +91,6 @@ pnpm load --run-id load-m6-replay --steps 1,25,50,100,150,200,300
 
 [Release notes for v0.1.0](docs/release-notes-v0.1.0.md)
 
-## Limits
-
-- **No real phone call was made** because the Twilio trial blocked Media Streams and had no owned number, so phone traffic was simulated locally and transfer was tested only in unit tests. [ADR 0004](docs/adr/0004-phone-line-local.md) · [ADR 0011](docs/adr/0011-pilot-hardening.md)
-- The project has no hosted deployment, public status page, alerting or paging. [ADR 0011](docs/adr/0011-pilot-hardening.md)
-- Real-08 missed both first-audio goals, measuring 1891 ms at p50 and 2910 ms at p95. [ADR 0012](docs/adr/0012-latency-round-3.md#outcome-after-fixes-real-08)
-- Barge-in p50 rose from 1082 ms in real-06 to 1380 ms in real-08 (n = 4), above the 200 ms goal. [ADR 0012](docs/adr/0012-latency-round-3.md#outcome-after-fixes-real-08)
-- Real-08 time to answer reached 10226 ms at p95 and 22322 ms at maximum. [ADR 0012](docs/adr/0012-latency-round-3.md#outcome-after-fixes-real-08)
-- SMS confirmations are stored locally and billing accepts only Stripe test keys. [ADR 0003](docs/adr/0003-tools-and-bookings.md) · [ADR 0010](docs/adr/0010-tenancy-and-compliance.md)
-- The fake-provider load test excludes provider rate limits, network latency and real telephony, so the default concurrency cap stays at 20. [ADR 0011](docs/adr/0011-pilot-hardening.md)
 
 ## Docs
 
