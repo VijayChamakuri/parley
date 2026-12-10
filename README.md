@@ -99,7 +99,7 @@ pnpm load --run-id load-m6-replay --steps 1,25,50,100,150,200,300
 - [docs/adr](docs/adr): architecture decision records
 - [BENCHMARKS.md](BENCHMARKS.md): every benchmark run
 - [CHANGELOG.md](CHANGELOG.md) and [release notes for v0.1.0](docs/release-notes-v0.1.0.md)
-- [AGENTS.md](AGENTS.md): contributor guide
+- [CONTRIBUTING.md](CONTRIBUTING.md): contributor guide
 
 ## License
 

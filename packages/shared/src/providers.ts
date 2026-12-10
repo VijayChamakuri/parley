@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-// Provider names from AGENTS.md section 2. "fake" is the deterministic,
+// Provider names from CONTRIBUTING.md section 2. "fake" is the deterministic,
 // zero-cost implementation and the default everywhere.
 
 export const PROVIDER_MODES = ["fake", "real"] as const;

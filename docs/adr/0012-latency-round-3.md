@@ -75,7 +75,7 @@ real-08 ran at `53f4b07`, after the fixes merged, with the calendar pinned to 20
 | `eot_to_llm_request` max | 19 ms | 22,125 ms | 10,274 ms |
 | Barge-in p50 | 1,082 ms | 1,249 ms | 1,380 ms |
 
-Time to first audio is the turn latency defined in AGENTS.md. Real-06 predates the answer waterfall, so it has no templated `answer_tts` value.
+Time to first audio is the turn latency defined in CONTRIBUTING.md. Real-06 predates the answer waterfall, so it has no templated `answer_tts` value.
 
 Goals met:
 

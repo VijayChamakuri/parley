@@ -3,7 +3,7 @@
 #
 # Profile "observability" (M6, ADR 0011; pnpm obs:up / pnpm obs:down): an
 # OpenTelemetry collector, Prometheus, Tempo and Grafana on the reserved host
-# ports of AGENTS.md section 8, bound to 127.0.0.1, images pinned by digest.
+# ports of CONTRIBUTING.md section 8, bound to 127.0.0.1, images pinned by digest.
 name: parley
 
 services:

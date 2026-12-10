@@ -12,8 +12,8 @@ These items are not built:
 
 - **LiveKit SIP.** It was named as a later telephony option; the Twilio Media Streams protocol covered the simulated phone path.
 - **Dashboard onboarding.** There is no sign-up or onboarding page: owners and staff are created with `pnpm user:create`, and `pnpm db:seed` creates only the demo tenant.
-- **Live Stripe billing.** Billing runs in Stripe test mode only, with the fake provider by default ([ADR 0010](0010-tenancy-and-compliance.md)), because the zero-spend portfolio scope has no paying tenants.
-- **CRM write tool.** Booking data lives in Parley's own Postgres (`bookings`, `sms_messages`), and the dashboard reads it there. There was no CRM to write to within the zero-spend portfolio scope.
+- **Live Stripe billing.** Billing runs in Stripe test mode only, with the fake provider by default ([ADR 0010](0010-tenancy-and-compliance.md)), because the zero-spend scope has no paying tenants.
+- **CRM write tool.** Booking data lives in Parley's own Postgres (`bookings`, `sms_messages`), and the dashboard reads it there. There was no CRM to write to within the zero-spend scope.
 - **faster-whisper.** It was listed as a local ASR option. Deepgram in real mode and the deterministic fake ASR covered every need.
 - **ElevenLabs and Piper.** They were listed as later TTS options. Deepgram Aura (the default since [ADR 0007](0007-deepgram-aura-tts.md)), Cartesia and the fake TTS covered every need.
 - **Redis.** Listed as later in the original stack; today only a reserved port (6380). Nothing needed it: the login rate limit is stored in Postgres, and scheduled retention takes a Postgres advisory lock.

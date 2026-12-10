@@ -170,7 +170,7 @@ export const turns = pgTable(
     idx: integer("idx").notNull(),
     role: turnRole("role").notNull(),
     text: text("text"),
-    // Latency model timestamps, AGENTS.md section 3.
+    // Latency model timestamps, CONTRIBUTING.md section 3.
     tSpeechEnd: timestamptz("t_speech_end"),
     tAsrFinal: timestamptz("t_asr_final"),
     tLlmFirstToken: timestamptz("t_llm_first_token"),

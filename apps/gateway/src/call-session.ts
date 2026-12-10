@@ -1857,7 +1857,7 @@ export class CallSession {
     }
     if (turn.timings.t_playback_start === null) {
       this.commitPhoneFragment();
-      // AGENTS.md section 3: playback start = first agent audio byte sent.
+      // CONTRIBUTING.md section 3: playback start = first agent audio byte sent.
       turn.timings.t_playback_start = this.now();
       this.sm.to("speaking");
     }

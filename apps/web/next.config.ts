@@ -29,7 +29,7 @@ const nextConfig: NextConfig = {
   transpilePackages: ["@parley/shared", "@parley/db", "@parley/recordings"],
   // The Postgres driver runs on the server only; keep it out of the bundle.
   serverExternalPackages: ["postgres"],
-  // The repo-root AGENTS.md is the only agent guide; stop next dev writing one here.
+  // Stop next dev from writing generated agent-rule files into the app.
   agentRules: false,
   experimental: { agentUpgrade: false },
 };

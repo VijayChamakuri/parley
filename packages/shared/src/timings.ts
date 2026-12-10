@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-// Per-turn timestamps from AGENTS.md section 3. Values are epoch milliseconds,
+// Per-turn timestamps from CONTRIBUTING.md section 3. Values are epoch milliseconds,
 // or null when the stage did not happen (for example an interrupted turn).
 
 export const TURN_TIMING_FIELDS = [
@@ -47,7 +47,7 @@ const diff = (later: number | null, earlier: number | null) =>
 
 const nonNegative = (ms: number | null) => (ms === null ? null : Math.max(0, ms));
 
-/** Split a turn into the four waterfall stages from AGENTS.md section 3. */
+/** Split a turn into the four waterfall stages from CONTRIBUTING.md section 3. */
 export function waterfallStages(t: TurnTimings): WaterfallStages {
   return {
     asrMs: diff(t.t_asr_final, t.t_speech_end),

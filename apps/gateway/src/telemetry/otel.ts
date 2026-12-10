@@ -45,7 +45,7 @@ export interface TelemetryExporters {
   metricIntervalMs?: number;
 }
 
-/** Stages of a turn's waterfall (AGENTS.md section 3), plus tool time. */
+/** Stages of a turn's waterfall (CONTRIBUTING.md section 3), plus tool time. */
 const STAGES = [
   ["asr_final", "t_speech_end", "t_asr_final"],
   ["llm_first_token", "t_asr_final", "t_llm_first_token"],

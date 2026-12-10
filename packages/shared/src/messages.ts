@@ -158,7 +158,7 @@ export const turnTimingsMessageSchema = z.object({
   timings: turnTimingsSchema,
   /** t_playback_start - t_speech_end. */
   turnLatencyMs: msOrNull,
-  /** Waterfall stages, AGENTS.md section 3. */
+  /** Waterfall stages, CONTRIBUTING.md section 3. */
   stages: z.object({
     asrMs: msOrNull,
     llmMs: msOrNull,

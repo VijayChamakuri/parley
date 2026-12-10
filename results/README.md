@@ -1,6 +1,6 @@
 # results/
 
-Raw measurement output lives here. Every number published anywhere (README, BENCHMARKS.md, AGENTS.md section 7, resume text) must have its raw JSON committed in this folder, plus the exact command that produced it.
+Raw measurement output lives here. Every number published anywhere (README, BENCHMARKS.md, CONTRIBUTING.md section 7) must have its raw JSON committed in this folder, plus the exact command that produced it.
 
 Rules:
 
