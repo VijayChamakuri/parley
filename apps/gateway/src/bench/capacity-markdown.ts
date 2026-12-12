@@ -71,6 +71,8 @@ export function renderCapacityMarkdown(reports: readonly LoadReport[]): string {
       "",
       `Machine: ${r.machine.cpu_model}, ${r.machine.cpu_cores} cores, ${r.machine.memory_gb} GB, ${r.machine.os}, Node ${r.machine.node}.`,
       "",
+      `Providers: ${r.plan.providers} ASR, LLM and TTS; ${r.plan.turns_per_call} turns per call.`,
+      "",
       `${capacityLine(r)} Command: \`${r.command}\`.`,
       "",
       "| Calls | Completed | Failed | Turn p50 | Turn p95 | Turns (n) | Loop lag p99 | CPU mean | RSS max | Passed |",

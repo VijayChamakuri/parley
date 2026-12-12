@@ -2,7 +2,12 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EMPTY_LATENCY_DETAILS } from "@parley/shared";
+import {
+  EMPTY_LATENCY_DETAILS,
+  LOAD_MEASURES,
+  LOAD_SCHEMA,
+  loadReportSchema,
+} from "@parley/shared";
 import { expect, it } from "vitest";
 import {
   type Benchmark,
@@ -583,5 +588,68 @@ it("renders the pinned local start for new reports and retains the older date-on
   const timed = { ...dateOnly, calendar_time: "10:00" };
   expect(renderBenchmarkMarkdown([timed])).toContain(
     "Calendar date pinned to 2026-12-09 at 10:00 in the tenant’s time zone (gateway start).",
+  );
+});
+
+it("leads with headline results, capacity, and newest real run first when load reports are passed", () => {
+  const step = (calls: number, p95: number, passed = true) => ({
+    concurrent_calls: calls,
+    completed: calls,
+    failed: 0,
+    failure_reasons: {},
+    turn_latency_ms: { n: calls * 3, p50: 428, p95 },
+    event_loop_lag_p99_ms: 14.42,
+    event_loop_lag_max_ms: 26.59,
+    cpu_percent_mean: 58.4,
+    cpu_percent_max: 98.8,
+    rss_mb_max: 415.2,
+    duration_ms: 28260,
+    passed,
+    failed_checks: passed ? [] : ["turn_latency_p95"],
+  });
+  const newer = {
+    ...benchmark,
+    run_id: "real-08",
+    calendar_date: "2026-12-09",
+    calendar_time: "10:00",
+    providers: {
+      asr: ["deepgram"],
+      llm: ["anthropic (claude-haiku-5-5)"],
+      tts: ["deepgram-aura (aura-2-thalia-en)"],
+    },
+  };
+  const load = loadReportSchema.parse({
+    schema: LOAD_SCHEMA,
+    run_id: "load-m6",
+    git_sha: "b".repeat(40),
+    git_dirty: false,
+    command: "pnpm load --run-id load-m6 --steps 1,150,200",
+    created_at: "2026-12-06T23:39:06.668Z",
+    measures: LOAD_MEASURES,
+    machine: {
+      cpu_model: "Apple M2",
+      cpu_cores: 8,
+      memory_gb: 8,
+      os: "darwin 27.3.0",
+      node: "v24.19.0",
+    },
+    plan: { steps: [1, 150, 200], turns_per_call: 3, frame_ms: 20, providers: "fake" },
+    thresholds: { max_failed_calls: 0, p95_over_baseline_ms: 250, event_loop_lag_p99_ms: 50 },
+    steps: [step(1, 459), step(150, 508), step(200, 936, false)],
+    capacity: { concurrent_calls: 150, rule: "rule" },
+    capacity_is_lower_bound: false,
+  });
+  const md = renderBenchmarkMarkdown([{ ...benchmark, run_id: "real-07" }, newer], [load]);
+  expect(md).toContain("## Headline results");
+  expect(md).toContain("| Turn latency (p95 at 150 calls) | 508 ms (`p95`, `n = 450` turns) |");
+  expect(md).toContain(
+    "ASR: deepgram. LLM: anthropic (claude-haiku-5-5). TTS: deepgram-aura (aura-2-thalia-en).",
+  );
+  expect(md.indexOf("## Headline results")).toBeLessThan(md.indexOf("## Capacity (load test)"));
+  expect(md.indexOf("## Capacity (load test)")).toBeLessThan(
+    md.indexOf("## Real run real-08 (recommended)"),
+  );
+  expect(md.indexOf("## Real run real-08 (recommended)")).toBeLessThan(
+    md.indexOf("## Real run real-07"),
   );
 });

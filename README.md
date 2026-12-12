@@ -1,19 +1,36 @@
 # Parley
 
-Parley is a real-time voice receptionist that answers callers, checks availability, books appointments and stops speaking when interrupted. It completed 20/20 scripted scenarios on real providers and handled 150 concurrent simulated calls on fake providers with 0 failures and 508 ms p95 turn latency. Parley was built at zero cost with fake providers by default, and every measured number comes from a committed results file.
+A real-time, multi-tenant AI voice receptionist that answers callers, checks availability, books appointments, and stops speaking when interrupted.
 
 ## Results
 
-| Metric | Value | Run |
-| --- | --- | --- |
-| Task success | 20/20 scripted scenarios | real-08 |
-| Capacity | 150 concurrent simulated calls on Apple M2, fake providers | load-m6 |
-| Turn latency, p95 at 150 calls | 508 ms | load-m6 |
-| Failed calls at 150 calls | 0 of 150 | load-m6 |
+| Metric | Value | Baseline and conditions | Source |
+| --- | --- | --- | --- |
+| Task success | 20/20 (`n = 20` scripted scenarios) | Real providers (`deepgram` ASR, `anthropic (claude-haiku-5-5)`, `deepgram-aura (aura-2-thalia-en)` TTS); 1 call at a time replaying caller audio through the local phone simulator (not a live phone call); calendar pinned to `2026-12-09` at `10:00`; host hardware not recorded in report; baseline is passing all 20 scenarios | [m4-bench-real-08.json](results/m4-bench-real-08.json) |
+| Turn latency (p95 at 150 calls) | 508 ms (`p95`, `n = 450` turns) | Deterministic fake ASR, LLM, and TTS on Apple M2 (8 cores, 8 GB, Node v24.19.0), 150 concurrent simulated calls (3 turns/call) over local phone transport; 1-call baseline p95 is 459 ms (`n = 3`), pass threshold ≤ +250 ms over baseline; gateway only, excludes real provider latency, rate limits, and telephony | [m6-load-load-m6.json](results/m6-load-load-m6.json) |
+| Capacity | 150 concurrent simulated calls (0 of 150 failed) | Deterministic fake ASR, LLM, and TTS on Apple M2 (8 cores, 8 GB, Node v24.19.0), stepped concurrency (`1, 25, 50, 100, 150, 200`), 3 turns/call (`n = 450` at 150 calls); thresholds: 0 failed, p95 ≤ +250 ms over 1-call baseline (459 ms, `n = 3`), event-loop lag p99 ≤ 50 ms (measured 14.42 ms); 200-call step failed `turn_latency_p95` (936 ms, `n = 600`); gateway only | [m6-load-load-m6.json](results/m6-load-load-m6.json) |
 
-Real-08 used Deepgram ASR, Anthropic Claude Haiku 5.5 and Deepgram Aura TTS with simulated callers on the local phone transport.
+All committed runs, including real-provider turn, answer, and barge-in latencies, are in [BENCHMARKS.md](BENCHMARKS.md).
 
-Source files: [real-08][real] · [load-m6][load] · [All benchmark runs](BENCHMARKS.md)
+## Quick start
+
+Needs Docker Desktop, Node.js 22 or newer with corepack, and [uv](https://docs.astral.sh/uv/) for the simulator. From the repo root:
+
+```sh
+cp -n .env.example .env
+corepack enable
+pnpm install
+pnpm db:up
+pnpm db:migrate
+pnpm db:seed
+pnpm dev
+```
+
+Set `DEMO_OWNER_PASSWORD` (12 characters or more) in `.env` before `pnpm db:seed` to create the local login `owner@demo-barbershop.test`. Open `http://127.0.0.1:3100`, log in, and use the local browser voice page at `/talk`. Everything runs on deterministic fake providers by default at no cost. To stream a synthetic phone call through the gateway, set `TWILIO_STREAM_TOKEN_SECRET` and `PARLEY_BENCH=true` in `.env`, restart `pnpm dev`, and in a second terminal run:
+
+```sh
+pnpm phone:sim
+```
 
 ## Architecture
 
@@ -42,36 +59,16 @@ The model can call `check_availability`, `book_appointment`, `transfer_to_human`
 - **Multi-tenant data.** Postgres enforces row-level security for the app role on every tenant table. The service masks personal data, records an audit log, enforces retention and plays a recording disclosure. [ADR 0010](docs/adr/0010-tenancy-and-compliance.md)
 - **Pilot hardening.** On a provider disconnect, the gateway reconnects or plays a fallback line and offers voicemail. It drains active calls on restart and routes overflow to voicemail. [ADR 0011](docs/adr/0011-pilot-hardening.md)
 
-## Quick start
-
-Needs Docker Desktop, Node.js 22 or newer with corepack, and [uv](https://docs.astral.sh/uv/) for the simulator. From the repo root:
-
-```sh
-cp -n .env.example .env
-corepack enable
-pnpm install
-pnpm db:up
-pnpm db:migrate
-pnpm db:seed
-pnpm dev
-```
-
-Set `DEMO_OWNER_PASSWORD` (12 characters or more) in `.env` before `pnpm db:seed` to create the demo login `owner@demo-barbershop.test`. Then open `http://127.0.0.1:3100`, log in and try the voice demo at `/talk`. Everything runs on deterministic fake providers by default, at no cost. To stream a synthetic phone call through the gateway, set `TWILIO_STREAM_TOKEN_SECRET` and `PARLEY_BENCH=true` in `.env`, restart `pnpm dev`, and in a second terminal run:
-
-```sh
-pnpm phone:sim
-```
-
 ## Reproduce
 
-For real-08, start the gateway on port 18788 with `PARLEY_BENCH=true`, `PARLEY_PROVIDERS=real`, and Deepgram and Anthropic keys. Real providers cost money. Run these commands from the repository root with fresh run IDs to preserve the published files. [Provider and simulator setup](docs/guide.md#run-the-simulator)
+For `real-08`, start the gateway on port 18788 with `PARLEY_BENCH=true`, `PARLEY_PROVIDERS=real`, and Deepgram and Anthropic keys. Real providers cost money. Use fresh run IDs to preserve committed files. [Provider and simulator setup](docs/guide.md#run-the-simulator)
 
 ```sh
 (cd sim && GATEWAY_PORT=18788 uv run parley-sim run --mode real --scenarios all --run-id real-08-replay --max-calls 20 --calendar-date 2026-12-09)
 pnpm bench:report --run real-08-replay
 ```
 
-The load test starts its own gateway and uses free fake providers.
+The load test starts its own gateway and uses free fake providers:
 
 ```sh
 pnpm load --run-id load-m6-replay --steps 1,25,50,100,150,200,300
@@ -85,12 +82,11 @@ pnpm load --run-id load-m6-replay --steps 1,25,50,100,150,200,300
 | M1 | Browser voice loop and interruption handling | — |
 | M2 | Availability, booking and simulated SMS | — |
 | M3 | Local phone transport and stereo recordings | — |
-| M4 | Scripted caller simulator and latency reports | [Real-provider report][real] |
+| M4 | Scripted caller simulator and latency reports | [m4-bench-real-08.json](results/m4-bench-real-08.json) |
 | M5 | Tenant isolation, retention, audit log and test billing | — |
-| M6 | Transfer, voicemail, graceful drain and capacity testing | [Load report][load] |
+| M6 | Transfer, voicemail, graceful drain and capacity testing | [m6-load-load-m6.json](results/m6-load-load-m6.json) |
 
 [Release notes for v0.1.0](docs/release-notes-v0.1.0.md)
-
 
 ## Docs
 
@@ -98,12 +94,10 @@ pnpm load --run-id load-m6-replay --steps 1,25,50,100,150,200,300
 - [docs/architecture.md](docs/architecture.md): the system as built
 - [docs/adr](docs/adr): architecture decision records
 - [BENCHMARKS.md](BENCHMARKS.md): every benchmark run
+- [results/README.md](results/README.md): committed raw result files and rules
 - [CHANGELOG.md](CHANGELOG.md) and [release notes for v0.1.0](docs/release-notes-v0.1.0.md)
 - [CONTRIBUTING.md](CONTRIBUTING.md): contributor guide
 
 ## License
 
 MIT. See [LICENSE](LICENSE).
-
-[real]: results/m4-bench-real-08.json
-[load]: results/m6-load-load-m6.json

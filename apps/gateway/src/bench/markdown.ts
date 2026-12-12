@@ -3,9 +3,11 @@ import {
   benchmarkRunIdSchema,
   calendarTimeSchema,
   EOT_REASONS,
+  type LoadReport,
   providerModeSchema,
 } from "@parley/shared";
 import { z } from "zod";
+import { renderCapacityMarkdown } from "./capacity-markdown";
 
 const metric = z.object({
   n: z.number().int().nonnegative(),
@@ -193,7 +195,10 @@ function inlineCode(value: string): string {
   return `${fence} ${safe} ${fence}`;
 }
 
-export function renderBenchmarkMarkdown(reports: readonly Benchmark[]): string {
+export function renderBenchmarkMarkdown(
+  reports: readonly Benchmark[],
+  loads?: readonly LoadReport[],
+): string {
   const lines = [
     "# Parley benchmarks",
     "",
@@ -211,6 +216,53 @@ export function renderBenchmarkMarkdown(reports: readonly Benchmark[]): string {
     "",
   ];
   const real = reports.filter((run) => run.mode === "real");
+  if (loads !== undefined) {
+    const headlines: string[] = [];
+    const latestReal = real.at(-1);
+    if (latestReal) {
+      const ts = latestReal.summary.task_success;
+      const providers = latestReal.providers
+        ? `\`${latestReal.providers.asr.join(", ")}\` ASR, \`${latestReal.providers.llm.join(", ")}\`, \`${latestReal.providers.tts.join(", ")}\` TTS`
+        : "real providers";
+      const cal = latestReal.calendar_date
+        ? `calendar pinned to \`${latestReal.calendar_date}\`${latestReal.calendar_time ? ` at \`${latestReal.calendar_time}\`` : ""}`
+        : "calendar date unpinned";
+      headlines.push(
+        `| Task success | ${ts.passed}/${ts.total} (\`n = ${ts.n}\` scripted scenarios) | Real providers (${providers}); 1 call at a time replaying caller audio through the local phone simulator (not a live phone call); ${cal}; host hardware not recorded in report; baseline is passing all ${ts.total} scenarios | [m4-bench-${latestReal.run_id}.json](results/m4-bench-${latestReal.run_id}.json) |`,
+      );
+    }
+    const latestLoad = loads.at(-1);
+    if (latestLoad && latestLoad.capacity.concurrent_calls !== null) {
+      const cap = latestLoad.capacity.concurrent_calls;
+      const capStep = latestLoad.steps.find((s) => s.concurrent_calls === cap);
+      const baseStep = latestLoad.steps.find((s) => s.concurrent_calls === 1);
+      const failStep = latestLoad.steps.find((s) => !s.passed);
+      if (capStep && baseStep) {
+        const m = latestLoad.machine;
+        const machine = `${m.cpu_model} (${m.cpu_cores} cores, ${m.memory_gb} GB, Node ${m.node})`;
+        const src = `[m6-load-${latestLoad.run_id}.json](results/m6-load-${latestLoad.run_id}.json)`;
+        const t = latestLoad.thresholds;
+        const failNote = failStep
+          ? `; ${failStep.concurrent_calls}-call step failed \`${failStep.failed_checks.join(", ")}\` (${time(failStep.turn_latency_ms.p95)}, \`n = ${failStep.turn_latency_ms.n}\`)`
+          : "";
+        headlines.push(
+          `| Turn latency (p95 at ${cap} calls) | ${time(capStep.turn_latency_ms.p95)} (\`p95\`, \`n = ${capStep.turn_latency_ms.n}\` turns) | Deterministic ${latestLoad.plan.providers} ASR, LLM, and TTS on ${machine}, ${cap} concurrent simulated calls (${latestLoad.plan.turns_per_call} turns/call) over local phone transport; 1-call baseline p95 is ${time(baseStep.turn_latency_ms.p95)} (\`n = ${baseStep.turn_latency_ms.n}\`), pass threshold ≤ +${t.p95_over_baseline_ms} ms over baseline; gateway only | ${src} |`,
+          `| Capacity | ${cap} concurrent simulated calls (${capStep.failed} of ${cap} failed) | Deterministic ${latestLoad.plan.providers} ASR, LLM, and TTS on ${machine}, stepped concurrency (\`${latestLoad.steps.map((s) => s.concurrent_calls).join(", ")}\`), ${latestLoad.plan.turns_per_call} turns/call (\`n = ${capStep.turn_latency_ms.n}\` at ${cap} calls); thresholds: ${t.max_failed_calls} failed, p95 ≤ +${t.p95_over_baseline_ms} ms over 1-call baseline (${time(baseStep.turn_latency_ms.p95)}, \`n = ${baseStep.turn_latency_ms.n}\`), event-loop lag p99 ≤ ${t.event_loop_lag_p99_ms} ms (measured ${capStep.event_loop_lag_p99_ms} ms)${failNote}; gateway only | ${src} |`,
+        );
+      }
+    }
+    if (headlines.length) {
+      lines.push(
+        "## Headline results",
+        "",
+        "| Metric | Value | Baseline and conditions | Source |",
+        "| --- | --- | --- | --- |",
+        ...headlines,
+        "",
+      );
+    }
+    lines.push(renderCapacityMarkdown(loads).trimEnd(), "");
+  }
   if (!real.length) {
     lines.push(
       "| Mode | Turn p50 / p95 | Barge-in p50 / p95 | Task success | Commands |",
@@ -219,19 +271,29 @@ export function renderBenchmarkMarkdown(reports: readonly Benchmark[]): string {
       "",
     );
   }
-  for (const run of real) {
+  const ordered = [...real].reverse();
+  for (const [index, run] of ordered.entries()) {
     const summary = run.summary;
     const commands = [run.commands.simulator, run.commands.report].map(inlineCode).join("<br>");
     const header = [
       "| Metric | p50 | p95 | Result | n | Commands |",
       "| --- | ---: | ---: | --- | ---: | --- |",
     ];
+    const providers = [
+      run.providers?.asr.length ? `ASR: ${run.providers.asr.join(", ")}.` : "",
+      run.providers?.llm.length ? `LLM: ${run.providers.llm.join(", ")}.` : "",
+      ttsLine(run),
+    ]
+      .filter(Boolean)
+      .join(" ");
     lines.push(
-      `## Real run ${run.run_id}`,
+      `## Real run ${run.run_id}${index === 0 && ordered.length > 1 ? " (recommended)" : ""}`,
       "",
       `Source commit \`${run.git_sha}\`. [Results JSON](results/m4-bench-${run.run_id}.json) and [latency waterfall](docs/bench/waterfall-${run.run_id}.svg).`,
       "",
-      ttsLine(run),
+      providers,
+      "",
+      "Conditions: 1 simulated call at a time (replayed caller audio over local phone transport, not a live phone call); host hardware not recorded in this report.",
       "",
       run.calendar_date
         ? `Calendar date pinned to ${run.calendar_date}${run.calendar_time ? ` at ${run.calendar_time} in the tenant’s time zone (gateway start)` : ""}.`
